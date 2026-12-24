@@ -25,11 +25,16 @@ export class WorldChunkManager {
   public activeMarkers: IslandMarker[] = [];
 
   private readonly dummy = new THREE.Object3D();
+  private readonly chunkRadius: number;
+  private readonly enableShadows: boolean;
 
   constructor(
     scene: THREE.Scene,
-    private assets: AssetManager
+    private assets: AssetManager,
+    isTouchDevice = false
   ) {
+    this.chunkRadius = isTouchDevice ? 2 : WORLD_CONFIG.activeChunkRadius;
+    this.enableShadows = !isTouchDevice;
     scene.add(this.root);
   }
 
@@ -54,7 +59,7 @@ export class WorldChunkManager {
     this.currentCx = cx;
     this.currentCz = cz;
 
-    const r = WORLD_CONFIG.activeChunkRadius;
+    const r = this.chunkRadius;
     const needed = new Set<string>();
 
     for (let dx = -r; dx <= r; dx++) {
@@ -115,8 +120,8 @@ export class WorldChunkManager {
       const geom = this.assets.getGeometry(model);
       const mat = this.assets.getMaterialForModel(model);
       const im = new THREE.InstancedMesh(geom, mat, list.length);
-      im.castShadow = model !== 'Sand_2';
-      im.receiveShadow = true;
+      im.castShadow = this.enableShadows && model !== 'Sand_2';
+      im.receiveShadow = this.enableShadows;
 
       for (let i = 0; i < list.length; i++) {
         const t = list[i];

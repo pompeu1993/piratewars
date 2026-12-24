@@ -149,6 +149,7 @@ export class YoutubeMusicPlayer {
           modestbranding: 1,
           playsinline: 1,
           rel: 0,
+          vq: 'small', // Lowest video quality (144p) since we only play audio -> saves mobile CPU/battery!
           loop: 1,
           playlist: this.videoId, // Required by YouTube IFrame API for single-video native looping
         };

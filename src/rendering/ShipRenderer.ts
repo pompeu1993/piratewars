@@ -20,6 +20,7 @@ interface ShipVisual {
   sailRig: SailRigResult;
   crewRig: ShipCrewResult;
   aimIndicator: THREE.Group | null;
+  aimMaterials: THREE.MeshBasicMaterial[];
   ringMesh: THREE.Mesh;
   hpBarBg: THREE.Mesh | null;
   hpBarFill: THREE.Mesh | null;
@@ -43,12 +44,23 @@ export class ShipRenderer {
   private readonly hpFillGeom = new THREE.PlaneGeometry(3.04, 0.22);
   private readonly glowOrbGeom = new THREE.BoxGeometry(0.18, 0.18, 0.18);
   private readonly glowOrbMat = new THREE.MeshBasicMaterial({ color: 0xffdf7a });
+  // Pre-allocated scratch objects -> ZERO per-frame GC spikes on mobile!
+  private readonly aliveIds = new Set<number>();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpAxisY = new THREE.Vector3(0, 1, 0);
+  private readonly isTouchDevice: boolean;
+  private readonly shipCullDistSq: number;
+  private readonly detailCullDistSq: number;
 
   constructor(
     scene: THREE.Scene,
-    private assets: AssetManager
+    private assets: AssetManager,
+    isTouchDevice = false
   ) {
-    this.ringGeom = new THREE.RingGeometry(0.88, 1.0, 28);
+    this.isTouchDevice = isTouchDevice;
+    this.shipCullDistSq = isTouchDevice ? 265 * 265 : 420 * 420;
+    this.detailCullDistSq = isTouchDevice ? 75 * 75 : 145 * 145;
+    this.ringGeom = new THREE.RingGeometry(0.88, 1.0, isTouchDevice ? 18 : 28);
     this.ringGeom.rotateX(-Math.PI / 2);
     scene.add(this.container);
   }
@@ -60,10 +72,13 @@ export class ShipRenderer {
     time: number,
     hideAimIndicator = false
   ): void {
-    const aliveIds = new Set<number>();
+    this.aliveIds.clear();
+    const refX = playerShip ? playerShip.x : camera.position.x;
+    const refZ = playerShip ? playerShip.z : camera.position.z;
 
-    for (const ship of ships) {
-      aliveIds.add(ship.id);
+    for (let i = 0; i < ships.length; i++) {
+      const ship = ships[i];
+      this.aliveIds.add(ship.id);
       let vis = this.visuals.get(ship.id);
       const appearanceKey = `${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
 
@@ -82,12 +97,15 @@ export class ShipRenderer {
         this.visuals.set(ship.id, vis);
       }
 
-      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator);
+      const dx = ship.x - refX;
+      const dz = ship.z - refZ;
+      const distSq = dx * dx + dz * dz;
+      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator, distSq);
     }
 
     // Remove visuals for despawned ships
     for (const [id, vis] of this.visuals) {
-      if (!aliveIds.has(id)) {
+      if (!this.aliveIds.has(id)) {
         this.disposeVisual(vis);
         this.visuals.delete(id);
       }
@@ -100,7 +118,8 @@ export class ShipRenderer {
     root.add(hullPivot);
 
     // Clone material per ship so custom hull tint & hit-flash emissive stay per-ship
-    const baseMesh = this.assets.createMesh(ship.stats.modelType, true, true);
+    const castSh = !this.isTouchDevice;
+    const baseMesh = this.assets.createMesh(ship.stats.modelType, castSh, castSh);
     const clonedHullMat = (baseMesh.material as THREE.MeshStandardMaterial).clone();
     clonedHullMat.color.set(ship.shipStyle.hullTint);
     baseMesh.material = clonedHullMat;
@@ -114,7 +133,7 @@ export class ShipRenderer {
       // Attach animated paddles on port (+X) and starboard (-X)
       const leftPivot = new THREE.Group();
       leftPivot.position.set(1.0, 0.78, 0.05);
-      const pL = this.assets.createMesh('Paddle', true, false);
+      const pL = this.assets.createMesh('Paddle', castSh, false);
       pL.scale.setScalar(0.55);
       pL.rotation.set(0.35, Math.PI * 0.5, 0.35);
       pL.position.set(0.7, -0.25, 0);
@@ -124,15 +143,15 @@ export class ShipRenderer {
 
       const rightPivot = new THREE.Group();
       rightPivot.position.set(-1.0, 0.78, 0.05);
-      const pR = this.assets.createMesh('Paddle', true, false);
+      const pR = this.assets.createMesh('Paddle', castSh, false);
       pR.scale.setScalar(0.55);
       pR.rotation.set(0.35, -Math.PI * 0.5, -0.35);
       pR.position.set(-0.7, -0.25, 0);
       rightPivot.add(pR);
       hullPivot.add(rightPivot);
       paddleRight = rightPivot;
-    } else {
-      // Boat Tier upgrades: mount Lantern_1 and Chest props directly on deck!
+    } else if (!this.isTouchDevice || ship.isPlayer || ship.isRemotePlayer) {
+      // Boat Tier upgrades: mount Lantern_1 and Chest props directly on deck! (Skip on mobile AI bots to save draw calls!)
       const lanternSlots: Array<[number, number, number]> = [
         [0, 2.32, 3.15],
         [0, 2.9, -3.7],
@@ -169,11 +188,23 @@ export class ShipRenderer {
     }
 
     // Attach voxel billowing sails & personalized masthead pennants with custom ship style!
-    const sailRig = buildShipSailRig(ship.stats.modelType, ship.stats.tier, ship.flag, ship.shipStyle);
+    const sailRig = buildShipSailRig(
+      ship.stats.modelType,
+      ship.stats.tier,
+      ship.flag,
+      ship.shipStyle,
+      this.isTouchDevice
+    );
     hullPivot.add(sailRig.group);
 
     // Attach mini voxel pirate crew on the deck with custom crew uniform!
-    const crewRig = buildShipCrew(ship.stats.modelType, ship.stats.tier, ship.flag, ship.shipStyle);
+    const crewRig = buildShipCrew(
+      ship.stats.modelType,
+      ship.stats.tier,
+      ship.flag,
+      ship.shipStyle,
+      this.isTouchDevice
+    );
     hullPivot.add(crewRig.group);
 
     // Waterline identification ring (teal/gold for player, threat-colored for enemies)
@@ -190,6 +221,7 @@ export class ShipRenderer {
 
     // Player lateral broadside aim indicator (clear perpendicular firing guide on the sea)
     let aimIndicator: THREE.Group | null = null;
+    const aimMaterials: THREE.MeshBasicMaterial[] = [];
     if (ship.isPlayer) {
       aimIndicator = new THREE.Group();
       const arrowMat = new THREE.MeshBasicMaterial({
@@ -199,6 +231,7 @@ export class ShipRenderer {
         side: THREE.DoubleSide,
         depthWrite: false,
       });
+      aimMaterials.push(arrowMat);
 
       // Side firing corridor rails (subtle parallel dashed feel) + outward chevron along local +X (flipped by scale.x = aimSide)
       const chevronGeom = new THREE.ConeGeometry(0.75, 1.6, 3);
@@ -249,8 +282,8 @@ export class ShipRenderer {
 
     // Subtle faded overhead nameplate (custom flag + player/bot name + ship level + #1 Man-o'-War title)
     const labelCanvas = document.createElement('canvas');
-    labelCanvas.width = 512;
-    labelCanvas.height = 112;
+    labelCanvas.width = this.isTouchDevice ? 256 : 512;
+    labelCanvas.height = this.isTouchDevice ? 56 : 112;
     const labelTexture = new THREE.CanvasTexture(labelCanvas);
     labelTexture.colorSpace = THREE.SRGBColorSpace;
     labelTexture.minFilter = THREE.LinearFilter;
@@ -290,6 +323,7 @@ export class ShipRenderer {
       sailRig,
       crewRig,
       aimIndicator,
+      aimMaterials,
       ringMesh,
       hpBarBg,
       hpBarFill,
@@ -314,9 +348,13 @@ export class ShipRenderer {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+    const w = 512;
+    const h = 112;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas.width !== w) {
+      ctx.scale(canvas.width / w, canvas.height / h);
+    }
 
     const nameText = ship.name;
     const levelText = `Nv.${ship.stats.level}`;
@@ -381,8 +419,17 @@ export class ShipRenderer {
     playerShip: ShipEntity | null,
     camera: THREE.Camera,
     time: number,
-    hideAimIndicator: boolean
+    hideAimIndicator: boolean,
+    distSq: number
   ): void {
+    // Distance frustum/fog culling: completely hide & skip work for ships hidden past horizon fog!
+    if (!ship.isPlayer && distSq > this.shipCullDistSq) {
+      vis.root.visible = false;
+      return;
+    }
+    vis.root.visible = true;
+    const isNearDetail = ship.isPlayer || ship.isRemotePlayer || distSq < this.detailCullDistSq;
+
     vis.root.position.set(ship.x, ship.y, ship.z);
     vis.root.rotation.set(0, ship.yaw, 0);
 
@@ -422,9 +469,9 @@ export class ShipRenderer {
         Math.sin(time * (6.2 + speedNorm * 4.0) + ship.id + i * 1.3) * 0.28 - ship.angularVel * 0.18;
     }
 
-    // Animate mini crew on deck (hide deck crew when ship sinks because they jumped overboard!)
-    vis.crewRig.group.visible = ship.alive;
-    if (ship.alive) {
+    // Animate mini crew on deck (hide when sinking or far away to save mobile draw calls!)
+    vis.crewRig.group.visible = ship.alive && isNearDetail;
+    if (vis.crewRig.group.visible && !this.isTouchDevice) {
       for (let i = 0; i < vis.crewRig.members.length; i++) {
         const m = vis.crewRig.members[i];
         const bob = Math.sin(time * (3.2 + speedNorm * 2.2) + m.phase) * 0.04;
@@ -523,20 +570,19 @@ export class ShipRenderer {
       }
     }
 
-    // Position player broadside aim indicator on active lateral side (hidden in Shipyard showcase or underwater/mist)
+    // Position player broadside aim indicator on active lateral side (cached materials, zero traverse!)
     if (vis.aimIndicator) {
       vis.aimIndicator.visible = !hideAimIndicator && ship.alive && !ship.isDutchmanActive && !ship.isGhostMistActive;
       const xOff = ship.stats.effectiveWidth * 0.55 * ship.aimSide;
       vis.aimIndicator.position.set(xOff, 0.2, 0);
       const aimScale = 0.82 + ship.stats.effectiveLength * 0.065;
       vis.aimIndicator.scale.set(aimScale * ship.aimSide, aimScale, aimScale);
-      vis.aimIndicator.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          const mat = child.material as THREE.MeshBasicMaterial;
-          mat.color.setHex(ship.isReloading ? 0xff8a65 : 0xfff59d);
-          mat.opacity = ship.isReloading ? 0.3 : 0.75;
-        }
-      });
+      const aimHex = ship.isReloading ? 0xff8a65 : 0xfff59d;
+      const aimOp = ship.isReloading ? 0.3 : 0.75;
+      for (let i = 0; i < vis.aimMaterials.length; i++) {
+        vis.aimMaterials[i].color.setHex(aimHex);
+        vis.aimMaterials[i].opacity = aimOp;
+      }
     }
 
     // Redraw overhead nameplate when ship level, captain name, or #1 Man-o'-War leader status changes
@@ -569,14 +615,13 @@ export class ShipRenderer {
 
     // Enemy floating billboard HP bar (positioned cleanly right underneath the nameplate)
     if (vis.hpBarBg && vis.hpBarFill) {
-      vis.hpBarBg.visible = ship.alive && ship.hp < ship.stats.maxHp;
+      vis.hpBarBg.visible = ship.alive && ship.hp < ship.stats.maxHp && isNearDetail;
       if (vis.hpBarBg.visible) {
         vis.hpBarBg.position.set(0, baseTopHeight + 0.1, 0);
         vis.hpBarBg.quaternion.copy(camera.quaternion);
-        // Counter-rotate root yaw so billboard faces camera cleanly
-        vis.hpBarBg.quaternion.premultiply(
-          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -ship.yaw)
-        );
+        // Reuse scratch quaternion -> ZERO per-frame allocation!
+        this.tmpQuat.setFromAxisAngle(this.tmpAxisY, -ship.yaw);
+        vis.hpBarBg.quaternion.premultiply(this.tmpQuat);
         const ratio = Math.max(0.001, ship.hp / ship.stats.maxHp);
         vis.hpBarFill.scale.x = ratio;
         vis.hpBarFill.position.x = -(1 - ratio) * 1.52;

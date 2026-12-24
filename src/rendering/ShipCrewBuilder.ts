@@ -32,6 +32,7 @@ export interface ShipCrewResult {
 // Shared voxel geometries for ultra-lightweight mini pirates
 const HEAD_GEOM = new THREE.BoxGeometry(0.26, 0.26, 0.26);
 const TORSO_GEOM = new THREE.BoxGeometry(0.32, 0.36, 0.22);
+const COMPACT_BODY_GEOM = new THREE.BoxGeometry(0.36, 0.56, 0.24);
 const LEG_GEOM = new THREE.BoxGeometry(0.13, 0.26, 0.14);
 const ARM_GEOM = new THREE.BoxGeometry(0.11, 0.3, 0.12);
 const BANDANA_GEOM = new THREE.BoxGeometry(0.29, 0.1, 0.29);
@@ -66,11 +67,36 @@ function buildMiniPirate(
   coatMat: THREE.MeshStandardMaterial,
   accentMat: THREE.MeshStandardMaterial,
   scale: number,
-  spectral = false
+  spectral = false,
+  compactMobile = false
 ): CrewMemberRig {
   const skinMat = spectral ? SPECTRAL_SKIN_MAT : SKIN_MAT;
   const root = new THREE.Group();
   root.scale.setScalar(scale);
+
+  if (compactMobile) {
+    // Ultra-fast 3-draw-call pirate silhouette for 60 FPS mobile (vs 8 draw calls on desktop!)
+    const body = new THREE.Mesh(COMPACT_BODY_GEOM, isCaptain ? coatMat : accentMat);
+    body.position.set(0, 0.32, 0);
+    root.add(body);
+
+    const head = new THREE.Mesh(HEAD_GEOM, skinMat);
+    head.position.set(0, 0.74, 0);
+    root.add(head);
+
+    const headgear = new THREE.Mesh(isCaptain ? HAT_BRIM_GEOM : BANDANA_GEOM, isCaptain ? HAT_MAT : coatMat);
+    headgear.position.set(0, isCaptain ? 0.9 : 0.87, 0);
+    root.add(headgear);
+
+    const dummyPivot = new THREE.Group();
+    return {
+      root,
+      leftArm: dummyPivot,
+      rightArm: dummyPivot,
+      baseY: 0,
+      phase: Math.random() * Math.PI * 2,
+    };
+  }
 
   // Legs
   const leftLeg = new THREE.Mesh(LEG_GEOM, PANTS_MAT);
@@ -175,7 +201,8 @@ export function buildShipCrew(
   modelType: ShipModelType,
   tier: number,
   flag: ShipFlag,
-  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE
+  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE,
+  compactMobile = false
 ): ShipCrewResult {
   const group = new THREE.Group();
   const members: CrewMemberRig[] = [];
@@ -196,11 +223,21 @@ export function buildShipCrew(
   });
   disposables.push(coatMat, accentMat);
 
-  const slots = getCrewSlots(modelType, tier);
+  const allSlots = getCrewSlots(modelType, tier);
+  const slots = compactMobile
+    ? allSlots.slice(0, modelType === 'Rowboat' ? 1 : Math.min(3, allSlots.length))
+    : allSlots;
   const pirateScale = modelType === 'Rowboat' ? 0.88 : 1.12;
 
   for (const s of slots) {
-    const member = buildMiniPirate(s.isCaptain, coatMat, accentMat, pirateScale, colors.spectral);
+    const member = buildMiniPirate(
+      s.isCaptain,
+      coatMat,
+      accentMat,
+      pirateScale,
+      colors.spectral,
+      compactMobile
+    );
     member.root.position.set(s.x, s.y, s.z);
     member.root.rotation.y = s.rotY;
     member.baseY = s.y;

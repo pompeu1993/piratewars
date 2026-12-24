@@ -29,13 +29,16 @@ function createSailMaterial(
   flag: ShipFlag,
   showEmblem: boolean,
   disposables: Array<{ dispose: () => void }>,
-  style: ShipStyle = DEFAULT_SHIP_STYLE
+  style: ShipStyle = DEFAULT_SHIP_STYLE,
+  compactMobile = false
 ): THREE.MeshStandardMaterial {
+  const size = compactMobile ? 128 : 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    if (compactMobile) ctx.scale(0.5, 0.5);
     // Custom sail cloth color (default warm weathered cream)
     ctx.fillStyle = style.sailColor;
     ctx.fillRect(0, 0, 256, 256);
@@ -150,7 +153,7 @@ function createSailMaterial(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = compactMobile ? 1 : 4;
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     roughness: 0.88,
@@ -163,13 +166,15 @@ function createSailMaterial(
 
 function createPennantMaterial(
   flag: ShipFlag,
-  disposables: Array<{ dispose: () => void }>
+  disposables: Array<{ dispose: () => void }>,
+  compactMobile = false
 ): THREE.MeshStandardMaterial {
   const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 80;
+  canvas.width = compactMobile ? 64 : 128;
+  canvas.height = compactMobile ? 40 : 80;
   const ctx = canvas.getContext('2d');
   if (ctx) {
+    if (compactMobile) ctx.scale(0.5, 0.5);
     drawFlagOnCanvas(ctx, flag, 2, 2, 124, 76);
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -194,7 +199,8 @@ function buildVoxelSquareSail(
   height: number,
   bulgeDepth: number,
   sailMat: THREE.MeshStandardMaterial,
-  disposables: Array<{ dispose: () => void }>
+  disposables: Array<{ dispose: () => void }>,
+  compactMobile = false
 ): { pivot: THREE.Group; billow: THREE.Group } {
   const pivot = new THREE.Group();
 
@@ -206,17 +212,17 @@ function buildVoxelSquareSail(
 
   const topSpar = new THREE.Mesh(topSparGeom, DARK_WOOD_MAT);
   topSpar.position.set(0, height * 0.5, 0);
-  topSpar.castShadow = true;
+  topSpar.castShadow = !compactMobile;
   pivot.add(topSpar);
 
   const botSpar = new THREE.Mesh(botSparGeom, DARK_WOOD_MAT);
   botSpar.position.set(0, -height * 0.5, bulgeDepth * 0.18);
-  botSpar.castShadow = true;
+  botSpar.castShadow = !compactMobile;
   pivot.add(botSpar);
 
   // Curved voxel-faceted sail mesh (bulging smoothly forward +Z with crisp flat normals)
-  const segX = 6;
-  const segY = 5;
+  const segX = compactMobile ? 3 : 6;
+  const segY = compactMobile ? 3 : 5;
   const sailGeom = new THREE.PlaneGeometry(width, height, segX, segY);
   const posAttr = sailGeom.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
@@ -239,8 +245,8 @@ function buildVoxelSquareSail(
 
   const billow = new THREE.Group();
   const sailMesh = new THREE.Mesh(sailGeom, sailMat);
-  sailMesh.castShadow = true;
-  sailMesh.receiveShadow = true;
+  sailMesh.castShadow = !compactMobile;
+  sailMesh.receiveShadow = !compactMobile;
   billow.add(sailMesh);
 
   // Give the sail subtle voxel cloth thickness on its vertical side edges
@@ -327,7 +333,8 @@ export function buildShipSailRig(
   modelType: ShipModelType,
   tier: number,
   flag: ShipFlag,
-  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE
+  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE,
+  compactMobile = false
 ): SailRigResult {
   const group = new THREE.Group();
   const sailBillows: THREE.Object3D[] = [];
@@ -335,16 +342,16 @@ export function buildShipSailRig(
   const pennants: THREE.Object3D[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const mainSailMat = createSailMaterial(flag, true, disposables, shipStyle);
-  const auxSailMat = createSailMaterial(flag, false, disposables, shipStyle);
-  const pennantMat = createPennantMaterial(flag, disposables);
+  const mainSailMat = createSailMaterial(flag, true, disposables, shipStyle, compactMobile);
+  const auxSailMat = createSailMaterial(flag, false, disposables, shipStyle, compactMobile);
+  const pennantMat = createPennantMaterial(flag, disposables, compactMobile);
 
   if (modelType === 'Rowboat') {
     // Tier 1: Compact voxel wooden mast + single pirate square sail + custom top pennant
     const mastZ = 0.12;
     addWoodenMast(group, 0, 0.55, 4.05, mastZ, 0.11, disposables);
 
-    const main = buildVoxelSquareSail(2.45, 2.05, 0.52, mainSailMat, disposables);
+    const main = buildVoxelSquareSail(2.45, 2.05, 0.52, mainSailMat, disposables, compactMobile);
     main.pivot.position.set(0, 2.55, mastZ + 0.16);
     group.add(main.pivot);
     yardPivots.push(main.pivot);
@@ -362,14 +369,14 @@ export function buildShipSailRig(
   const mainMastZ = -0.35;
 
   // Main Mast Lower Sail (big heroic square sail with personal pirate emblem)
-  const mainLower = buildVoxelSquareSail(4.75, 2.6, 0.92, mainSailMat, disposables);
+  const mainLower = buildVoxelSquareSail(4.75, 2.6, 0.92, mainSailMat, disposables, compactMobile);
   mainLower.pivot.position.set(0, 4.1, mainMastZ + 0.34);
   group.add(mainLower.pivot);
   yardPivots.push(mainLower.pivot);
   sailBillows.push(mainLower.billow);
 
   // Main Mast Topsail (above crow's nest)
-  const mainTop = buildVoxelSquareSail(3.35, 1.55, 0.62, auxSailMat, disposables);
+  const mainTop = buildVoxelSquareSail(3.35, 1.55, 0.62, auxSailMat, disposables, compactMobile);
   mainTop.pivot.position.set(0, 6.45, mainMastZ + 0.28);
   group.add(mainTop.pivot);
   yardPivots.push(mainTop.pivot);
@@ -387,7 +394,7 @@ export function buildShipSailRig(
   if (tier >= 4) {
     // Extend main mast upward + add Royal Sail at the summit!
     addWoodenMast(group, 0, 6.6, 9.6, mainMastZ, 0.14, disposables);
-    const royal = buildVoxelSquareSail(2.25, 1.15, 0.44, auxSailMat, disposables);
+    const royal = buildVoxelSquareSail(2.25, 1.15, 0.44, auxSailMat, disposables, compactMobile);
     royal.pivot.position.set(0, 8.2, mainMastZ + 0.22);
     group.add(royal.pivot);
     yardPivots.push(royal.pivot);
@@ -410,13 +417,13 @@ export function buildShipSailRig(
     const foreZ = 2.0;
     addWoodenMast(group, 0, 2.1, 7.25, foreZ, 0.15, disposables);
 
-    const foreLower = buildVoxelSquareSail(3.65, 2.15, 0.72, auxSailMat, disposables);
+    const foreLower = buildVoxelSquareSail(3.65, 2.15, 0.72, auxSailMat, disposables, compactMobile);
     foreLower.pivot.position.set(0, 4.15, foreZ + 0.26);
     group.add(foreLower.pivot);
     yardPivots.push(foreLower.pivot);
     sailBillows.push(foreLower.billow);
 
-    const foreTop = buildVoxelSquareSail(2.45, 1.25, 0.48, auxSailMat, disposables);
+    const foreTop = buildVoxelSquareSail(2.45, 1.25, 0.48, auxSailMat, disposables, compactMobile);
     foreTop.pivot.position.set(0, 6.1, foreZ + 0.22);
     group.add(foreTop.pivot);
     yardPivots.push(foreTop.pivot);
@@ -433,7 +440,7 @@ export function buildShipSailRig(
     const mizzenZ = -3.05;
     addWoodenMast(group, 0, 3.3, 7.65, mizzenZ, 0.14, disposables);
 
-    const mizzen = buildVoxelSquareSail(3.15, 1.9, 0.62, mainSailMat, disposables);
+    const mizzen = buildVoxelSquareSail(3.15, 1.9, 0.62, mainSailMat, disposables, compactMobile);
     mizzen.pivot.position.set(0, 5.55, mizzenZ + 0.24);
     group.add(mizzen.pivot);
     yardPivots.push(mizzen.pivot);

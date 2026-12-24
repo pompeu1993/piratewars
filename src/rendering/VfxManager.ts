@@ -47,8 +47,10 @@ interface ExpandingRing {
   mat: THREE.MeshBasicMaterial;
 }
 
-const MAX_PARTICLES = 1500;
-const MAX_RINGS = 72;
+const DESKTOP_MAX_PARTICLES = 1200;
+const MOBILE_MAX_PARTICLES = 360;
+const DESKTOP_MAX_RINGS = 72;
+const MOBILE_MAX_RINGS = 24;
 
 export class VfxManager {
   private particles: VoxelParticle[] = [];
@@ -56,6 +58,8 @@ export class VfxManager {
   private instanced: THREE.InstancedMesh;
   private ringGroup = new THREE.Group();
   private dummy = new THREE.Object3D();
+  private readonly isTouchDevice: boolean;
+  private colorDirty = false;
   private wakeAccumulator = 0;
   private trailAccumulator = 0;
   private dutchmanFxAccumulator = 0;
@@ -66,18 +70,23 @@ export class VfxManager {
   private upVec = new THREE.Vector3(0, 1, 0);
   private tmpNorm = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene, events: EventBus) {
+  constructor(scene: THREE.Scene, events: EventBus, isTouchDevice = false) {
+    this.isTouchDevice = isTouchDevice;
+    const maxParticles = isTouchDevice ? MOBILE_MAX_PARTICLES : DESKTOP_MAX_PARTICLES;
+    const maxRings = isTouchDevice ? MOBILE_MAX_RINGS : DESKTOP_MAX_RINGS;
+
     const geom = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.78,
       metalness: 0.04,
     });
-    this.instanced = new THREE.InstancedMesh(geom, mat, MAX_PARTICLES);
+    this.instanced = new THREE.InstancedMesh(geom, mat, maxParticles);
     this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.instanced.frustumCulled = false;
+    this.instanced.count = 0;
 
-    for (let i = 0; i < MAX_PARTICLES; i++) {
+    for (let i = 0; i < maxParticles; i++) {
       this.particles.push({
         active: false,
         behavior: 'debris',
@@ -106,9 +115,9 @@ export class VfxManager {
     scene.add(this.instanced);
 
     // Pooled expanding rings for ocean ripples, splash waves, and cannon muzzle shockwaves
-    const ringGeom = new THREE.RingGeometry(0.76, 1.0, 24);
+    const ringGeom = new THREE.RingGeometry(0.76, 1.0, isTouchDevice ? 16 : 24);
     ringGeom.rotateX(-Math.PI / 2);
-    for (let i = 0; i < MAX_RINGS; i++) {
+    for (let i = 0; i < maxRings; i++) {
       const rMat = new THREE.MeshBasicMaterial({
         color: 0xeafaff,
         transparent: true,
@@ -862,8 +871,10 @@ export class VfxManager {
       maxAge: number;
     }
   ): void {
+    // On mobile, scale multi-particle bursts gracefully to keep fillrate & pool headroom silky smooth
+    const targetCount = this.isTouchDevice && count > 2 ? Math.max(2, Math.ceil(count * 0.55)) : count;
     let spawned = 0;
-    for (let i = 0; i < this.particles.length && spawned < count; i++) {
+    for (let i = 0; i < this.particles.length && spawned < targetCount; i++) {
       const p = this.particles[i];
       if (p.active) continue;
       const a = Math.random() * Math.PI * 2;
@@ -883,6 +894,8 @@ export class VfxManager {
       p.baseSize = opts.size * (0.7 + Math.random() * 0.6);
       p.rotSpeed = (Math.random() - 0.5) * (opts.behavior === 'smoke' ? 2.4 : 8.0);
       p.color.setHex(opts.colors[Math.floor(Math.random() * opts.colors.length)]);
+      this.instanced.setColorAt(i, p.color);
+      this.colorDirty = true;
       spawned++;
     }
   }
@@ -898,7 +911,8 @@ export class VfxManager {
   ): void {
     // 1. In-flight cannonball, mortar & Greek Fire barrel smoke ribbons!
     this.trailAccumulator += dt;
-    if (this.trailAccumulator >= 0.032) {
+    const trailStep = this.isTouchDevice ? 0.065 : 0.032;
+    if (this.trailAccumulator >= trailStep) {
       this.trailAccumulator = 0;
       for (let i = 0; i < projectiles.length; i++) {
         const proj = projectiles[i];
@@ -945,7 +959,8 @@ export class VfxManager {
 
     // 2. Ship bow wave spray & dual V-wake foam trails
     this.wakeAccumulator += dt;
-    if (this.wakeAccumulator >= 0.055) {
+    const wakeStep = this.isTouchDevice ? 0.1 : 0.055;
+    if (this.wakeAccumulator >= wakeStep) {
       this.wakeAccumulator = 0;
       for (const ship of ships) {
         if (!ship.alive) continue;
@@ -1329,7 +1344,9 @@ export class VfxManager {
       }
     }
 
-    // 4. Advance voxel cube particles
+    // 4. Advance voxel cube particles (track active high-water mark so GPU draws ONLY active cubes!)
+    let maxActiveIdx = -1;
+    let matrixDirty = false;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -1341,8 +1358,12 @@ export class VfxManager {
         this.dummy.scale.setScalar(0.001);
         this.dummy.updateMatrix();
         this.instanced.setMatrixAt(i, this.dummy.matrix);
+        matrixDirty = true;
         continue;
       }
+
+      maxActiveIdx = i;
+      matrixDirty = true;
 
       if (p.drag > 0) {
         const damp = Math.exp(-p.drag * dt);
@@ -1357,7 +1378,6 @@ export class VfxManager {
       const t = p.age / p.maxAge;
       let curSize: number;
       if (p.behavior === 'smoke') {
-        // Billow up smoothly to ~2.3x size, then dissipate cleanly at end of life
         const expand = 0.75 + Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.5) * 1.65;
         const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
         curSize = p.baseSize * expand * Math.max(0.02, fadeOut);
@@ -1375,19 +1395,21 @@ export class VfxManager {
       this.dummy.position.set(p.x, p.y, p.z);
       this.dummy.rotation.set(p.age * p.rotSpeed, p.age * p.rotSpeed * 0.7, 0);
       if (p.behavior === 'foam') {
-        // Flat floating foam patch on ocean surface
         this.dummy.scale.set(Math.max(0.01, curSize), Math.max(0.01, curSize * 0.28), Math.max(0.01, curSize));
       } else {
         this.dummy.scale.setScalar(Math.max(0.01, curSize));
       }
       this.dummy.updateMatrix();
       this.instanced.setMatrixAt(i, this.dummy.matrix);
-      this.instanced.setColorAt(i, p.color);
     }
 
-    this.instanced.instanceMatrix.needsUpdate = true;
-    if (this.instanced.instanceColor) {
+    this.instanced.count = maxActiveIdx + 1;
+    if (matrixDirty) {
+      this.instanced.instanceMatrix.needsUpdate = true;
+    }
+    if (this.colorDirty && this.instanced.instanceColor) {
       this.instanced.instanceColor.needsUpdate = true;
+      this.colorDirty = false;
     }
 
     // 5. Advance expanding wave & shockwave rings

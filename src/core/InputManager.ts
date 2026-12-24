@@ -21,6 +21,8 @@ export interface InputState {
   pointerNdcX: number;
   pointerNdcY: number;
   usePointerSide: boolean;
+  /** True only while a touch finger is actively pressed on the sea canvas */
+  touchAimHeld: boolean;
 }
 
 export class InputManager {
@@ -291,6 +293,7 @@ export class InputManager {
       pointerNdcX: this.pointerNdcX,
       pointerNdcY: this.pointerNdcY,
       usePointerSide: this.usePointerSide,
+      touchAimHeld: this.canvasTouchId !== null,
     };
 
     this.reloadQueued = false;

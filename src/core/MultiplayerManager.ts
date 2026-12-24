@@ -1,8 +1,8 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import type { CaptainProfile } from './AuthService';
-import { sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
+import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
 import { EntityInterpolator, isSequenceNewer } from './NetInterpolator';
-import { sanitizeShipStyle, type ShipStyle } from './ShipStyle';
+import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import {
   CombatPacketKind,
   decodeBotBatch,
@@ -52,6 +52,7 @@ export interface MultiplayerCallbacks {
   onRemoteShipSunk: (packet: CombatPacket) => void;
   onPeerJoined?: (peer: PeerPresenceMeta) => void;
   onPeerLeft?: (peer: PeerPresenceMeta) => void;
+  onRemoteHumanSpawned?: (ship: ShipEntity) => void;
   onHostChanged?: (isHost: boolean) => void;
 }
 
@@ -60,6 +61,8 @@ interface RemotePeerState {
   ship: ShipEntity | null;
   interpolator: EntityInterpolator;
   lastPacketAtMs: number;
+  inPresence: boolean;
+  identityResolved: boolean;
 }
 
 interface RemoteBotState {
@@ -70,12 +73,24 @@ interface RemoteBotState {
   lastSeenAtMs: number;
 }
 
+interface HelloPayload {
+  sessionId?: string;
+  peerHash?: number;
+  userId?: string;
+  captainName?: string;
+  flag?: unknown;
+  shipStyle?: unknown;
+  joinedAt?: number;
+  reply?: boolean;
+}
+
 // Shared UTC epoch for deterministic ocean waves across all players (zero wave bandwidth!)
 // Period of 600s matches exact harmonic wave frequencies in OceanWaveField.ts so wrap is 100% seamless
 // and WebGL float32/mediump shaders NEVER suffer precision overflow!
 const GLOBAL_WAVE_EPOCH_MS = 1767225600000; // 2026-01-01T00:00:00Z
 const GLOBAL_WAVE_PERIOD_SEC = 600;
-const REMOTE_INTEREST_RADIUS = 280;
+const REMOTE_INTEREST_RADIUS = 320;
+const STALE_NON_PRESENCE_PEER_MS = 9500;
 
 function generateSessionId(userId: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -93,6 +108,13 @@ export class MultiplayerManager {
   private reconnecting = false;
   private isHostFlag = true;
   private lastRoomJoinedAtMs = 0;
+  private activeProfile: CaptainProfile | null = null;
+  private activeShipsRef: ShipEntity[] | null = null;
+
+  // Automatic cold-start & transient drop resubscribe recovery (e.g. Supabase MissingPartition on wake)
+  private retryTimerId: number | null = null;
+  private retryAttempt = 0;
+  private joinGeneration = 0;
 
   private peersBySession = new Map<string, RemotePeerState>();
   private peersByHash = new Map<number, RemotePeerState>();
@@ -105,6 +127,7 @@ export class MultiplayerManager {
   private playerSendAccum = 0;
   private botSendAccum = 0;
   private pingAccum = 0;
+  private helloBeaconAccum = 0;
   private currentSendHz = 12;
 
   // Previous transmitted state for delta/dead-reckoning suppression
@@ -125,6 +148,9 @@ export class MultiplayerManager {
   private unsubHeartbeat: (() => void) | null = null;
   // Sub-millisecond monotonic anchor to UTC so high-refresh displays (120/144Hz) glide with zero stutter
   private readonly utcOriginOffsetMs = Date.now() - performance.now();
+
+  private activeSessionId = '';
+  private activePeerHash = 0;
 
   constructor(private callbacks: MultiplayerCallbacks) {
     this.sessionId = `anon_${Math.random().toString(36).slice(2, 10)}`;
@@ -174,8 +200,16 @@ export class MultiplayerManager {
     return this.activePeerHash;
   }
 
-  private activeSessionId = '';
-  private activePeerHash = 0;
+  /** Returns all currently spawned, alive remote human captain ships (for proximity spawn & compass) */
+  getRemoteHumanShips(): ShipEntity[] {
+    const out: ShipEntity[] = [];
+    for (const peer of this.peersBySession.values()) {
+      if (peer.ship && peer.ship.alive) {
+        out.push(peer.ship);
+      }
+    }
+    return out;
+  }
 
   getHudStatus(): NetworkHudStatus {
     return {
@@ -211,27 +245,60 @@ export class MultiplayerManager {
     return this.rooms;
   }
 
-  /** Joins a private RLS-protected Supabase Realtime sea channel (`sea:<roomId>`) */
+  private clearRetryTimer(): void {
+    if (this.retryTimerId !== null) {
+      window.clearTimeout(this.retryTimerId);
+      this.retryTimerId = null;
+    }
+  }
+
+  /** Joins a private RLS-protected Supabase Realtime sea channel (`sea:<roomId>`) with automatic retry */
   async joinRoom(roomId: string, profile: CaptainProfile, ships: ShipEntity[]): Promise<SeaRoomInfo> {
-    await this.leaveRoom(ships);
+    this.joinGeneration++;
+    const gen = this.joinGeneration;
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
+    this.activeProfile = profile;
+    this.activeShipsRef = ships;
 
     const found = this.rooms.find((r) => r.id === roomId) ?? this.rooms[0] ?? DEFAULT_SEA_ROOMS[0];
     this.currentRoom = found;
-    this.activeSessionId = generateSessionId(profile.id);
-    this.activePeerHash = hashSessionId(this.activeSessionId);
-    this.lastRoomJoinedAtMs = Date.now();
+
+    await this.subscribeToCurrentRoom(gen, false);
+    return this.currentRoom;
+  }
+
+  private async subscribeToCurrentRoom(gen: number, isRetry: boolean): Promise<void> {
+    if (gen !== this.joinGeneration) return;
+    const profile = this.activeProfile;
+    const ships = this.activeShipsRef;
+    if (!profile || !ships) return;
+
+    await this.cleanupChannelOnly(!isRetry ? ships : undefined);
+    if (gen !== this.joinGeneration) return;
+
+    if (!isRetry || !this.activeSessionId) {
+      this.activeSessionId = generateSessionId(profile.id);
+      this.activePeerHash = hashSessionId(this.activeSessionId);
+      this.lastRoomJoinedAtMs = Date.now();
+    }
+
     this.playerSeq = 0;
     this.botSeq = 0;
     this.lastBotSeqReceived = -1;
     this.lastSentHp = -1;
-    this.isHostFlag = true;
+    this.helloBeaconAccum = 0;
+    if (!isRetry) {
+      this.isHostFlag = true;
+    }
 
     if (!supabase) {
       this.connected = false;
-      return this.currentRoom;
+      this.reconnecting = false;
+      return;
     }
 
-    // Ensure Realtime WebSocket holds the authenticated user's JWT for private-channel RLS authorization!
+    // Ensure Realtime WebSocket holds a fresh authenticated user JWT for private-channel RLS!
     try {
       const { data } = await supabase.auth.getSession();
       if (data.session?.access_token) {
@@ -242,8 +309,9 @@ export class MultiplayerManager {
     } catch {
       // Continue and let client attempt auth
     }
+    if (gen !== this.joinGeneration) return;
 
-    const topic = `sea:${found.id}`;
+    const topic = `sea:${this.currentRoom.id}`;
     const ch = supabase.channel(topic, {
       config: {
         private: true,
@@ -258,9 +326,22 @@ export class MultiplayerManager {
       },
     });
 
-    // 1. Presence sync: discovers online captains, flags, and elects deterministic Sea Host
+    // 1. Presence sync + join + leave: discovers online captains, custom ships & flags, and elects deterministic Sea Host
     ch.on('presence', { event: 'sync' }, () => {
       this.handlePresenceSync(ch, ships);
+    });
+    ch.on('presence', { event: 'join' }, () => {
+      this.handlePresenceSync(ch, ships);
+    });
+    ch.on('presence', { event: 'leave' }, () => {
+      this.handlePresenceSync(ch, ships);
+    });
+
+    // 1b. Lightweight JSON identity handshake backup (guarantees instant discovery even if Presence lags!)
+    ch.on('broadcast', { event: NET_EVENTS.HELLO }, (msg) => {
+      const payload = (msg as { payload?: HelloPayload } | null)?.payload;
+      if (!payload || typeof payload !== 'object') return;
+      this.handleHelloBroadcast(payload, ships);
     });
 
     // 2. Binary 36-byte remote player state snapshots
@@ -294,7 +375,6 @@ export class MultiplayerManager {
       if (!pkt || pkt.actorHash === this.activePeerHash) return;
 
       if (pkt.kind === CombatPacketKind.PING) {
-        // Reply immediately to the lowest-latency ping probe so peers get live RTT!
         if (pkt.targetHash === 0 || pkt.targetHash === this.activePeerHash) {
           this.sendCombatPacket({
             kind: CombatPacketKind.PONG,
@@ -336,47 +416,71 @@ export class MultiplayerManager {
     this.channel = ch;
     this.reconnecting = true;
 
-    ch.subscribe(async (status) => {
-      if (this.channel !== ch) return;
+    ch.subscribe(async (status, err) => {
+      if (this.channel !== ch || gen !== this.joinGeneration) return;
       if (status === 'SUBSCRIBED') {
         this.connected = true;
         this.reconnecting = false;
-        // Track lightweight static identity ONCE on join (never track per frame — keeps Presence quota tiny!)
-        await ch.track({
-          userId: profile.id,
-          captainName: profile.captain_name,
-          flag: profile.flag_config,
-          shipStyle: profile.ship_config,
-          joinedAt: this.lastRoomJoinedAtMs,
-        });
-        // Send an immediate ping probe if peers are present
+        this.retryAttempt = 0;
+        this.clearRetryTimer();
+
+        // Track lightweight static identity ONCE on join
+        try {
+          await ch.track({
+            userId: profile.id,
+            captainName: profile.captain_name,
+            flag: profile.flag_config,
+            shipStyle: profile.ship_config,
+            joinedAt: this.lastRoomJoinedAtMs,
+          });
+        } catch {
+          // Broadcast HELLO below ensures discovery even if Presence track momentarily fails
+        }
+
+        // Immediately announce our captain identity via Broadcast HELLO & request replies from all online peers!
+        this.sendHello(true);
+        window.setTimeout(() => {
+          if (this.channel === ch && this.connected) {
+            this.sendHello(true);
+            this.lastSentHp = -1;
+          }
+        }, 1200);
         this.pingAccum = 0.4;
-      } else if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR' || status === 'CLOSED') {
+      } else if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR') {
+        console.warn(`[Multiplayer] Canal ${topic} retornou ${status}:`, err);
         this.connected = false;
-        this.reconnecting = status !== 'CLOSED';
+        this.reconnecting = true;
+        this.scheduleResubscribe(gen);
+      } else if (status === 'CLOSED') {
+        this.connected = false;
       }
     });
-
-    return this.currentRoom;
   }
 
-  async leaveRoom(ships?: ShipEntity[]): Promise<void> {
-    this.connected = false;
-    this.reconnecting = false;
+  private scheduleResubscribe(gen: number): void {
+    if (gen !== this.joinGeneration || this.retryTimerId !== null) return;
+    const delayMs = Math.min(5000, 900 * Math.pow(1.6, this.retryAttempt));
+    this.retryAttempt++;
+    this.retryTimerId = window.setTimeout(() => {
+      this.retryTimerId = null;
+      if (gen !== this.joinGeneration) return;
+      void this.subscribeToCurrentRoom(gen, true);
+    }, delayMs);
+  }
 
-    if (ships) {
-      // Remove all remote human ships from local scene list
-      for (let i = ships.length - 1; i >= 0; i--) {
-        if (ships[i].isRemotePlayer) {
-          ships.splice(i, 1);
+  private async cleanupChannelOnly(shipsToClear?: ShipEntity[]): Promise<void> {
+    this.connected = false;
+
+    if (shipsToClear) {
+      for (let i = shipsToClear.length - 1; i >= 0; i--) {
+        if (shipsToClear[i].isRemotePlayer) {
+          shipsToClear.splice(i, 1);
         }
       }
+      this.peersBySession.clear();
+      this.peersByHash.clear();
+      this.remoteBots.clear();
     }
-
-    this.peersBySession.clear();
-    this.peersByHash.clear();
-    this.remoteBots.clear();
-    this.isHostFlag = true;
 
     if (this.channel && supabase) {
       const old = this.channel;
@@ -392,6 +496,19 @@ export class MultiplayerManager {
         // Ignore
       }
     }
+  }
+
+  async leaveRoom(ships?: ShipEntity[]): Promise<void> {
+    this.joinGeneration++;
+    this.clearRetryTimer();
+    this.reconnecting = false;
+    this.activeProfile = null;
+    this.activeShipsRef = null;
+    this.isHostFlag = true;
+    await this.cleanupChannelOnly(ships);
+    this.peersBySession.clear();
+    this.peersByHash.clear();
+    this.remoteBots.clear();
   }
 
   dispose(): void {
@@ -418,6 +535,101 @@ export class MultiplayerManager {
     }
   }
 
+  private sendHello(requestReply: boolean): void {
+    if (!this.channel || !this.connected || !this.activeProfile) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: NET_EVENTS.HELLO,
+      payload: {
+        sessionId: this.activeSessionId,
+        peerHash: this.activePeerHash,
+        userId: this.activeProfile.id,
+        captainName: this.activeProfile.captain_name,
+        flag: this.activeProfile.flag_config,
+        shipStyle: this.activeProfile.ship_config,
+        joinedAt: this.lastRoomJoinedAtMs,
+        reply: requestReply,
+      },
+    });
+  }
+
+  private upsertPeerMeta(
+    sessionKey: string,
+    raw: {
+      userId?: string;
+      captainName?: string;
+      flag?: unknown;
+      shipStyle?: unknown;
+      joinedAt?: number;
+    },
+    fromPresence: boolean
+  ): RemotePeerState {
+    const peerHash = hashSessionId(sessionKey);
+    const meta: PeerPresenceMeta = {
+      sessionId: sessionKey,
+      peerHash,
+      userId: typeof raw.userId === 'string' ? raw.userId : sessionKey,
+      captainName:
+        typeof raw.captainName === 'string' && raw.captainName.trim().length > 0
+          ? raw.captainName.trim().slice(0, 24)
+          : 'Capitão',
+      flag: sanitizeShipFlag(raw.flag),
+      shipStyle: sanitizeShipStyle(raw.shipStyle),
+      joinedAt: typeof raw.joinedAt === 'number' ? raw.joinedAt : Date.now(),
+    };
+
+    // Check if a placeholder peer was already created by an early PLAYER_STATE binary packet
+    let existing = this.peersBySession.get(sessionKey) ?? this.peersByHash.get(peerHash);
+    if (existing) {
+      const oldSessionKey = existing.meta.sessionId;
+      if (oldSessionKey !== sessionKey) {
+        this.peersBySession.delete(oldSessionKey);
+        this.peersBySession.set(sessionKey, existing);
+      }
+      const wasUnresolved = !existing.identityResolved;
+      existing.meta = meta;
+      existing.identityResolved = true;
+      if (fromPresence) existing.inPresence = true;
+      existing.lastPacketAtMs = performance.now();
+      if (existing.ship) {
+        existing.ship.remoteSessionId = sessionKey;
+        existing.ship.applyCustomization(meta.captainName, meta.flag, meta.shipStyle);
+      }
+      if (wasUnresolved) {
+        this.callbacks.onPeerJoined?.(meta);
+      }
+      return existing;
+    }
+
+    const peerState: RemotePeerState = {
+      meta,
+      ship: null,
+      interpolator: new EntityInterpolator(),
+      lastPacketAtMs: performance.now(),
+      inPresence: fromPresence,
+      identityResolved: true,
+    };
+    this.peersBySession.set(sessionKey, peerState);
+    this.peersByHash.set(peerHash, peerState);
+    this.callbacks.onPeerJoined?.(meta);
+    // Immediately flush our own position so the newly discovered player sees us on frame 1!
+    this.lastSentHp = -1;
+    return peerState;
+  }
+
+  private handleHelloBroadcast(payload: HelloPayload, ships: ShipEntity[]): void {
+    const sessionKey = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+    if (!sessionKey || sessionKey === this.activeSessionId) return;
+
+    this.upsertPeerMeta(sessionKey, payload, false);
+    this.recomputeHostAndSendRate(ships);
+
+    if (payload.reply) {
+      this.sendHello(false);
+    }
+    this.lastSentHp = -1;
+  }
+
   private handlePresenceSync(ch: RealtimeChannel, ships: ShipEntity[]): void {
     const rawState = ch.presenceState<{
       userId?: string;
@@ -427,65 +639,52 @@ export class MultiplayerManager {
       joinedAt?: number;
     }>();
 
-    const activeSessions = new Set<string>();
-    const allSessionIds: string[] = [this.activeSessionId];
+    const activePresenceSessions = new Set<string>();
 
     for (const [sessionKey, entries] of Object.entries(rawState)) {
       if (!entries || entries.length === 0) continue;
       if (sessionKey === this.activeSessionId) continue;
 
-      activeSessions.add(sessionKey);
-      allSessionIds.push(sessionKey);
-
-      if (!this.peersBySession.has(sessionKey)) {
-        const entry = entries[0];
-        const meta: PeerPresenceMeta = {
-          sessionId: sessionKey,
-          peerHash: hashSessionId(sessionKey),
-          userId: typeof entry.userId === 'string' ? entry.userId : sessionKey,
-          captainName:
-            typeof entry.captainName === 'string' && entry.captainName.trim().length > 0
-              ? entry.captainName.trim().slice(0, 24)
-              : 'Capitão',
-          flag: sanitizeShipFlag(entry.flag),
-          shipStyle: sanitizeShipStyle(entry.shipStyle),
-          joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : Date.now(),
-        };
-
-        const peerState: RemotePeerState = {
-          meta,
-          ship: null,
-          interpolator: new EntityInterpolator(),
-          lastPacketAtMs: performance.now(),
-        };
-        this.peersBySession.set(sessionKey, peerState);
-        this.peersByHash.set(meta.peerHash, peerState);
-        this.callbacks.onPeerJoined?.(meta);
-        // Immediately flush our own position so the newly joined player sees us on frame 1!
-        this.lastSentHp = -1;
-      }
+      activePresenceSessions.add(sessionKey);
+      this.upsertPeerMeta(sessionKey, entries[0], true);
     }
 
-    // Remove disconnected peers cleanly
+    // Remove peers that WERE tracked by Presence and left cleanly
     for (const [sessionKey, peer] of this.peersBySession) {
-      if (!activeSessions.has(sessionKey)) {
-        if (peer.ship) {
-          const idx = ships.indexOf(peer.ship);
-          if (idx !== -1) ships.splice(idx, 1);
-        }
-        this.peersBySession.delete(sessionKey);
-        this.peersByHash.delete(peer.meta.peerHash);
-        this.callbacks.onPeerLeft?.(peer.meta);
+      if (peer.inPresence && !activePresenceSessions.has(sessionKey)) {
+        this.removePeer(sessionKey, peer, ships);
       }
     }
 
-    // Deterministic Sea Host election: lexicographically smallest active sessionId owns the AI bots!
+    this.recomputeHostAndSendRate(ships);
+  }
+
+  private removePeer(sessionKey: string, peer: RemotePeerState, ships: ShipEntity[]): void {
+    if (peer.ship) {
+      const idx = ships.indexOf(peer.ship);
+      if (idx !== -1) ships.splice(idx, 1);
+    }
+    this.peersBySession.delete(sessionKey);
+    this.peersByHash.delete(peer.meta.peerHash);
+    if (peer.identityResolved) {
+      this.callbacks.onPeerLeft?.(peer.meta);
+    }
+  }
+
+  private recomputeHostAndSendRate(ships: ShipEntity[]): void {
+    // Deterministic Sea Host election: lexicographically smallest active resolved sessionId owns the AI bots!
+    const allSessionIds: string[] = [this.activeSessionId];
+    for (const [sessionKey, peer] of this.peersBySession) {
+      if (peer.identityResolved) {
+        allSessionIds.push(sessionKey);
+      }
+    }
     allSessionIds.sort();
+
     const shouldBeHost = allSessionIds[0] === this.activeSessionId;
     if (shouldBeHost !== this.isHostFlag) {
       this.isHostFlag = shouldBeHost;
       if (shouldBeHost) {
-        // Seamless host migration: take ownership of all existing bots right where they are!
         for (const s of ships) {
           if (!s.isPlayer && !s.isRemotePlayer) {
             s.isRemoteControlled = false;
@@ -493,7 +692,6 @@ export class MultiplayerManager {
         }
         this.remoteBots.clear();
       } else {
-        // Yield bot authority to the elected Host; remove local unsynced bots so Host's authoritative fleet takes over cleanly
         for (let i = ships.length - 1; i >= 0; i--) {
           if (!ships[i].isPlayer && !ships[i].isRemotePlayer) {
             ships.splice(i, 1);
@@ -512,10 +710,33 @@ export class MultiplayerManager {
   }
 
   private handleRemotePlayerState(state: DecodedPlayerState, ships: ShipEntity[]): void {
-    const peer = this.peersByHash.get(state.peerHash);
-    if (!peer) return;
-
     const nowMs = performance.now();
+    let peer = this.peersByHash.get(state.peerHash);
+    if (!peer) {
+      // Packet arrived before Presence/Hello synced! Create ship IMMEDIATELY and ask for their identity!
+      const tempSession = `peer_${state.peerHash.toString(16)}`;
+      const meta: PeerPresenceMeta = {
+        sessionId: tempSession,
+        peerHash: state.peerHash,
+        userId: tempSession,
+        captainName: 'Capitão',
+        flag: { ...DEFAULT_PLAYER_FLAG },
+        shipStyle: { ...DEFAULT_SHIP_STYLE },
+        joinedAt: Date.now(),
+      };
+      peer = {
+        meta,
+        ship: null,
+        interpolator: new EntityInterpolator(),
+        lastPacketAtMs: nowMs,
+        inPresence: false,
+        identityResolved: false,
+      };
+      this.peersBySession.set(tempSession, peer);
+      this.peersByHash.set(state.peerHash, peer);
+      this.sendHello(true);
+    }
+
     peer.lastPacketAtMs = nowMs;
 
     if (!peer.ship) {
@@ -534,6 +755,7 @@ export class MultiplayerManager {
       peer.ship = ship;
       peer.interpolator.reset(state.x, state.z, state.yaw, nowMs);
       ships.push(ship);
+      this.callbacks.onRemoteHumanSpawned?.(ship);
     }
 
     const ship = peer.ship;
@@ -557,7 +779,6 @@ export class MultiplayerManager {
     const wasAlive = ship.alive;
     ship.alive = state.alive;
     if (!wasAlive && state.alive) {
-      // Remote player respawned cleanly!
       ship.sinkProgress = 0;
       peer.interpolator.reset(state.x, state.z, state.yaw, nowMs);
       ship.x = state.x;
@@ -605,7 +826,6 @@ export class MultiplayerManager {
       if (!entry) {
         const name = BOT_NAMES[b.nameIdx % BOT_NAMES.length];
         const ship = new ShipEntity(false, b.x, b.z, b.yaw, b.supplies);
-        // Ensure bot visual identity matches host deterministically
         ship.setNetworkIdentity(name, b.nameIdx);
         ship.netBotId = b.netBotId;
         ship.isRemoteControlled = true;
@@ -669,13 +889,19 @@ export class MultiplayerManager {
    * 1. Smoothly interpolates all remote players & remote bots at 60Hz via Cubic Hermite Spline.
    * 2. Sends local player binary snapshot at adaptive Hz with delta/dead-reckoning compression.
    * 3. If Sea Host and peers are online, sends batched binary bot fleet snapshot at 6Hz.
-   * 4. Sends lightweight periodic RTT ping probe every 4s.
+   * 4. Sends lightweight periodic RTT ping probe every 4s & prunes stale disconnected peers.
    */
   tick(dt: number, playerShip: ShipEntity, ships: ShipEntity[]): void {
     const nowMs = performance.now();
 
-    // 1. Apply 60Hz Hermite interpolation to remote human ships
-    for (const peer of this.peersBySession.values()) {
+    // 1. Apply 60Hz Hermite interpolation to remote human ships + prune stale non-presence peers
+    let removedAny = false;
+    for (const [sessionKey, peer] of this.peersBySession) {
+      if (!peer.inPresence && nowMs - peer.lastPacketAtMs > STALE_NON_PRESENCE_PEER_MS) {
+        this.removePeer(sessionKey, peer, ships);
+        removedAny = true;
+        continue;
+      }
       const ship = peer.ship;
       if (!ship) continue;
       const pose = peer.interpolator.sample(nowMs, dt);
@@ -687,6 +913,9 @@ export class MultiplayerManager {
         ship.yaw = pose.yaw;
         ship.angularVel = pose.angularVel;
       }
+    }
+    if (removedAny) {
+      this.recomputeHostAndSendRate(ships);
     }
 
     // 2. Apply 60Hz Hermite interpolation to remote-hosted bots (when not Host)
@@ -706,8 +935,15 @@ export class MultiplayerManager {
 
     if (!this.connected || !this.channel) return;
 
-    // 3. Skip broadcasting when completely alone in the room (ZERO wasted Realtime quota while solo!)
-    if (this.peersBySession.size === 0) return;
+    // 3. When alone, send a tiny self-healing HELLO beacon every 5s in case Presence lagged on join
+    if (this.peersBySession.size === 0) {
+      this.helloBeaconAccum += dt;
+      if (this.helloBeaconAccum >= 5.0) {
+        this.helloBeaconAccum = 0;
+        this.sendHello(true);
+      }
+      return;
+    }
 
     // 4. Adaptive delta-compressed binary player state broadcast
     this.playerSendAccum += dt;
@@ -722,11 +958,12 @@ export class MultiplayerManager {
       playerShip.isGhostMistActive !== this.lastSentGhost;
 
     const elapsedSinceLastSec = (nowMs - this.lastSentMs) * 0.001;
-    // Dead-reckoning prediction error: how far our actual position drifted from what peers would extrapolate
     const predX = this.lastSentX + this.lastSentVx * elapsedSinceLastSec;
     const predZ = this.lastSentZ + this.lastSentVz * elapsedSinceLastSec;
     const driftSq = (playerShip.x - predX) ** 2 + (playerShip.z - predZ) ** 2;
-    const yawDiff = Math.abs(Math.atan2(Math.sin(playerShip.yaw - this.lastSentYaw), Math.cos(playerShip.yaw - this.lastSentYaw)));
+    const yawDiff = Math.abs(
+      Math.atan2(Math.sin(playerShip.yaw - this.lastSentYaw), Math.cos(playerShip.yaw - this.lastSentYaw))
+    );
 
     const needsUrgentSend = stateChanged && this.playerSendAccum >= 0.035;
     const needsMotionSend = (driftSq > 0.14 || yawDiff > 0.04) && this.playerSendAccum >= minInterval;
@@ -830,7 +1067,6 @@ export class MultiplayerManager {
   private sendHostBotBatch(playerShip: ShipEntity, ships: ShipEntity[]): void {
     if (!this.channel || !this.connected) return;
 
-    // Spatial relevance: include alive bots near any human player in the room
     const entries: BotWireEntry[] = [];
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];

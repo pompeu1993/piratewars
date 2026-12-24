@@ -16,14 +16,11 @@ export interface OceanShipWakeInput {
   };
 }
 
-const MAX_SHADER_ISLANDS = 24;
-const MAX_SHADER_SHIPS = 8;
-
 /**
  * Builds a single-draw-call Concentric Radial LOD ocean grid:
- * - Uniform high-resolution inner core (2.0m desktop / 2.5m mobile) locked to world snap lattice
+ * - Uniform high-resolution inner core (2.0m desktop / 2.6m mobile) locked to world snap lattice
  *   -> ZERO vertex swimming and 3x-4x sharper natural wave crests near ships!
- * - Smoothly expanding outer rings out to ~550m horizon -> FEWER total triangles than a flat grid!
+ * - Smoothly expanding outer rings out to horizon -> dramatically fewer triangles than a flat grid!
  */
 function buildRadialLodOceanGeometry(
   coreHalf: number,
@@ -92,6 +89,8 @@ export class OceanRenderer {
   private readonly material: THREE.ShaderMaterial;
   private readonly detailTex: THREE.DataTexture;
   private readonly coreStep: number;
+  private readonly maxIslands: number;
+  private readonly maxShips: number;
 
   private readonly islandUniforms: THREE.Vector4[] = [];
   private readonly shipUniforms: THREE.Vector4[] = [];
@@ -114,22 +113,27 @@ export class OceanRenderer {
     isTouchDevice = false,
     maxAnisotropy = 4
   ) {
-    // Desktop: 112x112 radial LOD (2.0m inner core -> 551m radius, 36% fewer tris than old flat plane!)
-    // Mobile:  84x84 radial LOD  (2.5m inner core -> 531m radius, 64% fewer tris!)
-    const coreHalf = isTouchDevice ? 20 : 28;
-    this.coreStep = isTouchDevice ? 2.5 : 2.0;
-    const outerRings = isTouchDevice ? 22 : 28;
-    const outerGrowth = isTouchDevice ? 0.88 : 0.56;
+    // Desktop: 112x112 radial LOD (2.0m core -> 551m radius)
+    // Mobile:  68x68 radial LOD   (2.6m core -> 364m radius, 76% fewer tris than old flat plane!)
+    const coreHalf = isTouchDevice ? 16 : 28;
+    this.coreStep = isTouchDevice ? 2.6 : 2.0;
+    const outerRings = isTouchDevice ? 18 : 28;
+    const outerGrowth = isTouchDevice ? 0.85 : 0.56;
+
+    this.maxIslands = isTouchDevice ? 12 : 24;
+    this.maxShips = isTouchDevice ? 4 : 8;
 
     const geometry = buildRadialLodOceanGeometry(coreHalf, this.coreStep, outerRings, outerGrowth);
-    this.detailTex = createOceanDetailTexture(maxAnisotropy);
+    this.detailTex = createOceanDetailTexture(isTouchDevice ? 1 : maxAnisotropy);
 
-    for (let i = 0; i < MAX_SHADER_ISLANDS; i++) {
+    for (let i = 0; i < this.maxIslands; i++) {
       this.islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
     }
-    for (let i = 0; i < MAX_SHADER_SHIPS; i++) {
+    for (let i = 0; i < this.maxShips; i++) {
       this.shipUniforms.push(new THREE.Vector4(0, 0, 0, 0));
     }
+
+    const mobileDefine = isTouchDevice ? '#define MOBILE_OCEAN 1' : '';
 
     this.material = new THREE.ShaderMaterial({
       uniforms: {
@@ -157,7 +161,7 @@ export class OceanRenderer {
         uShipCount: { value: 0 },
       },
       vertexShader: /* glsl */ `
-        #define MAX_ISLANDS ${MAX_SHADER_ISLANDS}
+        #define MAX_ISLANDS ${this.maxIslands}
 
         uniform float uTime;
         uniform vec2 uFocusPos;
@@ -178,7 +182,7 @@ export class OceanRenderer {
 
           // Distance from focus point for horizon short-wave attenuation (zero distant shimmer)
           float focusDist = length(baseXZ - uFocusPos);
-          float shortFade = smoothstep(230.0, 68.0, focusDist);
+          float shortFade = smoothstep(210.0, 62.0, focusDist);
 
           // Signed distance to nearest island/reef shoreline (computed per-vertex -> 150x faster than per-pixel!)
           float minShore = 120.0;
@@ -205,7 +209,8 @@ export class OceanRenderer {
         }
       `,
       fragmentShader: /* glsl */ `
-        #define MAX_SHIPS ${MAX_SHADER_SHIPS}
+        ${mobileDefine}
+        #define MAX_SHIPS ${this.maxShips}
 
         uniform float uTime;
         uniform vec4 uScrollA;
@@ -242,35 +247,42 @@ export class OceanRenderer {
           vec3 V = viewVec / max(dist, 0.001);
           vec3 L = normalize(uSunDir);
 
-          // Continuous world XZ preserves exact screen-space dFdx/dFdy mipmap derivatives (zero origin seam!)
           vec2 wXZ = vWorldPos.xz;
 
-          // 3 hardware-mipmapped drifting capillary/foam layers (R,G = normal slopes, B = Voronoi foam/caustics, A = fBm)
+          // Hardware-mipmapped drifting capillary/foam layers (2 fetches on mobile = 60% less texture BW!)
           vec2 uvMid = wXZ * 0.036 + uScrollA.xy;
           vec2 uvCross = (ROT_A * wXZ) * 0.072 + uScrollA.zw;
-          vec2 uvFine = (ROT_B * wXZ) * 0.148 + uScrollB.xy;
           vec4 texMid = texture2D(uDetailTex, uvMid);
           vec4 texCross = texture2D(uDetailTex, uvCross);
-          vec4 texFine = texture2D(uDetailTex, uvFine);
-          float closeFade = smoothstep(82.0, 16.0, dist);
 
-          // Macro low-frequency current & cloud-shadow patches across wide ocean vistas
-          vec2 uvMacro = wXZ * 0.0085 + uScrollB.zw;
-          float macroPatch = texture2D(uDetailTex, uvMacro).a;
+          #ifdef MOBILE_OCEAN
+            vec4 texFine = texCross;
+            float closeFade = 0.0;
+            float macroPatch = texMid.a;
+          #else
+            vec2 uvFine = (ROT_B * wXZ) * 0.148 + uScrollB.xy;
+            vec4 texFine = texture2D(uDetailTex, uvFine);
+            float closeFade = smoothstep(82.0, 16.0, dist);
+            vec2 uvMacro = wXZ * 0.0085 + uScrollB.zw;
+            float macroPatch = texture2D(uDetailTex, uvMacro).a;
+          #endif
 
           // Blend multi-scale tangent ripple slopes into analytical Gerstner wave normal
-          float detailFade = smoothstep(210.0, 24.0, dist);
+          float detailFade = smoothstep(200.0, 24.0, dist);
           vec2 gradMid = (texMid.rg - 0.5) * 2.0;
           vec2 gradCross = (texCross.rg - 0.5) * 2.0;
-          vec2 gradFine = (texFine.rg - 0.5) * 2.0;
-          vec2 rippleSlope = (gradMid * 0.28 + gradCross * 0.22 + gradFine * (0.16 * closeFade)) * detailFade;
+          #ifdef MOBILE_OCEAN
+            vec2 rippleSlope = (gradMid * 0.30 + gradCross * 0.24) * detailFade;
+          #else
+            vec2 gradFine = (texFine.rg - 0.5) * 2.0;
+            vec2 rippleSlope = (gradMid * 0.28 + gradCross * 0.22 + gradFine * (0.16 * closeFade)) * detailFade;
+          #endif
           vec3 N = normalize(vNormal + vec3(rippleSlope.x, 0.0, rippleSlope.y));
 
           // 1. Natural optical depth & swell color gradient (trough -> mid swell -> sunlit shoulder)
           float heightNorm = smoothstep(-0.92, 0.96, vWaveHeight + (macroPatch - 0.5) * 0.28);
           vec3 waterCol = mix(uDeepColor, uMidColor, smoothstep(0.0, 0.62, heightNorm));
           waterCol = mix(waterCol, uCrestColor, smoothstep(0.46, 0.96, heightNorm) * 0.72);
-          // Subtle natural open-sea current/cloud tint modulation
           waterCol *= (0.86 + 0.26 * macroPatch);
 
           // 2. Crystal-clear tropical shallow lagoon water around islands & sea rocks
@@ -286,13 +298,15 @@ export class OceanRenderer {
 
           // 4. Subsurface Scattering (SSS): natural internal emerald-turquoise translucency through thin wave ridges
           vec3 sssLightDir = normalize(-L + N * 0.58);
-          float backLit = pow(clamp(dot(V, sssLightDir), 0.0, 1.0), 2.3);
+          float backLitRaw = clamp(dot(V, sssLightDir), 0.0, 1.0);
+          float backLit = backLitRaw * backLitRaw;
           float ridgeThinness = smoothstep(0.06, 0.90, vWaveHeight + vCrestFold * 0.45);
           float sssStrength = ridgeThinness * (0.28 + 0.72 * backLit) * (1.0 - shallowMask * 0.45);
           waterCol = mix(waterCol, uSssColor, clamp(sssStrength * 0.42, 0.0, 0.46));
 
           // 5. Delicate sunlit underwater caustics in shallow lagoons & sunlit close-up swells
-          float causticWeb = pow(clamp(texCross.b * 0.55 + texFine.b * 0.45, 0.0, 1.0), 2.2);
+          float causticBase = texCross.b * 0.55 + texFine.b * 0.45;
+          float causticWeb = causticBase * causticBase;
           float causticAmt = shallowMask * 0.28 + closeFade * smoothstep(-0.15, 0.75, vWaveHeight) * 0.08 * ndl;
           waterCol += uCausticColor * causticWeb * causticAmt;
 
@@ -304,31 +318,38 @@ export class OceanRenderer {
           float crestDrive = vCrestFold * 0.74 + smoothstep(0.30, 0.95, vWaveHeight) * 0.54 + (foamBreak - 0.5) * 0.32;
           float whitecapMask = smoothstep(0.56, 0.94, crestDrive) * smoothstep(0.22, 0.78, foamLace + crestDrive * 0.28);
 
-          // 6b. Subtle wind-aligned foam streaks (Langmuir lines) on steeper ocean shoulders
-          float steepness = 1.0 - clamp(N.y, 0.0, 1.0);
-          vec2 windUv = vec2(dot(wXZ, vec2(0.857, 0.515)) * 0.024, dot(wXZ, vec2(-0.515, 0.857)) * 0.095) + uScrollA.xy;
-          float windTex = texture2D(uDetailTex, windUv).b;
-          float streakMask = smoothstep(0.66, 0.94, windTex * 0.72 + steepness * 1.45) * 0.22 * detailFade;
+          // 6b. Subtle wind-aligned foam streaks (desktop only to keep mobile shader blazing fast)
+          #ifdef MOBILE_OCEAN
+            float streakMask = 0.0;
+          #else
+            float steepness = 1.0 - clamp(N.y, 0.0, 1.0);
+            vec2 windUv = vec2(dot(wXZ, vec2(0.857, 0.515)) * 0.024, dot(wXZ, vec2(-0.515, 0.857)) * 0.095) + uScrollA.xy;
+            float windTex = texture2D(uDetailTex, windUv).b;
+            float streakMask = smoothstep(0.66, 0.94, windTex * 0.72 + steepness * 1.45) * 0.22 * detailFade;
+          #endif
 
           // 6c. Rolling animated breaking shoreline surf & coastal foam collar around every island/reef
-          // Harmonic angular speeds (244 and 330 cycles per 600s) wrap with zero discontinuity!
           float shoreZone = 1.0 - smoothstep(0.8, 7.2, shoreOrganic);
           float surfWaveA = 0.5 + 0.5 * sin(shoreOrganic * 1.45 - uTime * 2.555162 + texMid.a * 2.6);
-          float surfWaveB = 0.5 + 0.5 * sin(shoreOrganic * 2.35 - uTime * 3.455752 + texCross.a * 3.1);
-          float surfBands = smoothstep(0.58, 0.95, surfWaveA * 0.72 + surfWaveB * 0.35) * shoreZone;
+          #ifdef MOBILE_OCEAN
+            float surfBands = smoothstep(0.56, 0.94, surfWaveA) * shoreZone;
+          #else
+            float surfWaveB = 0.5 + 0.5 * sin(shoreOrganic * 2.35 - uTime * 3.455752 + texCross.a * 3.1);
+            float surfBands = smoothstep(0.58, 0.95, surfWaveA * 0.72 + surfWaveB * 0.35) * shoreZone;
+          #endif
           float beachCollar = 1.0 - smoothstep(-0.2, 1.65, shoreOrganic);
           float shoreFoam = clamp((surfBands * (0.45 + 0.75 * foamLace) + beachCollar * (0.68 + 0.45 * foamLace)), 0.0, 1.0);
 
-          // 6d. Organic hull waterline contact foam around nearby active ships
+          // 6d. Organic hull waterline contact foam around nearby active ships (fast polynomial falloff, no exp/pow!)
           float shipFoam = 0.0;
-          if (dist < 145.0 && uShipCount > 0) {
+          if (dist < 135.0 && uShipCount > 0) {
             for (int i = 0; i < MAX_SHIPS; i++) {
               if (i >= uShipCount) break;
               vec4 sh = uShips[i];
               float sd = length(vWorldPos.xz - sh.xy) - sh.z;
-              // Frothy lace ring hugging the hull waterline (wider when moving fast)
-              float ringWidth = 1.35 + sh.w * 1.15;
-              float hullBand = exp(-pow(max(sd, 0.0) / ringWidth, 2.0)) * smoothstep(-sh.z * 0.65, 0.15, sd);
+              float ringWidth = 2.4 + sh.w * 2.0;
+              float u = clamp(1.0 - max(sd, 0.0) / ringWidth, 0.0, 1.0);
+              float hullBand = u * u * smoothstep(-sh.z * 0.65, 0.15, sd);
               float intensity = (0.36 + 0.48 * sh.w) * (0.48 + 0.68 * foamLace);
               shipFoam = max(shipFoam, hullBand * intensity);
             }
@@ -350,7 +371,7 @@ export class OceanRenderer {
     });
 
     this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.receiveShadow = true;
+    this.mesh.receiveShadow = !isTouchDevice;
     this.mesh.frustumCulled = false;
   }
 
@@ -366,8 +387,7 @@ export class OceanRenderer {
     u.uTime.value = t;
     u.uFocusPos.value.set(focusX, focusZ);
 
-    // Compute texture UV scroll offsets in float64 using exact multiples of 1/600s
-    // -> ALWAYS in [0, 1), ZERO float32 drift, ZERO seam when t wraps from 600s -> 0s!
+    // Exact multiples of 1/600s -> ALWAYS in [0, 1), ZERO float32 drift, ZERO seam on wrap!
     const frac = (v: number): number => v - Math.floor(v);
     u.uScrollA.value.set(
       frac((t * 11) / 600),
@@ -382,12 +402,10 @@ export class OceanRenderer {
       frac((t * 2) / 600)
     );
 
-    // Snap radial LOD grid to inner coreStep lattice -> ZERO vertex swimming inside 112m gameplay viewport!
     const snapX = Math.round(focusX / this.coreStep) * this.coreStep;
     const snapZ = Math.round(focusZ / this.coreStep) * this.coreStep;
     this.mesh.position.set(snapX, 0, snapZ);
 
-    // Update nearest islands/reefs for shallow lagoon & organic shoreline surf (cached when focus moves < 12m)
     if (colliders) {
       const movedSq =
         (focusX - this.lastIslandFocusX) * (focusX - this.lastIslandFocusX) +
@@ -412,10 +430,10 @@ export class OceanRenderer {
           if (dSq > 260 * 260) continue;
           this.islandScratch.push({ distSq: dSq, x: c.x, z: c.z, r: c.radius });
         }
-        if (this.islandScratch.length > MAX_SHADER_ISLANDS) {
+        if (this.islandScratch.length > this.maxIslands) {
           this.islandScratch.sort((a, b) => a.distSq - b.distSq);
         }
-        const count = Math.min(MAX_SHADER_ISLANDS, this.islandScratch.length);
+        const count = Math.min(this.maxIslands, this.islandScratch.length);
         for (let i = 0; i < count; i++) {
           const it = this.islandScratch[i];
           this.islandUniforms[i].set(it.x, it.z, it.r, 1);
@@ -424,7 +442,6 @@ export class OceanRenderer {
       }
     }
 
-    // Update nearest active ships for organic waterline contact foam right in the ocean shader
     if (ships) {
       this.shipScratch.length = 0;
       for (let i = 0; i < ships.length; i++) {
@@ -433,7 +450,7 @@ export class OceanRenderer {
         const dx = s.x - focusX;
         const dz = s.z - focusZ;
         const dSq = dx * dx + dz * dz;
-        if (dSq > 145 * 145) continue;
+        if (dSq > 135 * 135) continue;
         const spdNorm = Math.min(1, Math.hypot(s.vx, s.vz) / Math.max(1, s.stats.maxSpeed));
         this.shipScratch.push({
           distSq: dSq,
@@ -443,10 +460,10 @@ export class OceanRenderer {
           spd: spdNorm,
         });
       }
-      if (this.shipScratch.length > MAX_SHADER_SHIPS) {
+      if (this.shipScratch.length > this.maxShips) {
         this.shipScratch.sort((a, b) => a.distSq - b.distSq);
       }
-      const sCount = Math.min(MAX_SHADER_SHIPS, this.shipScratch.length);
+      const sCount = Math.min(this.maxShips, this.shipScratch.length);
       for (let i = 0; i < sCount; i++) {
         const sh = this.shipScratch[i];
         this.shipUniforms[i].set(sh.x, sh.z, sh.r, sh.spd);

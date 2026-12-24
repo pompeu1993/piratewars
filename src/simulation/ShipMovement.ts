@@ -1,3 +1,4 @@
+import { WORLD_CONFIG } from '../config/worldConfig';
 import { sampleWave } from '../world/OceanWaveField';
 import { DUTCHMAN_CONFIG, GHOST_MIST_CONFIG, type ShipEntity } from './ShipEntity';
 
@@ -288,6 +289,24 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
   ship.vz = nfz * fwdSpeed + nrz * latSpeed;
   ship.x += ship.vx * dt;
   ship.z += ship.vz * dt;
+
+  // Soft ocean-current arena boundary so captains never drift kilometers apart in an empty void
+  const arenaSoft = WORLD_CONFIG.arenaRadius;
+  const arenaHard = arenaSoft + 32;
+  const distFromCenter = Math.hypot(ship.x, ship.z);
+  if (distFromCenter > arenaSoft) {
+    const invD = 1 / Math.max(1, distFromCenter);
+    const inX = -ship.x * invD;
+    const inZ = -ship.z * invD;
+    const excess = Math.min(1, (distFromCenter - arenaSoft) / 32);
+    const pushAccel = (14 + excess * 28) * dt;
+    ship.vx += inX * pushAccel;
+    ship.vz += inZ * pushAccel;
+    if (distFromCenter > arenaHard) {
+      ship.x = (ship.x * invD) * arenaHard;
+      ship.z = (ship.z * invD) * arenaHard;
+    }
+  }
 
   // Analytic wave buoyancy + turning bank angle
   const wave = sampleWave(ship.x, ship.z, time);

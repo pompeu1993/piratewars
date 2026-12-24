@@ -45,6 +45,13 @@ export interface HudCallbacks {
 const RING_RADIUS = 14.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const TOP_RANK_COUNT = 7;
+const MAX_HUMAN_TRACKERS = 4;
+
+interface HumanTrackerSlot {
+  el: HTMLDivElement;
+  arrowWrap: HTMLDivElement;
+  label: HTMLSpanElement;
+}
 
 export class HudController {
   private readonly root: HTMLDivElement;
@@ -100,6 +107,7 @@ export class HudController {
   private readonly leaderTracker: HTMLDivElement;
   private readonly leaderArrowWrap: HTMLDivElement;
   private readonly leaderDist: HTMLSpanElement;
+  private readonly humanTrackers: HumanTrackerSlot[] = [];
   private readonly toastEl: HTMLDivElement;
   private readonly touchFireBtn: HTMLButtonElement;
   private readonly touchSideBtn: HTMLButtonElement;
@@ -110,6 +118,9 @@ export class HudController {
   private readonly gameOverRecord: HTMLDivElement;
   private currentProfile: CaptainProfile | null = null;
 
+  private readonly isCompactTouch: boolean;
+  private lastHudDomUpdateMs = 0;
+  private lastTrackerUpdateMs = 0;
   private grimoireOpen = false;
   private rankingCollapsed = false;
   private joyTouchId: number | null = null;
@@ -122,6 +133,8 @@ export class HudController {
   private readonly tmpNdcPos = new THREE.Vector3();
 
   constructor(container: HTMLElement, callbacks: HudCallbacks) {
+    this.isCompactTouch =
+      window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
     this.root = document.createElement('div');
     this.root.className = 'hud-root';
     this.root.innerHTML = `
@@ -484,6 +497,27 @@ export class HudController {
     this.leaderTracker = q('leaderTracker');
     this.leaderArrowWrap = q('leaderArrowWrap');
     this.leaderDist = q('leaderDist');
+
+    // Pooled minimalist off-screen compass markers pointing toward online human captains (no radar clutter!)
+    for (let i = 0; i < MAX_HUMAN_TRACKERS; i++) {
+      const el = document.createElement('div');
+      el.className = 'human-tracker';
+      el.innerHTML = `
+        <div class="human-tracker-ring">
+          <div class="human-arrow-wrap"><div class="human-arrow"></div></div>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2L5 14h14L12 2zm-8 14c1.2 2.4 4.2 4 8 4s6.8-1.6 8-4H4z"/>
+          </svg>
+        </div>
+        <span class="human-tracker-label"></span>
+      `;
+      this.root.appendChild(el);
+      this.humanTrackers.push({
+        el,
+        arrowWrap: el.querySelector('.human-arrow-wrap') as HTMLDivElement,
+        label: el.querySelector('.human-tracker-label') as HTMLSpanElement,
+      });
+    }
     this.toastEl = q('toast');
     this.touchFireBtn = q('touchFireBtn');
     this.touchSideBtn = q('touchSideBtn');
@@ -612,6 +646,9 @@ export class HudController {
       this.setGrimoireOpen(false);
       this.hideGameOver();
       this.leaderTracker.classList.remove('visible');
+      for (let i = 0; i < this.humanTrackers.length; i++) {
+        this.humanTrackers[i].el.classList.remove('visible');
+      }
     }
   }
 
@@ -867,102 +904,122 @@ export class HudController {
   }
 
   update(player: ShipEntity, ships: ShipEntity[], camera: THREE.Camera): void {
-    // 1. Minimalist HP bar
-    const hpPct = Math.max(0, Math.min(100, (player.hp / Math.max(1, player.stats.maxHp)) * 100));
-    this.hpBar.style.width = `${hpPct}%`;
-    this.hpBar.classList.toggle('warn', hpPct <= 55 && hpPct > 28);
-    this.hpBar.classList.toggle('low', hpPct <= 28);
+    const nowMs = performance.now();
+    // On mobile, throttle tracker transforms to ~30Hz and static HUD bars/SVGs to ~20Hz to kill DOM layout jank!
+    const trackerMinGap = this.isCompactTouch ? 33 : 0;
+    const domMinGap = this.isCompactTouch ? 55 : 0;
 
-    // 2. Minimalist shot icon + radial reload/ammo ring
-    const reloading = player.isReloading;
-    this.shotWrap.classList.toggle('reloading', reloading);
-    this.shotRingProgress.classList.toggle('reloading', reloading);
+    if (nowMs - this.lastHudDomUpdateMs >= domMinGap) {
+      this.lastHudDomUpdateMs = nowMs;
 
-    const ringFrac = reloading
-      ? player.reloadProgress
-      : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
-    const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ringFrac)));
-    this.shotRingProgress.style.strokeDashoffset = offset.toFixed(2);
-    this.shotCount.textContent = reloading ? '…' : String(player.ammoInSalvo);
-    const sideArrow = player.aimSide === 1 ? '◄' : '►';
-    this.sideIndicator.textContent = sideArrow;
-    this.touchSideBtn.textContent = sideArrow;
-    this.touchFireBtn.classList.toggle('reloading', reloading);
+      // 1. Minimalist HP bar
+      const hpPct = Math.max(0, Math.min(100, (player.hp / Math.max(1, player.stats.maxHp)) * 100));
+      this.hpBar.style.width = `${hpPct.toFixed(1)}%`;
+      this.hpBar.classList.toggle('warn', hpPct <= 55 && hpPct > 28);
+      this.hpBar.classList.toggle('low', hpPct <= 28);
 
-    // 3. Grimório Pirata gold & 5-skill store sync
-    const canAffordAny =
-      (!player.hasBarrelSkill && player.gold >= BARREL_SKILL_CONFIG.goldCost) ||
-      (!player.hasGhostMistSkill && player.gold >= GHOST_MIST_CONFIG.goldCost) ||
-      (!player.hasDutchmanSkill && player.gold >= DUTCHMAN_CONFIG.goldCost) ||
-      (!player.hasGreekFireSkill && player.gold >= GREEK_FIRE_CONFIG.goldCost) ||
-      (!player.hasMortarSkill && player.gold >= MORTAR_SKILL_CONFIG.goldCost);
+      // 2. Minimalist shot icon + radial reload/ammo ring
+      const reloading = player.isReloading;
+      this.shotWrap.classList.toggle('reloading', reloading);
+      this.shotRingProgress.classList.toggle('reloading', reloading);
 
-    this.grimoireGoldBadge.textContent = String(player.gold);
-    this.grimoireBtn.classList.toggle('can-afford', canAffordAny);
-    this.grimoireGoldText.textContent = `${player.gold} Gold`;
+      const ringFrac = reloading
+        ? player.reloadProgress
+        : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
+      const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ringFrac)));
+      this.shotRingProgress.style.strokeDashoffset = offset.toFixed(2);
+      this.shotCount.textContent = reloading ? '…' : String(player.ammoInSalvo);
+      const sideArrow = player.aimSide === 1 ? '◄' : '►';
+      this.sideIndicator.textContent = sideArrow;
+      this.touchSideBtn.textContent = sideArrow;
+      this.touchFireBtn.classList.toggle('reloading', reloading);
 
-    this.syncStoreBtn(this.buyBarrelBtn, player.hasBarrelSkill, player.gold, BARREL_SKILL_CONFIG.goldCost, '2');
-    this.syncStoreBtn(this.buyDutchmanBtn, player.hasDutchmanSkill, player.gold, DUTCHMAN_CONFIG.goldCost, '1 / F');
-    this.syncStoreBtn(this.buyGhostBtn, player.hasGhostMistSkill, player.gold, GHOST_MIST_CONFIG.goldCost, '4');
-    this.syncStoreBtn(this.buyGreekBtn, player.hasGreekFireSkill, player.gold, GREEK_FIRE_CONFIG.goldCost, '5');
-    this.syncStoreBtn(this.buyMortarBtn, player.hasMortarSkill, player.gold, MORTAR_SKILL_CONFIG.goldCost, '3');
+      // 3. Grimório Pirata gold & 5-skill store sync
+      const canAffordAny =
+        (!player.hasBarrelSkill && player.gold >= BARREL_SKILL_CONFIG.goldCost) ||
+        (!player.hasGhostMistSkill && player.gold >= GHOST_MIST_CONFIG.goldCost) ||
+        (!player.hasDutchmanSkill && player.gold >= DUTCHMAN_CONFIG.goldCost) ||
+        (!player.hasGreekFireSkill && player.gold >= GREEK_FIRE_CONFIG.goldCost) ||
+        (!player.hasMortarSkill && player.gold >= MORTAR_SKILL_CONFIG.goldCost);
 
-    // 4. Minimalist skill cooldown icons (visible once bought)
-    this.syncSkillIcon(
-      this.dutchmanSkillBtn,
-      this.dutchmanRing,
-      this.dutchmanBadge,
-      player.hasDutchmanSkill,
-      player.isDutchmanActive,
-      player.dutchmanCooldown,
-      player.dutchmanCooldownProgress,
-      '1'
-    );
-    this.syncSkillIcon(
-      this.barrelSkillBtn,
-      this.barrelRing,
-      this.barrelBadge,
-      player.hasBarrelSkill,
-      false,
-      player.barrelCooldown,
-      player.barrelCooldownProgress,
-      '2'
-    );
-    this.syncSkillIcon(
-      this.mortarSkillBtn,
-      this.mortarRing,
-      this.mortarBadge,
-      player.hasMortarSkill,
-      false,
-      player.mortarCooldown,
-      player.mortarCooldownProgress,
-      '3'
-    );
-    this.syncSkillIcon(
-      this.ghostSkillBtn,
-      this.ghostRing,
-      this.ghostBadge,
-      player.hasGhostMistSkill,
-      player.isGhostMistActive,
-      player.ghostMistCooldown,
-      player.ghostMistCooldownProgress,
-      '4'
-    );
-    this.syncSkillIcon(
-      this.greekSkillBtn,
-      this.greekRing,
-      this.greekBadge,
-      player.hasGreekFireSkill,
-      false,
-      player.greekFireCooldown,
-      player.greekFireCooldownProgress,
-      '5'
-    );
+      this.grimoireGoldBadge.textContent = String(player.gold);
+      this.grimoireBtn.classList.toggle('can-afford', canAffordAny);
+      this.grimoireGoldText.textContent = `${player.gold} Gold`;
 
-    // 5. Real-time ship ranking leaderboard & #1 Man-o'-War directional skull tracker
-    const leader = this.updateRanking(player, ships);
-    this.updateLeaderTracker(player, leader, camera);
+      if (this.grimoireOpen) {
+        this.syncStoreBtn(this.buyBarrelBtn, player.hasBarrelSkill, player.gold, BARREL_SKILL_CONFIG.goldCost, '2');
+        this.syncStoreBtn(this.buyDutchmanBtn, player.hasDutchmanSkill, player.gold, DUTCHMAN_CONFIG.goldCost, '1 / F');
+        this.syncStoreBtn(this.buyGhostBtn, player.hasGhostMistSkill, player.gold, GHOST_MIST_CONFIG.goldCost, '4');
+        this.syncStoreBtn(this.buyGreekBtn, player.hasGreekFireSkill, player.gold, GREEK_FIRE_CONFIG.goldCost, '5');
+        this.syncStoreBtn(this.buyMortarBtn, player.hasMortarSkill, player.gold, MORTAR_SKILL_CONFIG.goldCost, '3');
+      }
+
+      // 4. Minimalist skill cooldown icons (visible once bought)
+      this.syncSkillIcon(
+        this.dutchmanSkillBtn,
+        this.dutchmanRing,
+        this.dutchmanBadge,
+        player.hasDutchmanSkill,
+        player.isDutchmanActive,
+        player.dutchmanCooldown,
+        player.dutchmanCooldownProgress,
+        '1'
+      );
+      this.syncSkillIcon(
+        this.barrelSkillBtn,
+        this.barrelRing,
+        this.barrelBadge,
+        player.hasBarrelSkill,
+        false,
+        player.barrelCooldown,
+        player.barrelCooldownProgress,
+        '2'
+      );
+      this.syncSkillIcon(
+        this.mortarSkillBtn,
+        this.mortarRing,
+        this.mortarBadge,
+        player.hasMortarSkill,
+        false,
+        player.mortarCooldown,
+        player.mortarCooldownProgress,
+        '3'
+      );
+      this.syncSkillIcon(
+        this.ghostSkillBtn,
+        this.ghostRing,
+        this.ghostBadge,
+        player.hasGhostMistSkill,
+        player.isGhostMistActive,
+        player.ghostMistCooldown,
+        player.ghostMistCooldownProgress,
+        '4'
+      );
+      this.syncSkillIcon(
+        this.greekSkillBtn,
+        this.greekRing,
+        this.greekBadge,
+        player.hasGreekFireSkill,
+        false,
+        player.greekFireCooldown,
+        player.greekFireCooldownProgress,
+        '5'
+      );
+
+      // 5. Real-time ship ranking leaderboard
+      this.cachedLeader = this.updateRanking(player, ships);
+    }
+
+    // 6. GPU-composited #1 Man-o'-War skull tracker & online human captain compass pointers
+    if (nowMs - this.lastTrackerUpdateMs >= trackerMinGap) {
+      this.lastTrackerUpdateMs = nowMs;
+      const leader = this.cachedLeader;
+      this.updateLeaderTracker(player, leader, camera);
+      this.updateHumanTrackers(player, ships, leader, camera);
+    }
   }
+
+  private cachedLeader: ShipEntity | null = null;
 
   private updateRanking(player: ShipEntity, ships: ShipEntity[]): ShipEntity | null {
     const alive = ships.filter((s) => s.alive);
@@ -1063,10 +1120,9 @@ export class HudController {
 
     if (onScreen) {
       const sx = (this.tmpNdcPos.x * 0.5 + 0.5) * vw;
-      const sy = (-this.tmpNdcPos.y * 0.5 + 0.5) * vh - 26;
+      const sy = Math.max(36, (-this.tmpNdcPos.y * 0.5 + 0.5) * vh - 26);
       this.leaderTracker.classList.add('onscreen');
-      this.leaderTracker.style.left = `${sx.toFixed(1)}px`;
-      this.leaderTracker.style.top = `${Math.max(36, sy).toFixed(1)}px`;
+      this.leaderTracker.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
       return;
     }
 
@@ -1075,8 +1131,8 @@ export class HudController {
     const dirY = -this.tmpViewPos.y;
     const angle = Math.atan2(dirY, dirX);
 
-    const padX = 56;
-    const padY = 64;
+    const padX = this.isCompactTouch ? 42 : 56;
+    const padY = this.isCompactTouch ? 58 : 64;
     const halfW = vw * 0.5 - padX;
     const halfH = vh * 0.5 - padY;
 
@@ -1086,17 +1142,91 @@ export class HudController {
     const scaleY = Math.abs(sinA) > 0.0001 ? halfH / Math.abs(sinA) : Infinity;
     const edgeT = Math.min(scaleX, scaleY);
 
-    let px = vw * 0.5 + cosA * edgeT;
+    const px = vw * 0.5 + cosA * edgeT;
     let py = vh * 0.5 + sinA * edgeT;
 
-    if (px > vw - 280 && py < 245) {
-      py = Math.max(py, 250);
+    if (px > vw - 260 && py < 235) {
+      py = Math.max(py, 240);
     }
 
     const distMeters = Math.round(Math.hypot(leader.x - player.x, leader.z - player.z));
-    this.leaderTracker.style.left = `${px.toFixed(1)}px`;
-    this.leaderTracker.style.top = `${py.toFixed(1)}px`;
+    this.leaderTracker.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%)`;
     this.leaderArrowWrap.style.transform = `rotate(${(angle + Math.PI * 0.5).toFixed(3)}rad)`;
-    this.leaderDist.textContent = `${distMeters}m`;
+    this.leaderDist.textContent = leader.isRemotePlayer
+      ? `${leader.name} · ${distMeters}m`
+      : `${distMeters}m`;
+  }
+
+  /** Minimalist cyan screen-edge compass pointers for off-screen online human captains so players always find each other! */
+  private updateHumanTrackers(
+    player: ShipEntity,
+    ships: ShipEntity[],
+    leader: ShipEntity | null,
+    camera: THREE.Camera
+  ): void {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw <= 0 || vh <= 0) return;
+
+    const humans: Array<{ ship: ShipEntity; distSq: number }> = [];
+    for (let i = 0; i < ships.length; i++) {
+      const s = ships[i];
+      if (!s.isRemotePlayer || !s.alive) continue;
+      if (leader && s.id === leader.id) continue; // Already highlighted by Man-o'-War skull tracker
+      const dx = s.x - player.x;
+      const dz = s.z - player.z;
+      humans.push({ ship: s, distSq: dx * dx + dz * dz });
+    }
+    if (humans.length > 1) {
+      humans.sort((a, b) => a.distSq - b.distSq);
+    }
+
+    const padX = this.isCompactTouch ? 42 : 56;
+    const padY = this.isCompactTouch ? 64 : 68;
+    const halfW = vw * 0.5 - padX;
+    const halfH = vh * 0.5 - padY;
+
+    let slotIdx = 0;
+    for (let i = 0; i < humans.length && slotIdx < this.humanTrackers.length; i++) {
+      const s = humans[i].ship;
+      const topY = s.y + (s.stats.modelType === 'Rowboat' ? 3.5 : 7.0) * s.renderedScale;
+      this.tmpWorldPos.set(s.x, topY, s.z);
+      this.tmpViewPos.copy(this.tmpWorldPos).applyMatrix4(camera.matrixWorldInverse);
+      this.tmpNdcPos.copy(this.tmpWorldPos).project(camera);
+
+      const inFront = this.tmpViewPos.z < -0.5;
+      const onScreen =
+        inFront &&
+        Math.abs(this.tmpNdcPos.x) <= 0.9 &&
+        Math.abs(this.tmpNdcPos.y) <= 0.86;
+      if (onScreen) continue; // Already visible directly on ocean!
+
+      const dirX = this.tmpViewPos.x;
+      const dirY = -this.tmpViewPos.y;
+      const angle = Math.atan2(dirY, dirX);
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const scaleX = Math.abs(cosA) > 0.0001 ? halfW / Math.abs(cosA) : Infinity;
+      const scaleY = Math.abs(sinA) > 0.0001 ? halfH / Math.abs(sinA) : Infinity;
+      const edgeT = Math.min(scaleX, scaleY);
+
+      const px = vw * 0.5 + cosA * edgeT;
+      let py = vh * 0.5 + sinA * edgeT;
+      if (px > vw - 260 && py < 235) {
+        py = Math.max(py, 240);
+      }
+
+      const distMeters = Math.round(Math.sqrt(humans[i].distSq));
+      const slot = this.humanTrackers[slotIdx++];
+      slot.el.classList.add('visible');
+      slot.el.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      slot.arrowWrap.style.transform = `rotate(${(angle + Math.PI * 0.5).toFixed(3)}rad)`;
+      const shortName = s.name.length > 12 ? `${s.name.slice(0, 11)}…` : s.name;
+      slot.label.textContent = `${shortName} · ${distMeters}m`;
+    }
+
+    for (let i = slotIdx; i < this.humanTrackers.length; i++) {
+      this.humanTrackers[i].el.classList.remove('visible');
+    }
   }
 }

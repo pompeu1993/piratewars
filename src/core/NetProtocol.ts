@@ -29,6 +29,7 @@ export const NET_EVENTS = {
   PLAYER_STATE: 's', // 36-byte quantized binary ArrayBuffer
   BOT_BATCH: 'b', // 8 + 24*N bytes quantized binary ArrayBuffer (Host -> Peers)
   COMBAT_ACTION: 'c', // 32-byte quantized binary ArrayBuffer (fire, hit, skill, sunk, ping/pong)
+  HELLO: 'h', // Lightweight JSON captain identity handshake (backs up Presence for instant discovery!)
 } as const;
 
 export const enum CombatPacketKind {

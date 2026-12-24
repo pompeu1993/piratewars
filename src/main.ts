@@ -49,6 +49,7 @@ async function bootstrap(): Promise<void> {
   const assets = new AssetManager();
   const input = new InputManager(sceneManager.renderer.domElement);
   const cameraCtrl = new CameraController();
+  cameraCtrl.setTouchMode(sceneManager.isTouchDevice);
   const sound = new SoundManager(events);
   const auth = new AuthService();
 
@@ -65,6 +66,11 @@ async function bootstrap(): Promise<void> {
   let attractFocusZ = 0;
   let attractBadgeTimer = 0;
   let netHudTimer = 0;
+  let gameplayEnteredAtMs = 0;
+  let spawnOriginX = 0;
+  let spawnOriginZ = 0;
+  let hasAutoRelocatedNearHumans = false;
+  let lastTouchAimHeld = false;
 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
@@ -213,6 +219,27 @@ async function bootstrap(): Promise<void> {
     onPeerLeft: (peer) => {
       if (gameMode === 'playing') {
         hud.showToast(`${peer.captainName} deixou o mar`);
+      }
+    },
+    onRemoteHumanSpawned: (remoteShip) => {
+      // If we just entered the Global Server (within 4.5s) and an online captain is far away,
+      // smoothly drop our fresh ship into calm water ~70-100m away so players find each other right away!
+      if (gameMode !== 'playing' || !playerShip || !playerShip.alive) return;
+      if (hasAutoRelocatedNearHumans) return;
+      const sinceJoinMs = performance.now() - gameplayEnteredAtMs;
+      if (sinceJoinMs > 4500 || playerShip.supplies > 0) return;
+
+      const movedDist = Math.hypot(playerShip.x - spawnOriginX, playerShip.z - spawnOriginZ);
+      const distToHuman = Math.hypot(playerShip.x - remoteShip.x, playerShip.z - remoteShip.z);
+      if (movedDist < 28 && distToHuman > 125) {
+        hasAutoRelocatedNearHumans = true;
+        const spot = findQuietRespawnSpot(remoteShip.x, remoteShip.z, true);
+        playerShip.x = spot.x;
+        playerShip.z = spot.z;
+        playerShip.yaw = Math.atan2(remoteShip.x - spot.x, remoteShip.z - spot.z);
+        worldChunks.update(playerShip.x, playerShip.z);
+        cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
+        hud.showToast(`⛵ Capitão ${remoteShip.name} avistado nas proximidades!`);
       }
     },
   });
@@ -481,16 +508,16 @@ async function bootstrap(): Promise<void> {
   );
   sceneManager.scene.add(ocean.mesh);
 
-  const worldChunks = new WorldChunkManager(sceneManager.scene, assets);
+  const worldChunks = new WorldChunkManager(sceneManager.scene, assets, sceneManager.isTouchDevice);
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
-  const shipRenderer = new ShipRenderer(sceneManager.scene, assets);
+  const shipRenderer = new ShipRenderer(sceneManager.scene, assets, sceneManager.isTouchDevice);
   overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
   combat = new CombatSystem(sceneManager.scene, events);
   skills = new SkillSystem(sceneManager.scene, events);
   const collisions = new CollisionSystem(events);
   loot = new LootSystem(sceneManager.scene, assets, events);
   ai = new AISystem();
-  const vfx = new VfxManager(sceneManager.scene, events);
+  const vfx = new VfxManager(sceneManager.scene, events, sceneManager.isTouchDevice);
 
   // Camera shake & UI toasts bound to gameplay events
   events.on('cannon:fired', (e) => {
@@ -659,7 +686,11 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  function findQuietRespawnSpot(originX: number, originZ: number): { x: number; z: number } {
+  function findQuietRespawnSpot(
+    originX: number,
+    originZ: number,
+    preferNearAnchor = false
+  ): { x: number; z: number } {
     const chunkCache = new Map<string, ReturnType<typeof generateChunk>>();
     const getChunkColliders = (wx: number, wz: number) => {
       const cx = Math.floor(wx / WORLD_CONFIG.chunkSize);
@@ -679,14 +710,44 @@ async function bootstrap(): Promise<void> {
       return out;
     };
 
-    let bestSpot = { x: originX + 180, z: originZ + 180 };
+    // If online human captains are sailing in the Global Server, anchor respawn nearby (safe ~70..130m)
+    // so captains always stay in the same live archipelago and quickly cross paths!
+    let anchorX = originX;
+    let anchorZ = originZ;
+    let nearHumanMode = preferNearAnchor;
+    if (!nearHumanMode) {
+      const humans = mp.getRemoteHumanShips();
+      if (humans.length > 0) {
+        const pick = humans[Math.floor(Math.random() * humans.length)];
+        anchorX = pick.x;
+        anchorZ = pick.z;
+        nearHumanMode = true;
+      }
+    }
+
+    const maxArena = WORLD_CONFIG.arenaRadius - 40;
+    const minDist = nearHumanMode ? 68 : 95;
+    const maxDist = nearHumanMode ? 128 : 210;
+
+    let bestSpot = {
+      x: Math.max(-maxArena, Math.min(maxArena, anchorX + 82)),
+      z: Math.max(-maxArena, Math.min(maxArena, anchorZ + 82)),
+    };
     let bestSafetyScore = -Infinity;
 
     for (let attempt = 0; attempt < 48; attempt++) {
       const angle = Math.random() * Math.PI * 2;
-      const dist = 140 + Math.random() * 240;
-      const x = originX + Math.sin(angle) * dist;
-      const z = originZ + Math.cos(angle) * dist;
+      const dist = minDist + Math.random() * (maxDist - minDist);
+      let x = anchorX + Math.sin(angle) * dist;
+      let z = anchorZ + Math.cos(angle) * dist;
+
+      // Keep every spawn cleanly inside the bounded Global Sea Arena!
+      const fromCenter = Math.hypot(x, z);
+      if (fromCenter > maxArena) {
+        const scale = maxArena / fromCenter;
+        x *= scale;
+        z *= scale;
+      }
 
       const colliders = getChunkColliders(x, z);
       let minIslandGap = Infinity;
@@ -694,7 +755,7 @@ async function bootstrap(): Promise<void> {
         const gap = Math.hypot(x - colliders[i].x, z - colliders[i].z) - colliders[i].radius;
         if (gap < minIslandGap) minIslandGap = gap;
       }
-      if (minIslandGap < 26) continue;
+      if (minIslandGap < 24) continue;
 
       let nearWhirlpool = false;
       for (const wp of whirlpools.activeHazards) {
@@ -712,10 +773,11 @@ async function bootstrap(): Promise<void> {
         if (!s.alive || s.isPlayer) continue;
         const d = Math.hypot(x - s.x, z - s.z);
         if (d < minShipDist) minShipDist = d;
-        if (d < 120) nearbyShips++;
+        if (d < 56) nearbyShips++;
       }
+      if (minShipDist < 48) continue; // Never spawn-kill inside cannon fire!
 
-      const safetyScore = Math.min(260, minShipDist) - nearbyShips * 55 + Math.min(40, minIslandGap) * 0.4;
+      const safetyScore = Math.min(180, minShipDist) - nearbyShips * 65 + Math.min(40, minIslandGap) * 0.4;
       if (safetyScore > bestSafetyScore) {
         bestSafetyScore = safetyScore;
         bestSpot = { x, z };
@@ -815,10 +877,17 @@ async function bootstrap(): Promise<void> {
     // Slight random spawn jitter near safe origin so simultaneous players don't spawn inside each other
     const spawnAngle = Math.random() * Math.PI * 2;
     const spawnDist = 8 + Math.random() * 14;
+    spawnOriginX = Math.sin(spawnAngle) * spawnDist;
+    spawnOriginZ = Math.cos(spawnAngle) * spawnDist;
+    gameplayEnteredAtMs = performance.now();
+    hasAutoRelocatedNearHumans = false;
+    hasCursorAim = false;
+    lastTouchAimHeld = false;
+
     playerShip = new ShipEntity(
       true,
-      Math.sin(spawnAngle) * spawnDist,
-      Math.cos(spawnAngle) * spawnDist,
+      spawnOriginX,
+      spawnOriginZ,
       spawnAngle,
       0,
       {
@@ -830,7 +899,10 @@ async function bootstrap(): Promise<void> {
     ships = [playerShip];
 
     worldChunks.update(playerShip.x, playerShip.z);
-    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, globalRoom.target_bots);
+    const initialBots = sceneManager.isTouchDevice
+      ? Math.min(7, globalRoom.target_bots)
+      : globalRoom.target_bots;
+    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, initialBots);
     loot?.spawnInitialWildSupplies(playerShip.x, playerShip.z, worldChunks.activeColliders);
     whirlpools.spawnInitialWhirlpools(playerShip.x, playerShip.z, worldChunks.activeColliders);
     cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
@@ -991,10 +1063,20 @@ async function bootstrap(): Promise<void> {
     simTime = mp.getSyncedWaveTime();
 
     const sampled = input.sample();
-    if (sampled.cameraToggleJustPressed) cameraCtrl.toggleMode();
+    if (sampled.cameraToggleJustPressed) {
+      const nextMode = cameraCtrl.toggleMode();
+      hud.showToast(
+        nextMode === 'isometric'
+          ? '🎥 Câmera Fixa (Bússola)'
+          : sceneManager.isTouchDevice
+            ? '🎥 Câmera Perseguição (Leme)'
+            : '🎥 Câmera Perseguição'
+      );
+    }
     if (sampled.grimoireToggleJustPressed) hud.toggleGrimoire();
     cameraCtrl.adjustZoom(input.consumeZoomDelta());
 
+    lastTouchAimHeld = sampled.touchAimHeld;
     if (sampled.usePointerSide) {
       lastPointerNdcX = sampled.pointerNdcX;
       lastPointerNdcY = sampled.pointerNdcY;
@@ -1005,21 +1087,28 @@ async function bootstrap(): Promise<void> {
       if (sampled.joyActive) {
         const joyMag = Math.hypot(sampled.joyX, sampled.joyY);
         if (joyMag > 0.1) {
-          camRightVec.set(1, 0, 0).applyQuaternion(sceneManager.camera.quaternion);
-          const rLen = Math.hypot(camRightVec.x, camRightVec.z) || 1;
-          const rX = camRightVec.x / rLen;
-          const rZ = camRightVec.z / rLen;
-          const fX = rZ;
-          const fZ = -rX;
+          if (cameraCtrl.mode === 'chase') {
+            // Direct rudder + throttle in Chase mode -> eliminates spinning camera feedback loop!
+            playerShip.inputSteer = Math.max(-1, Math.min(1, -sampled.joyX * 1.15));
+            playerShip.inputThrottle = Math.max(-1, Math.min(1, sampled.joyY * 1.2));
+          } else {
+            // North-Up Isometric mode: joystick maps 1:1 to screen axes (UP=up, RIGHT=right, DOWN=down, LEFT=left)!
+            camRightVec.set(1, 0, 0).applyQuaternion(sceneManager.camera.quaternion);
+            const rLen = Math.hypot(camRightVec.x, camRightVec.z) || 1;
+            const rX = camRightVec.x / rLen;
+            const rZ = camRightVec.z / rLen;
+            const fX = rZ;
+            const fZ = -rX;
 
-          const worldDirX = rX * sampled.joyX + fX * sampled.joyY;
-          const worldDirZ = rZ * sampled.joyX + fZ * sampled.joyY;
-          const targetYaw = Math.atan2(worldDirX, worldDirZ);
-          let diff = targetYaw - playerShip.yaw;
-          diff = ((((diff + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+            const worldDirX = rX * sampled.joyX + fX * sampled.joyY;
+            const worldDirZ = rZ * sampled.joyX + fZ * sampled.joyY;
+            const targetYaw = Math.atan2(worldDirX, worldDirZ);
+            let diff = targetYaw - playerShip.yaw;
+            diff = ((((diff + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
 
-          playerShip.inputSteer = Math.max(-1, Math.min(1, diff * 2.4));
-          playerShip.inputThrottle = Math.min(1, joyMag * 1.15);
+            playerShip.inputSteer = Math.max(-1, Math.min(1, diff * 2.4));
+            playerShip.inputThrottle = Math.min(1, joyMag * 1.15);
+          }
         } else {
           playerShip.inputSteer = 0;
           playerShip.inputThrottle = 0;
@@ -1074,9 +1163,12 @@ async function bootstrap(): Promise<void> {
     worldChunks.update(playerShip.x, playerShip.z);
 
     if (mp.isHost) {
+      const hostBotBase = sceneManager.isTouchDevice
+        ? Math.min(7, mp.activeRoom.target_bots)
+        : mp.activeRoom.target_bots;
       const dynamicBotCap = Math.max(
         4,
-        mp.activeRoom.target_bots - Math.max(0, mp.onlinePlayerCount - 1)
+        hostBotBase - Math.max(0, mp.onlinePlayerCount - 1)
       );
       ai?.update(
         dt,
@@ -1187,6 +1279,7 @@ async function bootstrap(): Promise<void> {
     requestAnimationFrame(frame);
     const frameDt = Math.min(0.08, (now - lastTime) / 1000);
     lastTime = now;
+    sceneManager.updateDynamicResolution(frameDt);
 
     accumulator = Math.min(accumulator + frameDt, FIXED_DT * 5);
     while (accumulator >= FIXED_DT) {
@@ -1278,6 +1371,7 @@ async function bootstrap(): Promise<void> {
         pointerNdcY: lastPointerNdcY,
         broadsideDirX: broadsideDir.x,
         broadsideDirZ: broadsideDir.z,
+        touchAimHeld: lastTouchAimHeld,
       }
     );
     sceneManager.updateSunTarget(playerShip.x, playerShip.z, playerShip.stats.effectiveLength);

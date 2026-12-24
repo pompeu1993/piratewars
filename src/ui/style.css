@@ -504,7 +504,8 @@ canvas {
   position: absolute;
   top: 0;
   left: 0;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-100px, -100px, 0) translate(-50%, -50%);
+  will-change: transform;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -573,6 +574,66 @@ canvas {
 
 .leader-tracker.onscreen .leader-dist {
   display: none;
+}
+
+/* Minimalist Cyan Compass Pointers for Online Human Captains */
+.human-tracker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: translate3d(-100px, -100px, 0) translate(-50%, -50%);
+  will-change: transform;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  z-index: 11;
+}
+
+.human-tracker.visible {
+  opacity: 0.92;
+}
+
+.human-tracker-ring {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(6, 26, 40, 0.78);
+  border: 1.5px solid rgba(56, 217, 245, 0.88);
+  box-shadow: 0 0 10px rgba(56, 217, 245, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #a5f3fc;
+}
+
+.human-arrow-wrap {
+  position: absolute;
+  inset: -9px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.human-arrow {
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 8px solid #38d9f5;
+  filter: drop-shadow(0 0 3px rgba(56, 217, 245, 0.7));
+}
+
+.human-tracker-label {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #c5f6fa;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
 }
 
 .rank-flag {
@@ -1016,6 +1077,7 @@ canvas {
 .hud-root.gameplay-hidden .hud-minimal-bottom,
 .hud-root.gameplay-hidden .grimoire-popover,
 .hud-root.gameplay-hidden .leader-tracker,
+.hud-root.gameplay-hidden .human-tracker,
 .hud-root.gameplay-hidden .touch-controls {
   display: none !important;
 }
