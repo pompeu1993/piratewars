@@ -1,6 +1,8 @@
 import type { EventBus } from './EventBus';
+import { YoutubeMusicPlayer } from './YoutubeMusicPlayer';
 
 type AudioKey = 'cannon' | 'cannonHeavy' | 'reload' | 'explosion';
+const GAME_SOUNDTRACK_YT_ID = 'fhc9jsri6qE';
 
 interface LoadedClip {
   url: string;
@@ -44,6 +46,7 @@ export class SoundManager {
   private activeReloadGain: GainNode | null = null;
 
   private ambientAudio: HTMLAudioElement;
+  private ytMusic: YoutubeMusicPlayer;
   private ambientSourceConnected = false;
   private ambientStarted = false;
   private audioUnlocked = false;
@@ -87,6 +90,9 @@ export class SoundManager {
     this.ambientAudio.preload = 'auto';
     this.ambientAudio.volume = 1.0;
 
+    // Looping YouTube soundtrack (https://www.youtube.com/watch?v=fhc9jsri6qE) balanced in AAA mix
+    this.ytMusic = new YoutubeMusicPlayer(GAME_SOUNDTRACK_YT_ID, 36);
+
     const unlock = () => {
       this.audioUnlocked = true;
       this.initAudioGraph();
@@ -95,6 +101,7 @@ export class SoundManager {
       }
       this.tryDecodeAllClips();
       this.startAmbientOcean();
+      this.ytMusic.unlockAndPlay();
     };
     window.addEventListener('keydown', unlock, { once: true });
     window.addEventListener('pointerdown', unlock, { once: true });
@@ -250,6 +257,7 @@ export class SoundManager {
 
     if (this.isSubmergedAudio !== isUnderwater) {
       this.isSubmergedAudio = isUnderwater;
+      this.ytMusic.setUnderwaterDuck(isUnderwater);
       if (this.ctx && this.underwaterFilter) {
         const now = this.ctx.currentTime;
         this.underwaterFilter.frequency.cancelScheduledValues(now);
@@ -334,6 +342,7 @@ export class SoundManager {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
+    this.ytMusic.setMuted(this.muted);
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.92, now, 0.03);
