@@ -1,5 +1,6 @@
 import { computeShipStats, type ShipStats } from '../config/balance';
 import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
+import { DEFAULT_SHIP_STYLE, type ShipStyle } from '../core/ShipStyle';
 
 export type AIState = 'patrol' | 'engage' | 'flee';
 export type DutchmanPhase = 'none' | 'charging' | 'submerging' | 'dashing' | 'emerging';
@@ -94,6 +95,7 @@ export class ShipEntity {
   public netNameIdx = 0;
   public name: string;
   public flag: ShipFlag;
+  public shipStyle: ShipStyle;
 
   // Spatial state (XZ simulation plane)
   public x: number;
@@ -176,12 +178,13 @@ export class ShipEntity {
     z: number,
     yaw: number,
     initialSupplies: number,
-    identity?: { name: string; flag: ShipFlag }
+    identity?: { name: string; flag: ShipFlag; shipStyle?: ShipStyle }
   ) {
     this.id = nextShipId++;
     this.isPlayer = isPlayer;
     this.name = identity ? identity.name : isPlayer ? 'Você' : BOT_NAMES[(this.id - 1) % BOT_NAMES.length];
     this.flag = identity ? identity.flag : createShipFlag(this.id, isPlayer);
+    this.shipStyle = identity?.shipStyle ? { ...identity.shipStyle } : { ...DEFAULT_SHIP_STYLE };
     this.x = x;
     this.z = z;
     this.yaw = yaw;
@@ -320,6 +323,12 @@ export class ShipEntity {
     this.name = name;
     this.netNameIdx = nameIdx;
     this.flag = createShipFlag(nameIdx + 2, false);
+  }
+
+  applyCustomization(name: string, flag: ShipFlag, shipStyle: ShipStyle): void {
+    this.name = name;
+    this.flag = { ...flag };
+    this.shipStyle = { ...shipStyle };
   }
 
   syncSuppliesFromNetwork(newSupplies: number): void {

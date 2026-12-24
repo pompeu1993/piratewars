@@ -2,6 +2,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import type { CaptainProfile } from './AuthService';
 import { sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
 import { EntityInterpolator, isSequenceNewer } from './NetInterpolator';
+import { sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import {
   CombatPacketKind,
   decodeBotBatch,
@@ -29,6 +30,7 @@ export interface PeerPresenceMeta {
   userId: string;
   captainName: string;
   flag: ShipFlag;
+  shipStyle: ShipStyle;
   joinedAt: number;
 }
 
@@ -338,6 +340,7 @@ export class MultiplayerManager {
           userId: profile.id,
           captainName: profile.captain_name,
           flag: profile.flag_config,
+          shipStyle: profile.ship_config,
           joinedAt: this.lastRoomJoinedAtMs,
         });
         // Send an immediate ping probe if peers are present
@@ -414,6 +417,7 @@ export class MultiplayerManager {
       userId?: string;
       captainName?: string;
       flag?: unknown;
+      shipStyle?: unknown;
       joinedAt?: number;
     }>();
 
@@ -438,6 +442,7 @@ export class MultiplayerManager {
               ? entry.captainName.trim().slice(0, 24)
               : 'Capitão',
           flag: sanitizeShipFlag(entry.flag),
+          shipStyle: sanitizeShipStyle(entry.shipStyle),
           joinedAt: typeof entry.joinedAt === 'number' ? entry.joinedAt : Date.now(),
         };
 
@@ -511,6 +516,7 @@ export class MultiplayerManager {
       const ship = new ShipEntity(false, state.x, state.z, state.yaw, state.supplies, {
         name: peer.meta.captainName,
         flag: peer.meta.flag,
+        shipStyle: peer.meta.shipStyle,
       });
       ship.isRemotePlayer = true;
       ship.isRemoteControlled = true;

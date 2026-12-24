@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ShipModelType } from '../config/balance';
 import type { EventBus } from '../core/EventBus';
 import type { ShipFlag } from '../core/FlagGenerator';
+import { DEFAULT_SHIP_STYLE, type CrewStyleId, type ShipStyle } from '../core/ShipStyle';
 import type { ShipEntity } from '../simulation/ShipEntity';
 import { getWaveHeight } from '../world/OceanWaveField';
 
@@ -38,15 +39,36 @@ const HAT_BRIM_GEOM = new THREE.BoxGeometry(0.46, 0.08, 0.42);
 const HAT_TOP_GEOM = new THREE.BoxGeometry(0.28, 0.16, 0.26);
 
 const SKIN_MAT = new THREE.MeshStandardMaterial({ color: 0xf1c29b, roughness: 0.85 });
+const SPECTRAL_SKIN_MAT = new THREE.MeshStandardMaterial({
+  color: 0xa7f3d0,
+  emissive: 0x10b981,
+  emissiveIntensity: 0.3,
+  roughness: 0.7,
+});
 const PANTS_MAT = new THREE.MeshStandardMaterial({ color: 0x2c2520, roughness: 0.9 });
 const HAT_MAT = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.88 });
+
+function resolveCrewColors(flag: ShipFlag, crewStyle: CrewStyleId): { coat: string; accent: string; spectral: boolean } {
+  if (crewStyle === 'corsair') {
+    return { coat: '#881337', accent: '#1f2937', spectral: false };
+  }
+  if (crewStyle === 'navy') {
+    return { coat: '#1e3a8a', accent: '#f1f5f9', spectral: false };
+  }
+  if (crewStyle === 'spectral') {
+    return { coat: '#0f766e', accent: '#14b8a6', spectral: true };
+  }
+  return { coat: flag.bg, accent: flag.secondary, spectral: false };
+}
 
 function buildMiniPirate(
   isCaptain: boolean,
   coatMat: THREE.MeshStandardMaterial,
   accentMat: THREE.MeshStandardMaterial,
-  scale: number
+  scale: number,
+  spectral = false
 ): CrewMemberRig {
+  const skinMat = spectral ? SPECTRAL_SKIN_MAT : SKIN_MAT;
   const root = new THREE.Group();
   root.scale.setScalar(scale);
 
@@ -70,7 +92,7 @@ function buildMiniPirate(
   // Arms pivoted at shoulder so they can wave frantically when jumping overboard!
   const leftArmPivot = new THREE.Group();
   leftArmPivot.position.set(0.22, 0.56, 0);
-  const leftArmMesh = new THREE.Mesh(ARM_GEOM, isCaptain ? coatMat : SKIN_MAT);
+  const leftArmMesh = new THREE.Mesh(ARM_GEOM, isCaptain ? coatMat : skinMat);
   leftArmMesh.position.set(0, -0.12, 0);
   leftArmMesh.castShadow = true;
   leftArmPivot.add(leftArmMesh);
@@ -78,14 +100,14 @@ function buildMiniPirate(
 
   const rightArmPivot = new THREE.Group();
   rightArmPivot.position.set(-0.22, 0.56, 0);
-  const rightArmMesh = new THREE.Mesh(ARM_GEOM, isCaptain ? coatMat : SKIN_MAT);
+  const rightArmMesh = new THREE.Mesh(ARM_GEOM, isCaptain ? coatMat : skinMat);
   rightArmMesh.position.set(0, -0.12, 0);
   rightArmMesh.castShadow = true;
   rightArmPivot.add(rightArmMesh);
   root.add(rightArmPivot);
 
   // Head
-  const head = new THREE.Mesh(HEAD_GEOM, SKIN_MAT);
+  const head = new THREE.Mesh(HEAD_GEOM, skinMat);
   head.position.set(0, 0.75, 0);
   head.castShadow = true;
   root.add(head);
@@ -152,21 +174,33 @@ export function getCrewSlots(modelType: ShipModelType, tier: number): CrewSlot[]
 export function buildShipCrew(
   modelType: ShipModelType,
   tier: number,
-  flag: ShipFlag
+  flag: ShipFlag,
+  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE
 ): ShipCrewResult {
   const group = new THREE.Group();
   const members: CrewMemberRig[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const coatMat = new THREE.MeshStandardMaterial({ color: flag.bg, roughness: 0.85 });
-  const accentMat = new THREE.MeshStandardMaterial({ color: flag.secondary, roughness: 0.85 });
+  const colors = resolveCrewColors(flag, shipStyle.crewStyle);
+  const coatMat = new THREE.MeshStandardMaterial({
+    color: colors.coat,
+    emissive: colors.spectral ? 0x0d9488 : 0x000000,
+    emissiveIntensity: colors.spectral ? 0.25 : 0,
+    roughness: 0.85,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: colors.accent,
+    emissive: colors.spectral ? 0x14b8a6 : 0x000000,
+    emissiveIntensity: colors.spectral ? 0.2 : 0,
+    roughness: 0.85,
+  });
   disposables.push(coatMat, accentMat);
 
   const slots = getCrewSlots(modelType, tier);
   const pirateScale = modelType === 'Rowboat' ? 0.88 : 1.12;
 
   for (const s of slots) {
-    const member = buildMiniPirate(s.isCaptain, coatMat, accentMat, pirateScale);
+    const member = buildMiniPirate(s.isCaptain, coatMat, accentMat, pirateScale, colors.spectral);
     member.root.position.set(s.x, s.y, s.z);
     member.root.rotation.y = s.rotY;
     member.baseY = s.y;
@@ -212,8 +246,9 @@ export class OverboardCrewManager {
     const sinY = Math.sin(ship.yaw);
     const baseScale = (ship.stats.modelType === 'Rowboat' ? 0.88 : 1.12) * Math.min(1.65, ship.renderedScale);
 
-    const coatMat = new THREE.MeshStandardMaterial({ color: ship.flag.bg, roughness: 0.85 });
-    const accentMat = new THREE.MeshStandardMaterial({ color: ship.flag.secondary, roughness: 0.85 });
+    const colors = resolveCrewColors(ship.flag, ship.shipStyle.crewStyle);
+    const coatMat = new THREE.MeshStandardMaterial({ color: colors.coat, roughness: 0.85 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: colors.accent, roughness: 0.85 });
 
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
@@ -233,7 +268,7 @@ export class OverboardCrewManager {
       const outLen = Math.hypot(outX, outZ) || 1;
       const jumpSpeed = 4.6 + Math.random() * 4.2 + ship.stats.effectiveWidth * 0.25;
 
-      const rig = buildMiniPirate(s.isCaptain, coatMat, accentMat, baseScale);
+      const rig = buildMiniPirate(s.isCaptain, coatMat, accentMat, baseScale, colors.spectral);
       rig.root.position.set(wx, wy, wz);
       const jumpYaw = Math.atan2(outX, outZ);
       rig.root.rotation.y = jumpYaw;

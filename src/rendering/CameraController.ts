@@ -93,6 +93,43 @@ export class CameraController {
     return { focusX: this.attractFocusX, focusZ: this.attractFocusZ };
   }
 
+  /** Heroic close-up turntable camera for the 3D Shipyard customization lobby before spawning */
+  updateShowcaseCamera(
+    camera: THREE.PerspectiveCamera,
+    dt: number,
+    simTime: number,
+    shipX: number,
+    shipZ: number,
+    effectiveLength: number,
+    userOrbitOffset = 0
+  ): void {
+    const isDesktopWide = typeof window !== 'undefined' && window.innerWidth >= 920;
+    const sizeScale = Math.max(0.88, effectiveLength / 4.2);
+    const radius = 10.6 * sizeScale;
+    const height = 5.4 * sizeScale + Math.sin(simTime * 0.55) * 0.35;
+    const angle = simTime * 0.24 + 0.72 + userOrbitOffset;
+
+    const camX = shipX + Math.sin(angle) * radius;
+    const camZ = shipZ + Math.cos(angle) * radius;
+
+    // On wide desktop screens, offset look target slightly right of the ship so the ship frames cleanly
+    // on the left side while the Shipyard customization drawer floats on the right!
+    const rightX = Math.cos(angle);
+    const rightZ = -Math.sin(angle);
+    const screenShift = isDesktopWide ? 2.85 * sizeScale : 0;
+    const lookY = (isDesktopWide ? 2.15 : 1.0) * sizeScale;
+
+    const desiredPos = new THREE.Vector3(camX + rightX * screenShift, height, camZ + rightZ * screenShift);
+    const desiredLook = new THREE.Vector3(shipX + rightX * screenShift, lookY, shipZ + rightZ * screenShift);
+
+    const smooth = 1 - Math.exp(-dt * 4.5);
+    this.currentPos.lerp(desiredPos, smooth);
+    this.currentLook.lerp(desiredLook, smooth);
+
+    camera.position.copy(this.currentPos);
+    camera.lookAt(this.currentLook);
+  }
+
   toggleMode(): CameraMode {
     this.mode = this.mode === 'isometric' ? 'chase' : 'isometric';
     return this.mode;

@@ -1,11 +1,13 @@
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
+import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import { isSupabaseConfigured, supabase } from './SupabaseClient';
 
 export interface CaptainProfile {
   id: string;
   captain_name: string;
   flag_config: ShipFlag;
+  ship_config: ShipStyle;
   best_level: number;
   best_supplies: number;
   best_gold: number;
@@ -24,6 +26,7 @@ interface ProfileRow {
   id: string;
   captain_name: string;
   flag_config: unknown;
+  ship_config?: unknown;
   best_level: number;
   best_supplies: number;
   best_gold: number;
@@ -36,6 +39,7 @@ function mapRow(row: ProfileRow): CaptainProfile {
     id: row.id,
     captain_name: row.captain_name,
     flag_config: sanitizeShipFlag(row.flag_config),
+    ship_config: sanitizeShipStyle(row.ship_config),
     best_level: Math.max(1, Number(row.best_level) || 1),
     best_supplies: Math.max(0, Number(row.best_supplies) || 0),
     best_gold: Math.max(0, Number(row.best_gold) || 0),
@@ -127,23 +131,24 @@ export class AuthService {
   async signUp(
     email: string,
     password: string,
-    captainName: string,
-    flagConfig: ShipFlag
+    captainName?: string,
+    flagConfig?: ShipFlag,
+    shipConfig?: ShipStyle
   ): Promise<AuthActionResult> {
     if (!supabase) {
       return { ok: false, message: 'Supabase não configurado neste ambiente.' };
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const cleanName = captainName.trim().slice(0, 24);
-    if (cleanName.length < 2) {
-      return { ok: false, message: 'O nome do capitão precisa ter entre 2 e 24 caracteres.' };
-    }
+    const emailFallback = cleanEmail.split('@')[0]?.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'Capitão';
+    const rawName = (captainName ?? '').trim();
+    const cleanName = (rawName.length >= 2 ? rawName : emailFallback.length >= 2 ? emailFallback : 'Capitão').slice(0, 24);
     if (password.length < 6) {
       return { ok: false, message: 'A senha precisa ter pelo menos 6 caracteres.' };
     }
 
-    const safeFlag = sanitizeShipFlag(flagConfig);
+    const safeFlag = sanitizeShipFlag(flagConfig ?? DEFAULT_PLAYER_FLAG);
+    const safeShip = sanitizeShipStyle(shipConfig ?? DEFAULT_SHIP_STYLE);
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
       password,
@@ -152,6 +157,7 @@ export class AuthService {
         data: {
           captain_name: cleanName,
           flag_config: safeFlag,
+          ship_config: safeShip,
         },
       },
     });
@@ -160,7 +166,6 @@ export class AuthService {
       return { ok: false, message: translateAuthError(error.message) };
     }
 
-    // Supabase returns empty identities array when email already exists and email confirmation is enabled
     if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
       return {
         ok: false,
@@ -168,19 +173,66 @@ export class AuthService {
       };
     }
 
-    // Case 1: Immediate session (email confirmation disabled) -> enter game right away!
     if (data.session && data.user) {
-      const profile = await this.fetchOrCreateProfile(data.user, cleanName, safeFlag);
+      const profile = await this.fetchOrCreateProfile(data.user, cleanName, safeFlag, safeShip);
       return { ok: true, profile };
     }
 
-    // Case 2: Confirmation link sent to email
     return {
       ok: true,
       needsEmailConfirmation: true,
       message:
-        'Conta criada! Enviamos um link de confirmação para o seu e-mail. Confirme para zarpar.',
+        'Conta criada! Enviamos um link de confirmação para o seu e-mail. Confirme para entrar no estaleiro.',
     };
+  }
+
+  /** Persists updated captain nick, pirate flag, and 3D ship customization from the Shipyard lobby */
+  async saveCustomization(
+    profile: CaptainProfile,
+    captainName: string,
+    flagConfig: ShipFlag,
+    shipConfig: ShipStyle
+  ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
+    const cleanName = captainName.trim().slice(0, 24);
+    if (cleanName.length < 2) {
+      return {
+        ok: false,
+        profile,
+        message: 'O nick do capitão precisa ter entre 2 e 24 caracteres.',
+      };
+    }
+
+    const safeFlag = sanitizeShipFlag(flagConfig);
+    const safeShip = sanitizeShipStyle(shipConfig);
+    const updated: CaptainProfile = {
+      ...profile,
+      captain_name: cleanName,
+      flag_config: safeFlag,
+      ship_config: safeShip,
+    };
+
+    if (!supabase) {
+      return { ok: true, profile: updated };
+    }
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        captain_name: cleanName,
+        flag_config: safeFlag,
+        ship_config: safeShip,
+      })
+      .eq('id', profile.id);
+
+    if (error) {
+      return {
+        ok: false,
+        profile,
+        message: 'Não foi possível salvar sua personalização agora. Tente novamente.',
+      };
+    }
+
+    return { ok: true, profile: updated };
   }
 
   async signOut(): Promise<void> {
@@ -200,12 +252,14 @@ export class AuthService {
   async fetchOrCreateProfile(
     user: User,
     preferredName?: string,
-    preferredFlag?: ShipFlag
+    preferredFlag?: ShipFlag,
+    preferredShip?: ShipStyle
   ): Promise<CaptainProfile> {
     const defaultProfile: CaptainProfile = {
       id: user.id,
       captain_name: preferredName ?? fallbackCaptainName(user),
       flag_config: preferredFlag ?? sanitizeShipFlag(user.user_metadata?.flag_config ?? DEFAULT_PLAYER_FLAG),
+      ship_config: preferredShip ?? sanitizeShipStyle(user.user_metadata?.ship_config ?? DEFAULT_SHIP_STYLE),
       best_level: 1,
       best_supplies: 0,
       best_gold: 0,
@@ -217,7 +271,7 @@ export class AuthService {
 
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, captain_name, flag_config, best_level, best_supplies, best_gold, total_kills, matches_played')
+      .select('id, captain_name, flag_config, ship_config, best_level, best_supplies, best_gold, total_kills, matches_played')
       .eq('id', user.id)
       .maybeSingle();
 
@@ -225,7 +279,6 @@ export class AuthService {
       return mapRow(data as ProfileRow);
     }
 
-    // Self-heal insert if profile trigger hadn't run yet for any reason
     const { data: inserted, error: insertErr } = await supabase
       .from('profiles')
       .upsert(
@@ -233,10 +286,11 @@ export class AuthService {
           id: user.id,
           captain_name: defaultProfile.captain_name,
           flag_config: defaultProfile.flag_config,
+          ship_config: defaultProfile.ship_config,
         },
         { onConflict: 'id' }
       )
-      .select('id, captain_name, flag_config, best_level, best_supplies, best_gold, total_kills, matches_played')
+      .select('id, captain_name, flag_config, ship_config, best_level, best_supplies, best_gold, total_kills, matches_played')
       .single();
 
     if (!insertErr && inserted) {

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
-import type { SeaRoomInfo } from '../core/NetProtocol';
 
 function escapeHtml(text: string): string {
   return text
@@ -40,7 +39,7 @@ export interface HudCallbacks {
   onToggleCamera: () => void;
   onToggleMute: () => boolean;
   onSignOut: () => void;
-  onSwitchRoom: (roomId: string) => void;
+  onOpenShipyard: () => void;
 }
 
 const RING_RADIUS = 14.5;
@@ -98,7 +97,6 @@ export class HudController {
   private readonly netBadge: HTMLSpanElement;
   private readonly netDot: HTMLSpanElement;
   private readonly netText: HTMLSpanElement;
-  private readonly roomSelect: HTMLSelectElement;
   private readonly leaderTracker: HTMLDivElement;
   private readonly leaderArrowWrap: HTMLDivElement;
   private readonly leaderDist: HTMLSpanElement;
@@ -224,11 +222,6 @@ export class HudController {
           </button>
         </div>
 
-        <div class="grimoire-room-row">
-          <span class="grimoire-room-label">Mar / Servidor</span>
-          <select class="grimoire-room-select" data-el="roomSelect" aria-label="Escolher servidor multiplayer"></select>
-        </div>
-
         <div class="grimoire-account-bar">
           <div class="grimoire-account-info">
             <div class="grimoire-account-flag" data-el="accountFlagSlot"></div>
@@ -237,7 +230,10 @@ export class HudController {
               <span class="grimoire-account-meta" data-el="accountMeta">Recorde Nv.1 · 0 abates</span>
             </div>
           </div>
-          <button type="button" class="grimoire-logout-btn" data-el="grimoireLogoutBtn" title="Sair da conta">Sair</button>
+          <div class="grimoire-account-actions">
+            <button type="button" class="grimoire-shipyard-btn" data-el="grimoireShipyardBtn" title="Personalizar navio, bandeira e nick">Estaleiro</button>
+            <button type="button" class="grimoire-logout-btn" data-el="grimoireLogoutBtn" title="Sair da conta">Sair</button>
+          </div>
         </div>
       </div>
 
@@ -425,6 +421,7 @@ export class HudController {
           <div class="overlay-sub" data-el="gameOverSummary">Seu navio sucumbiu aos sete mares.</div>
           <div class="gameover-record" data-el="gameOverRecord"></div>
           <button class="primary-btn" data-el="respawnBtn">Zarpar Novamente</button>
+          <button class="secondary-btn" data-el="gameOverShipyardBtn">Personalizar Navio</button>
           <button class="secondary-btn" data-el="gameOverLogoutBtn">Trocar Conta / Sair</button>
         </div>
       </div>
@@ -484,7 +481,6 @@ export class HudController {
     this.netBadge = q('netBadge');
     this.netDot = q('netDot');
     this.netText = q('netText');
-    this.roomSelect = q('roomSelect');
     this.leaderTracker = q('leaderTracker');
     this.leaderArrowWrap = q('leaderArrowWrap');
     this.leaderDist = q('leaderDist');
@@ -589,13 +585,17 @@ export class HudController {
       callbacks.onSignOut();
     });
 
-    this.roomSelect.addEventListener('change', (e) => {
+    q<HTMLButtonElement>('grimoireShipyardBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      const targetId = this.roomSelect.value;
-      if (targetId) {
-        this.setGrimoireOpen(false);
-        callbacks.onSwitchRoom(targetId);
-      }
+      this.setGrimoireOpen(false);
+      callbacks.onOpenShipyard();
+    });
+
+    q<HTMLButtonElement>('gameOverShipyardBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.hideGameOver();
+      this.setGrimoireOpen(false);
+      callbacks.onOpenShipyard();
     });
 
     q<HTMLButtonElement>('gameOverLogoutBtn').addEventListener('click', (e) => {
@@ -627,17 +627,6 @@ export class HudController {
     this.accountMetaEl.textContent = `Recorde Nv.${profile.best_level} · ${profile.total_kills} abates`;
   }
 
-  setRoomList(rooms: readonly SeaRoomInfo[], activeRoomId: string): void {
-    this.roomSelect.innerHTML = '';
-    for (const r of rooms) {
-      const opt = document.createElement('option');
-      opt.value = r.id;
-      opt.textContent = r.name;
-      opt.selected = r.id === activeRoomId;
-      this.roomSelect.appendChild(opt);
-    }
-  }
-
   updateNetworkStatus(net: NetworkHudStatus): void {
     const quality = !net.connected
       ? 'offline'
@@ -648,13 +637,13 @@ export class HudController {
           : 'bad';
     this.netDot.className = `net-mini-dot ${quality}`;
     if (!net.connected) {
-      this.netText.textContent = net.reconnecting ? 'Conectando…' : 'Solo';
-      this.netBadge.title = 'Reconectando ao Supabase Realtime…';
+      this.netText.textContent = net.reconnecting ? 'Conectando…' : 'Global';
+      this.netBadge.title = 'Reconectando ao Servidor Global…';
       return;
     }
     const pingPart = net.rttMs > 0 ? ` · ${net.rttMs}ms` : '';
-    this.netText.textContent = `${net.onlineCount} online${pingPart}`;
-    this.netBadge.title = `${net.roomName} (${net.sendHz}Hz binário${net.isHost ? ' · Host' : ''})`;
+    this.netText.textContent = `Global · ${net.onlineCount}${pingPart}`;
+    this.netBadge.title = `Servidor Global · ${net.onlineCount} online (${net.sendHz}Hz binário${net.isHost ? ' · Host' : ''})`;
   }
 
   private bindTouchJoystick(

@@ -5,7 +5,7 @@ import { AuthService, type CaptainProfile } from './core/AuthService';
 import { EventBus } from './core/EventBus';
 import { InputManager } from './core/InputManager';
 import { MultiplayerManager } from './core/MultiplayerManager';
-import { DEFAULT_SEA_ROOMS, NetSkillId, type CombatPacket } from './core/NetProtocol';
+import { DEFAULT_SEA_ROOMS, GLOBAL_ROOM_ID, NetSkillId, type CombatPacket } from './core/NetProtocol';
 import { SoundManager } from './core/SoundManager';
 import { CameraController } from './rendering/CameraController';
 import { OceanRenderer } from './rendering/OceanRenderer';
@@ -29,6 +29,7 @@ import { updateShipMovement } from './simulation/ShipMovement';
 import { SkillSystem } from './simulation/SkillSystem';
 import { AuthScreen } from './ui/AuthScreen';
 import { HudController } from './ui/HudController';
+import { ShipyardScreen } from './ui/ShipyardScreen';
 import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
 import { WhirlpoolSystem } from './world/WhirlpoolSystem';
@@ -36,7 +37,7 @@ import { WorldChunkManager } from './world/WorldChunkManager';
 
 const FIXED_DT = 1 / 60;
 
-type GameMode = 'attract' | 'playing';
+type GameMode = 'attract' | 'customize' | 'playing';
 
 async function bootstrap(): Promise<void> {
   const container = document.getElementById('app');
@@ -52,8 +53,9 @@ async function bootstrap(): Promise<void> {
 
   let gameMode: GameMode = 'attract';
   let currentProfile: CaptainProfile | null = null;
-  let activeRoomId: string = DEFAULT_SEA_ROOMS[0].id;
   let playerShip: ShipEntity | null = null;
+  let showcaseShip: ShipEntity | null = null;
+  let showcaseOrbitOffset = 0;
   let ships: ShipEntity[] = [];
   let gameOverShown = false;
   let wasPlayerReloading = false;
@@ -78,7 +80,7 @@ async function bootstrap(): Promise<void> {
   let overboardCrew: OverboardCrewManager | null = null;
   let ai: AISystem | null = null;
 
-  // --- AAA Low-Latency Supabase Realtime Multiplayer Manager ---
+  // --- AAA Low-Latency Supabase Realtime Global Multiplayer Manager ---
   const mp = new MultiplayerManager({
     onRemoteCannonFire: (pkt: CombatPacket) => {
       if (gameMode !== 'playing' || !combat) return;
@@ -88,7 +90,6 @@ async function bootstrap(): Promise<void> {
           : mp.findRemotePlayerByHash(pkt.actorHash);
       if (!shooter || !shooter.alive) return;
       const side: -1 | 1 = pkt.subKind === 1 ? 1 : -1;
-      // Half-RTT lag compensation aligns visual projectile spawn with real fire timing!
       const halfRttSec = mp.rttMs > 0 ? (mp.rttMs * 0.5) / 1000 : 0.03;
       combat.spawnRemoteBroadside(shooter, side, halfRttSec);
     },
@@ -97,7 +98,6 @@ async function bootstrap(): Promise<void> {
       const dmg = Math.max(0, Math.min(2500, pkt.valueA));
       if (dmg <= 0) return;
 
-      // Case 1: Remote captain damaged OUR local player ship (authoritative owner validation)
       if (pkt.targetHash === mp.localPeerHash && playerShip && playerShip.alive) {
         if (playerShip.isUntouchable) return;
         const killed = playerShip.applyDamage(dmg);
@@ -116,7 +116,6 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      // Case 2: Non-host player damaged one of our Host-owned AI bots
       if (pkt.entityBotId > 0 && mp.isHost) {
         const bot = ships.find((s) => !s.isPlayer && !s.isRemotePlayer && s.netBotId === pkt.entityBotId);
         if (!bot || !bot.alive || bot.isUntouchable) return;
@@ -192,7 +191,6 @@ async function bootstrap(): Promise<void> {
         });
       }
 
-      // If OUR local player landed the killing blow on a remote captain or host-bot, credit the kill!
       if (pkt.targetHash === mp.localPeerHash && playerShip) {
         playerShip.shipsDefeated++;
         unsyncedKills++;
@@ -208,7 +206,7 @@ async function bootstrap(): Promise<void> {
     },
     onPeerJoined: (peer) => {
       if (gameMode === 'playing') {
-        hud.showToast(`⛵ ${peer.captainName} entrou no mar!`);
+        hud.showToast(`⛵ ${peer.captainName} entrou no Servidor Global!`);
       }
     },
     onPeerLeft: (peer) => {
@@ -397,11 +395,11 @@ async function bootstrap(): Promise<void> {
     onSignOut: () => {
       void handleSignOut();
     },
-    onSwitchRoom: (roomId) => {
-      if (currentProfile && roomId !== activeRoomId) {
+    onOpenShipyard: () => {
+      if (currentProfile) {
         void flushCaptainStats(false).finally(() => {
           if (currentProfile) {
-            void startGameplayForCaptain(currentProfile, roomId, true);
+            startShipyardCustomization(currentProfile);
           }
         });
       }
@@ -412,13 +410,34 @@ async function bootstrap(): Promise<void> {
   input.setEnabled(false);
 
   const authScreen = new AuthScreen(container, auth, {
-    onAuthenticated: (profile, roomId) => {
-      void startGameplayForCaptain(profile, roomId);
+    onAuthenticated: (profile) => {
+      startShipyardCustomization(profile);
     },
     onToggleMute: () => toggleGlobalMute(),
   });
 
-  // Keyboard shortcut for mute (M) — ignored while typing inside login/signup inputs
+  const shipyardScreen = new ShipyardScreen(container, auth, {
+    onPreviewChange: (captainName, flag, shipStyle, previewGalleon) => {
+      if (gameMode !== 'customize' || !showcaseShip) return;
+      const targetSupplies = previewGalleon ? 40 : 0;
+      if (showcaseShip.supplies !== targetSupplies) {
+        showcaseShip.syncSuppliesFromNetwork(targetSupplies);
+        showcaseShip.renderedScale = showcaseShip.stats.visualScale;
+      }
+      showcaseShip.applyCustomization(captainName, flag, shipStyle);
+    },
+    onOrbitDrag: (deltaRad) => {
+      showcaseOrbitOffset += deltaRad;
+    },
+    onSail: (updatedProfile) => {
+      void startGameplayForCaptain(updatedProfile);
+    },
+    onSignOut: () => {
+      void handleSignOut();
+    },
+  });
+
+  // Keyboard shortcut for mute (M) — ignored while typing inside inputs
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLElement) {
       const tag = e.target.tagName;
@@ -712,12 +731,13 @@ async function bootstrap(): Promise<void> {
     ai?.reset();
     ships = [];
     playerShip = null;
+    showcaseShip = null;
     gameOverShown = false;
     wasPlayerReloading = false;
     unsyncedKills = 0;
   }
 
-  /** Launches the live 3D naval battle scene behind the animated login / signup card */
+  /** State 1: Unauthenticated — Live 3D pirate battle behind the Login / Sign-Up card */
   function startAttractBattle(): void {
     void mp.leaveRoom(ships);
     clearArenaState();
@@ -728,6 +748,7 @@ async function bootstrap(): Promise<void> {
     currentProfile = null;
     input.setEnabled(false);
     hud.setGameplayVisible(false);
+    shipyardScreen.hide();
     authScreen.show();
 
     attractFocusX = 0;
@@ -740,38 +761,55 @@ async function bootstrap(): Promise<void> {
     authScreen.updateLiveBattleBadge(ships.length);
   }
 
-  /** Transitions cleanly into an authenticated multiplayer sea room with shared deterministic seed & waves */
-  async function startGameplayForCaptain(
-    profile: CaptainProfile,
-    requestedRoomId?: string,
-    forceSwitch = false
-  ): Promise<void> {
-    const targetRoomId = requestedRoomId ?? authScreen.getSelectedRoomId() ?? activeRoomId;
-    if (!forceSwitch && gameMode === 'playing' && currentProfile?.id === profile.id && activeRoomId === targetRoomId) {
-      return;
-    }
+  /** State 2: Authenticated Shipyard Lobby — Live 3D Ship, Flag & Nick customization before spawning! */
+  function startShipyardCustomization(profile: CaptainProfile): void {
+    void mp.leaveRoom(ships);
+    clearArenaState();
+    setWorldSeed(DEFAULT_SEA_ROOMS[0].world_seed);
+    worldChunks.resetWorld();
 
-    // Load authoritative room directory from Supabase public.sea_rooms
+    gameMode = 'customize';
+    currentProfile = profile;
+    showcaseOrbitOffset = 0;
+    input.setEnabled(false);
+    hud.setGameplayVisible(false);
+    authScreen.hide();
+
+    // Place the player's own 3D ship gracefully on open water near a scenic starter island!
+    showcaseShip = new ShipEntity(true, 0, 0, 0.35, 40, {
+      name: profile.captain_name,
+      flag: profile.flag_config,
+      shipStyle: profile.ship_config,
+    });
+    showcaseShip.isRemoteControlled = true; // Use wave buoyancy only (stay moored at showcase center)
+    ships = [showcaseShip];
+
+    worldChunks.update(0, 0);
+    shipyardScreen.show(profile);
+  }
+
+  /** State 3: Live Global Multiplayer Server — Spawn customized ship & join private Realtime channel */
+  async function startGameplayForCaptain(profile: CaptainProfile): Promise<void> {
+    if (gameMode === 'playing' && currentProfile?.id === profile.id) return;
+
     const rooms = await mp.fetchRooms();
-    authScreen.setRooms(rooms);
+    const globalRoom = rooms.find((r) => r.id === GLOBAL_ROOM_ID) ?? rooms[0] ?? DEFAULT_SEA_ROOMS[0];
 
     await mp.leaveRoom(ships);
     clearArenaState();
 
-    const chosenRoom = rooms.find((r) => r.id === targetRoomId) ?? rooms[0] ?? DEFAULT_SEA_ROOMS[0];
-    activeRoomId = chosenRoom.id;
-    setWorldSeed(chosenRoom.world_seed);
+    setWorldSeed(globalRoom.world_seed);
     worldChunks.resetWorld();
 
     gameMode = 'playing';
     currentProfile = profile;
     hud.setAccountProfile(profile);
-    hud.setRoomList(rooms, chosenRoom.id);
     authScreen.hide();
+    shipyardScreen.hide();
     hud.setGameplayVisible(true);
     input.setEnabled(true);
 
-    // Slight random spawn jitter near origin safe zone so simultaneous players never overlap on join
+    // Slight random spawn jitter near safe origin so simultaneous players don't spawn inside each other
     const spawnAngle = Math.random() * Math.PI * 2;
     const spawnDist = 8 + Math.random() * 14;
     playerShip = new ShipEntity(
@@ -783,20 +821,20 @@ async function bootstrap(): Promise<void> {
       {
         name: profile.captain_name,
         flag: profile.flag_config,
+        shipStyle: profile.ship_config,
       }
     );
     ships = [playerShip];
 
     worldChunks.update(playerShip.x, playerShip.z);
-    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, chosenRoom.target_bots);
+    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, globalRoom.target_bots);
     loot?.spawnInitialWildSupplies(playerShip.x, playerShip.z, worldChunks.activeColliders);
     whirlpools.spawnInitialWhirlpools(playerShip.x, playerShip.z, worldChunks.activeColliders);
     cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
 
-    // Join private RLS-authorized Supabase Realtime room (`sea:<roomId>`)
-    await mp.joinRoom(chosenRoom.id, profile, ships);
+    await mp.joinRoom(globalRoom.id, profile, ships);
     hud.updateNetworkStatus(mp.getHudStatus());
-    hud.showToast(`Bem-vindo ao ${chosenRoom.name}, ${profile.captain_name}!`);
+    hud.showToast(`Zarpando no Servidor Global, ${profile.captain_name}!`);
   }
 
   /** Persistent-world respawn: server, online captains, bots, rankings and crates DO NOT reset! */
@@ -810,7 +848,11 @@ async function bootstrap(): Promise<void> {
 
     const spot = findQuietRespawnSpot(deathX, deathZ);
     const identity = currentProfile
-      ? { name: currentProfile.captain_name, flag: currentProfile.flag_config }
+      ? {
+          name: currentProfile.captain_name,
+          flag: currentProfile.flag_config,
+          shipStyle: currentProfile.ship_config,
+        }
       : undefined;
     const freshPlayer = new ShipEntity(true, spot.x, spot.z, Math.random() * Math.PI * 2, 0, identity);
     playerShip = freshPlayer;
@@ -842,20 +884,21 @@ async function bootstrap(): Promise<void> {
   auth.onAuthStateChange((event, session) => {
     if (event === 'TOKEN_REFRESHED' && session?.access_token) {
       void mp.refreshRealtimeAuth(session.access_token);
-    } else if (event === 'SIGNED_OUT' && gameMode === 'playing') {
+    } else if (event === 'SIGNED_OUT' && gameMode !== 'attract') {
       startAttractBattle();
     } else if (event === 'SIGNED_IN' && session?.user && gameMode === 'attract' && !currentProfile) {
       void auth.fetchOrCreateProfile(session.user).then((profile) => {
         if (gameMode === 'attract') {
-          void startGameplayForCaptain(profile, authScreen.getSelectedRoomId());
+          startShipyardCustomization(profile);
         }
       });
     }
   });
 
+  // Returning signed-in captain lands in the 3D Shipyard Customization Lobby before spawning!
   const restoredProfile = await sessionPromise;
   if (restoredProfile) {
-    await startGameplayForCaptain(restoredProfile, activeRoomId);
+    startShipyardCustomization(restoredProfile);
   } else {
     startAttractBattle();
   }
@@ -930,12 +973,20 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  function tickCustomizeSimulation(dt: number): void {
+    simTime += dt;
+    if (!showcaseShip) return;
+    // Gentle moored ocean buoyancy & crisp sails filling in the breeze
+    showcaseShip.vx = 0;
+    showcaseShip.vz = 0;
+    showcaseShip.yaw = 0.35 + Math.sin(simTime * 0.45) * 0.08;
+    updateShipMovement(showcaseShip, dt, simTime);
+  }
+
   function tickGameplaySimulation(dt: number): void {
     if (!playerShip) return;
-    // Use global synchronized ocean wave time so all players ride the exact same swells!
     simTime = mp.getSyncedWaveTime();
 
-    // 1. Sample player input (instant 0ms local client-side prediction!)
     const sampled = input.sample();
     if (sampled.cameraToggleJustPressed) cameraCtrl.toggleMode();
     if (sampled.grimoireToggleJustPressed) hud.toggleGrimoire();
@@ -1019,7 +1070,6 @@ async function bootstrap(): Promise<void> {
 
     worldChunks.update(playerShip.x, playerShip.z);
 
-    // 2. Drive AI bots ONLY when this client is the elected Sea Host!
     if (mp.isHost) {
       const dynamicBotCap = Math.max(
         4,
@@ -1035,7 +1085,6 @@ async function bootstrap(): Promise<void> {
         dynamicBotCap
       );
     } else {
-      // Clean up fully sunk old local player wrecks when non-host
       for (let i = ships.length - 1; i >= 0; i--) {
         const s = ships[i];
         if (!s.isPlayer && !s.isRemotePlayer && !s.isRemoteControlled && !s.alive && s.sinkProgress >= 1) {
@@ -1044,7 +1093,6 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // 3. Advance local physics & remote visual buoyancy/waves
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
       const moveEvents = updateShipMovement(s, dt, simTime);
@@ -1062,7 +1110,6 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // 4. Advance Hermite interpolation for remote players/bots & send adaptive binary snapshots!
     mp.tick(dt, playerShip, ships);
 
     whirlpools.update(
@@ -1076,7 +1123,6 @@ async function bootstrap(): Promise<void> {
       handleShipKilled
     );
 
-    // 5. Weapons & projectiles (broadcasts compact binary CANNON_FIRE & DAMAGE_REQ events!)
     combat?.updateWeapons(ships, dt, (firedShip) => {
       if (firedShip.isPlayer || (!firedShip.isRemotePlayer && mp.isHost)) {
         mp.broadcastCannonFire(firedShip);
@@ -1118,7 +1164,6 @@ async function bootstrap(): Promise<void> {
     );
     loot?.update(dt, simTime, ships, playerShip.x, playerShip.z, worldChunks.activeColliders);
 
-    // Update minimalist network telemetry badge every 0.5s
     netHudTimer -= dt;
     if (netHudTimer <= 0) {
       netHudTimer = 0.5;
@@ -1146,6 +1191,8 @@ async function bootstrap(): Promise<void> {
       try {
         if (gameMode === 'attract') {
           tickAttractSimulation(FIXED_DT);
+        } else if (gameMode === 'customize') {
+          tickCustomizeSimulation(FIXED_DT);
         } else {
           tickGameplaySimulation(FIXED_DT);
         }
@@ -1161,7 +1208,7 @@ async function bootstrap(): Promise<void> {
 
       ocean.update(simTime, attractFocusX, attractFocusZ);
       worldChunks.updateVisuals(simTime);
-      shipRenderer.sync(ships, null, sceneManager.camera, simTime);
+      shipRenderer.sync(ships, null, sceneManager.camera, simTime, true);
       overboardCrew?.update(frameDt, simTime);
       vfx.update(
         frameDt,
@@ -1177,11 +1224,30 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
+    if (gameMode === 'customize') {
+      if (!showcaseShip) return;
+      cameraCtrl.updateShowcaseCamera(
+        sceneManager.camera,
+        frameDt,
+        simTime,
+        showcaseShip.x,
+        showcaseShip.z,
+        showcaseShip.stats.effectiveLength,
+        showcaseOrbitOffset
+      );
+      ocean.update(simTime, showcaseShip.x, showcaseShip.z);
+      worldChunks.updateVisuals(simTime);
+      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, simTime, true);
+      sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
+      sceneManager.render();
+      return;
+    }
+
     if (!playerShip) return;
 
     ocean.update(simTime, playerShip.x, playerShip.z);
     worldChunks.updateVisuals(simTime);
-    shipRenderer.sync(ships, playerShip, sceneManager.camera, simTime);
+    shipRenderer.sync(ships, playerShip, sceneManager.camera, simTime, false);
     overboardCrew?.update(frameDt, simTime);
     vfx.update(
       frameDt,

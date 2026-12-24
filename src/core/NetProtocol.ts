@@ -10,32 +10,16 @@ export interface SeaRoomInfo {
   tick_rate_hz: number;
 }
 
+export const GLOBAL_ROOM_ID = 'global-1';
+
 export const DEFAULT_SEA_ROOMS: SeaRoomInfo[] = [
   {
-    id: 'caribe-1',
-    name: 'Mar do Caribe',
+    id: GLOBAL_ROOM_ID,
+    name: 'Servidor Global',
     region: 'us-east-2',
     world_seed: 4219,
-    max_players: 20,
+    max_players: 40,
     target_bots: 10,
-    tick_rate_hz: 12,
-  },
-  {
-    id: 'tortuga-2',
-    name: 'Baía de Tortuga',
-    region: 'us-east-2',
-    world_seed: 8841,
-    max_players: 20,
-    target_bots: 10,
-    tick_rate_hz: 12,
-  },
-  {
-    id: 'abismo-3',
-    name: 'Mar dos Abismos',
-    region: 'us-east-2',
-    world_seed: 13379,
-    max_players: 20,
-    target_bots: 12,
     tick_rate_hz: 12,
   },
 ];

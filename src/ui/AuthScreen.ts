@@ -1,40 +1,11 @@
 import type { AuthService, CaptainProfile } from '../core/AuthService';
-import { DEFAULT_SEA_ROOMS, type SeaRoomInfo } from '../core/NetProtocol';
-import {
-  createRandomPlayerFlag,
-  DEFAULT_PLAYER_FLAG,
-  FLAG_EMBLEMS,
-  FLAG_PALETTES,
-  FLAG_PATTERNS,
-  renderFlagSvg,
-  type FlagEmblem,
-  type FlagPattern,
-  type ShipFlag,
-} from '../core/FlagGenerator';
 
 export interface AuthScreenCallbacks {
-  onAuthenticated: (profile: CaptainProfile, roomId: string) => void;
+  onAuthenticated: (profile: CaptainProfile) => void;
   onToggleMute: () => boolean;
 }
 
 type AuthTab = 'login' | 'signup';
-
-const PATTERN_LABELS: Record<FlagPattern, string> = {
-  solid: 'Lisa',
-  horizontal: 'Faixa',
-  vertical: 'Pilar',
-  diagonal: 'Diagonal',
-  cross: 'Cruz',
-};
-
-const EMBLEM_ICONS: Record<FlagEmblem, { glyph: string; title: string }> = {
-  crown: { glyph: '♛', title: 'Coroa' },
-  skull: { glyph: '☠', title: 'Caveira' },
-  swords: { glyph: '⚔', title: 'Espadas' },
-  anchor: { glyph: '⚓', title: 'Âncora' },
-  star: { glyph: '★', title: 'Estrela' },
-  diamond: { glyph: '◆', title: 'Diamante' },
-};
 
 export class AuthScreen {
   private readonly root: HTMLDivElement;
@@ -48,26 +19,15 @@ export class AuthScreen {
   private readonly loginSubmitBtn: HTMLButtonElement;
 
   private readonly signupForm: HTMLFormElement;
-  private readonly signupCaptain: HTMLInputElement;
   private readonly signupEmail: HTMLInputElement;
   private readonly signupPassword: HTMLInputElement;
   private readonly signupSubmitBtn: HTMLButtonElement;
 
-  private readonly flagPreviewSvg: HTMLDivElement;
-  private readonly flagPreviewName: HTMLSpanElement;
-  private readonly paletteRow: HTMLDivElement;
-  private readonly patternRow: HTMLDivElement;
-  private readonly emblemRow: HTMLDivElement;
-
   private readonly statusBanner: HTMLDivElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly battleCountEl: HTMLSpanElement;
-  private readonly roomPillsEl: HTMLDivElement;
 
   private activeTab: AuthTab = 'login';
-  private selectedRoomId: string = DEFAULT_SEA_ROOMS[0].id;
-  private rooms: SeaRoomInfo[] = [...DEFAULT_SEA_ROOMS];
-  private flag: ShipFlag = { ...DEFAULT_PLAYER_FLAG };
   private busy = false;
   private visible = false;
 
@@ -87,7 +47,7 @@ export class AuthScreen {
 
       <div class="auth-live-pill">
         <span class="auth-live-dot"></span>
-        <span data-el="battleCount">Batalha ao vivo nos Sete Mares</span>
+        <span data-el="battleCount">Batalha ao vivo • Servidor Global</span>
       </div>
 
       <button type="button" class="auth-sound-btn" data-el="muteBtn" title="Som da batalha">🔊</button>
@@ -111,7 +71,7 @@ export class AuthScreen {
             </svg>
           </div>
           <h1 id="auth-brand-title" class="auth-title">PIRATES WARS</h1>
-          <p class="auth-subtitle">Comande seu navio, saqueie os mares e torne-se o Man-o'-War</p>
+          <p class="auth-subtitle">Servidor Global Multiplayer • Batalha Naval em Mundo Aberto</p>
         </div>
 
         <div class="auth-tabs" role="tablist">
@@ -122,11 +82,6 @@ export class AuthScreen {
           <button type="button" role="tab" class="auth-tab" data-el="tabSignupBtn" aria-selected="false">
             Criar Conta
           </button>
-        </div>
-
-        <div class="auth-room-picker">
-          <span class="auth-room-label">Servidor Multiplayer</span>
-          <div class="auth-room-pills" data-el="roomPills"></div>
         </div>
 
         <div class="auth-status hidden" data-el="statusBanner" role="alert"></div>
@@ -161,45 +116,11 @@ export class AuthScreen {
           </label>
 
           <button type="submit" class="auth-submit-btn" data-el="loginSubmitBtn">
-            <span class="auth-btn-label">Zarpar para a Batalha</span>
+            <span class="auth-btn-label">Entrar no Estaleiro</span>
           </button>
         </form>
 
         <form class="auth-form hidden" data-el="signupForm" novalidate>
-          <label class="auth-field">
-            <span class="auth-label">Nome do Capitão</span>
-            <input
-              type="text"
-              class="auth-input"
-              data-el="signupCaptain"
-              placeholder="Ex: Barba Dourada"
-              maxlength="24"
-              minlength="2"
-              autocomplete="nickname"
-              required
-            />
-          </label>
-
-          <div class="auth-flag-box">
-            <div class="auth-flag-header">
-              <div class="auth-flag-preview-pill">
-                <div class="auth-flag-svg" data-el="flagPreviewSvg"></div>
-                <span class="auth-flag-preview-name" data-el="flagPreviewName">Seu Capitão</span>
-                <span class="auth-flag-preview-lvl">Nv.1</span>
-              </div>
-              <button type="button" class="auth-random-flag-btn" data-el="randomFlagBtn" title="Sortear bandeira">
-                🎲 Sortear
-              </button>
-            </div>
-
-            <div class="auth-flag-swatches" data-el="paletteRow" aria-label="Cores da bandeira"></div>
-
-            <div class="auth-flag-controls">
-              <div class="auth-flag-chips" data-el="patternRow" aria-label="Padrão da bandeira"></div>
-              <div class="auth-flag-chips" data-el="emblemRow" aria-label="Emblema da bandeira"></div>
-            </div>
-          </div>
-
           <label class="auth-field">
             <span class="auth-label">E-mail</span>
             <input
@@ -229,12 +150,12 @@ export class AuthScreen {
           </label>
 
           <button type="submit" class="auth-submit-btn" data-el="signupSubmitBtn">
-            <span class="auth-btn-label">Criar Conta e Zarpar</span>
+            <span class="auth-btn-label">Criar Conta e Personalizar Navio</span>
           </button>
         </form>
 
         <div class="auth-footer-note">
-          Progresso, bandeira e recordes salvos na nuvem
+          Após entrar, personalize seu navio, bandeira e nick antes de zarpar
         </div>
       </div>
     `;
@@ -255,23 +176,14 @@ export class AuthScreen {
     this.loginSubmitBtn = q('loginSubmitBtn');
 
     this.signupForm = q('signupForm');
-    this.signupCaptain = q('signupCaptain');
     this.signupEmail = q('signupEmail');
     this.signupPassword = q('signupPassword');
     this.signupSubmitBtn = q('signupSubmitBtn');
 
-    this.flagPreviewSvg = q('flagPreviewSvg');
-    this.flagPreviewName = q('flagPreviewName');
-    this.paletteRow = q('paletteRow');
-    this.patternRow = q('patternRow');
-    this.emblemRow = q('emblemRow');
-
     this.statusBanner = q('statusBanner');
     this.muteBtn = q('muteBtn');
     this.battleCountEl = q('battleCount');
-    this.roomPillsEl = q('roomPills');
 
-    // Prevent clicks/touches inside AuthScreen from reaching the 3D canvas
     this.root.addEventListener('mousedown', (e) => e.stopPropagation());
     this.root.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
 
@@ -286,16 +198,6 @@ export class AuthScreen {
         target.type = show ? 'text' : 'password';
         btn.textContent = show ? '🙈' : '👁';
       });
-    });
-
-    q<HTMLButtonElement>('randomFlagBtn').addEventListener('click', () => {
-      this.flag = createRandomPlayerFlag();
-      this.syncFlagCustomizers();
-    });
-
-    this.signupCaptain.addEventListener('input', () => {
-      const clean = this.signupCaptain.value.trim();
-      this.flagPreviewName.textContent = clean.length > 0 ? clean : 'Seu Capitão';
     });
 
     this.muteBtn.addEventListener('click', () => {
@@ -313,108 +215,12 @@ export class AuthScreen {
       void this.handleSignup();
     });
 
-    this.buildFlagPickers();
-    this.syncFlagCustomizers();
-    this.renderRoomPills();
-
     if (!this.auth.isConfigured) {
       this.showStatus(
         'error',
         'Variáveis do Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY) não configuradas.'
       );
     }
-  }
-
-  setRooms(rooms: readonly SeaRoomInfo[]): void {
-    if (rooms.length === 0) return;
-    this.rooms = [...rooms];
-    if (!this.rooms.some((r) => r.id === this.selectedRoomId)) {
-      this.selectedRoomId = this.rooms[0].id;
-    }
-    this.renderRoomPills();
-  }
-
-  getSelectedRoomId(): string {
-    return this.selectedRoomId;
-  }
-
-  private renderRoomPills(): void {
-    this.roomPillsEl.innerHTML = '';
-    for (const room of this.rooms) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `auth-room-pill${room.id === this.selectedRoomId ? ' selected' : ''}`;
-      btn.textContent = room.name;
-      btn.addEventListener('click', () => {
-        this.selectedRoomId = room.id;
-        this.renderRoomPills();
-      });
-      this.roomPillsEl.appendChild(btn);
-    }
-  }
-
-  private buildFlagPickers(): void {
-    // 8 crisp curated pirate color palettes
-    const featured = FLAG_PALETTES.slice(0, 8);
-    this.paletteRow.innerHTML = '';
-    for (const p of featured) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-swatch-btn';
-      btn.title = p.name;
-      btn.dataset.bg = p.bg;
-      btn.style.background = `linear-gradient(135deg, ${p.bg} 48%, ${p.secondary} 48%, ${p.secondary} 80%, ${p.emblemColor} 80%)`;
-      btn.addEventListener('click', () => {
-        this.flag = { ...this.flag, bg: p.bg, secondary: p.secondary, emblemColor: p.emblemColor };
-        this.syncFlagCustomizers();
-      });
-      this.paletteRow.appendChild(btn);
-    }
-
-    // Patterns
-    this.patternRow.innerHTML = '';
-    for (const pat of FLAG_PATTERNS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-chip-btn';
-      btn.dataset.pattern = pat;
-      btn.textContent = PATTERN_LABELS[pat];
-      btn.addEventListener('click', () => {
-        this.flag = { ...this.flag, pattern: pat };
-        this.syncFlagCustomizers();
-      });
-      this.patternRow.appendChild(btn);
-    }
-
-    // Emblems
-    this.emblemRow.innerHTML = '';
-    for (const emb of FLAG_EMBLEMS) {
-      const info = EMBLEM_ICONS[emb];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-chip-btn emblem';
-      btn.dataset.emblem = emb;
-      btn.title = info.title;
-      btn.textContent = info.glyph;
-      btn.addEventListener('click', () => {
-        this.flag = { ...this.flag, emblem: emb };
-        this.syncFlagCustomizers();
-      });
-      this.emblemRow.appendChild(btn);
-    }
-  }
-
-  private syncFlagCustomizers(): void {
-    this.flagPreviewSvg.innerHTML = renderFlagSvg(this.flag);
-    this.paletteRow.querySelectorAll<HTMLButtonElement>('.auth-swatch-btn').forEach((b) => {
-      b.classList.toggle('selected', b.dataset.bg === this.flag.bg);
-    });
-    this.patternRow.querySelectorAll<HTMLButtonElement>('[data-pattern]').forEach((b) => {
-      b.classList.toggle('selected', b.dataset.pattern === this.flag.pattern);
-    });
-    this.emblemRow.querySelectorAll<HTMLButtonElement>('[data-emblem]').forEach((b) => {
-      b.classList.toggle('selected', b.dataset.emblem === this.flag.emblem);
-    });
   }
 
   setTab(tab: AuthTab): void {
@@ -493,7 +299,7 @@ export class AuthScreen {
         return;
       }
       this.loginPassword.value = '';
-      this.callbacks.onAuthenticated(res.profile, this.selectedRoomId);
+      this.callbacks.onAuthenticated(res.profile);
     } finally {
       this.setBusy(false);
     }
@@ -501,15 +307,9 @@ export class AuthScreen {
 
   private async handleSignup(): Promise<void> {
     if (this.busy) return;
-    const captain = this.signupCaptain.value.trim();
     const email = this.signupEmail.value.trim();
     const password = this.signupPassword.value;
 
-    if (captain.length < 2 || captain.length > 24) {
-      this.showStatus('error', 'Escolha um nome de capitão entre 2 e 24 caracteres.');
-      this.signupCaptain.focus();
-      return;
-    }
     if (!email || !email.includes('@')) {
       this.showStatus('error', 'Informe um endereço de e-mail válido.');
       this.signupEmail.focus();
@@ -524,7 +324,7 @@ export class AuthScreen {
     this.clearStatus();
     this.setBusy(true);
     try {
-      const res = await this.auth.signUp(email, password, captain, this.flag);
+      const res = await this.auth.signUp(email, password);
       if (!res.ok) {
         this.showStatus('error', res.message ?? 'Erro ao criar conta.');
         return;
@@ -533,13 +333,13 @@ export class AuthScreen {
         this.signupPassword.value = '';
         this.showStatus(
           'success',
-          res.message ?? 'Conta criada! Confirme seu e-mail para começar a jogar.'
+          res.message ?? 'Conta criada! Confirme seu e-mail para personalizar seu navio.'
         );
         return;
       }
       if (res.profile) {
         this.signupPassword.value = '';
-        this.callbacks.onAuthenticated(res.profile, this.selectedRoomId);
+        this.callbacks.onAuthenticated(res.profile);
       }
     } finally {
       this.setBusy(false);

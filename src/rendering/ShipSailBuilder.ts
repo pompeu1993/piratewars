@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { drawFlagOnCanvas, type ShipFlag } from '../core/FlagGenerator';
+import { DEFAULT_SHIP_STYLE, type ShipStyle } from '../core/ShipStyle';
 import type { ShipModelType } from '../config/balance';
 
 export interface SailRigResult {
@@ -27,37 +28,38 @@ const DARK_WOOD_MAT = new THREE.MeshStandardMaterial({
 function createSailMaterial(
   flag: ShipFlag,
   showEmblem: boolean,
-  disposables: Array<{ dispose: () => void }>
+  disposables: Array<{ dispose: () => void }>,
+  style: ShipStyle = DEFAULT_SHIP_STYLE
 ): THREE.MeshStandardMaterial {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 256;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    // Weathered warm cream voxel cloth base
-    ctx.fillStyle = '#f3e9d4';
+    // Custom sail cloth color (default warm weathered cream)
+    ctx.fillStyle = style.sailColor;
     ctx.fillRect(0, 0, 256, 256);
 
     // Subtle vertical woven cloth panels (voxel/pixel look)
     for (let x = 0; x < 256; x += 32) {
-      ctx.fillStyle = x % 64 === 0 ? 'rgba(130, 100, 65, 0.07)' : 'rgba(255, 255, 255, 0.08)';
+      ctx.fillStyle = x % 64 === 0 ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.07)';
       ctx.fillRect(x, 0, 32, 256);
     }
 
     // Subtle horizontal reefing seams
-    ctx.fillStyle = 'rgba(95, 72, 48, 0.16)';
+    ctx.fillStyle = 'rgba(20, 14, 10, 0.16)';
     for (const y of [64, 128, 192]) {
       ctx.fillRect(0, y, 256, 4);
     }
 
-    // Accent border bands in ship's personal flag palette
-    ctx.fillStyle = flag.bg;
-    ctx.globalAlpha = 0.85;
-    ctx.fillRect(0, 0, 256, 18);
-    ctx.fillRect(0, 238, 256, 18);
-    ctx.fillStyle = flag.secondary;
-    ctx.fillRect(0, 18, 256, 8);
-    ctx.fillRect(0, 230, 256, 8);
+    // Custom sail accent bands + trim lines
+    ctx.fillStyle = style.sailStripe;
+    ctx.globalAlpha = 0.88;
+    ctx.fillRect(0, 0, 256, 20);
+    ctx.fillRect(0, 236, 256, 20);
+    ctx.fillStyle = style.trimColor;
+    ctx.fillRect(0, 20, 256, 7);
+    ctx.fillRect(0, 229, 256, 7);
     ctx.globalAlpha = 1.0;
 
     // Personal pirate emblem centered on main sail
@@ -66,15 +68,15 @@ function createSailMaterial(
       const cy = 128;
       const r = 48;
 
-      // Subtle shield/medallion backing
+      // Medallion backing
       ctx.fillStyle = flag.bg;
-      ctx.globalAlpha = 0.88;
+      ctx.globalAlpha = 0.9;
       ctx.beginPath();
       ctx.arc(cx, cy, r * 1.15, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1.0;
 
-      ctx.strokeStyle = flag.secondary;
+      ctx.strokeStyle = style.trimColor;
       ctx.lineWidth = 6;
       ctx.stroke();
 
@@ -324,7 +326,8 @@ function addWoodenMast(
 export function buildShipSailRig(
   modelType: ShipModelType,
   tier: number,
-  flag: ShipFlag
+  flag: ShipFlag,
+  shipStyle: ShipStyle = DEFAULT_SHIP_STYLE
 ): SailRigResult {
   const group = new THREE.Group();
   const sailBillows: THREE.Object3D[] = [];
@@ -332,8 +335,8 @@ export function buildShipSailRig(
   const pennants: THREE.Object3D[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
 
-  const mainSailMat = createSailMaterial(flag, true, disposables);
-  const auxSailMat = createSailMaterial(flag, false, disposables);
+  const mainSailMat = createSailMaterial(flag, true, disposables, shipStyle);
+  const auxSailMat = createSailMaterial(flag, false, disposables, shipStyle);
   const pennantMat = createPennantMaterial(flag, disposables);
 
   if (modelType === 'Rowboat') {

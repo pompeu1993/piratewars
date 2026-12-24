@@ -1819,3 +1819,303 @@ canvas {
   cursor: pointer;
 }
 
+.grimoire-account-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.grimoire-shipyard-btn {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(100, 255, 218, 0.42);
+  background: rgba(20, 120, 110, 0.25);
+  color: #a7ffeb;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.grimoire-shipyard-btn:hover {
+  background: rgba(38, 255, 190, 0.32);
+  border-color: rgba(100, 255, 218, 0.85);
+}
+
+/* ============================================================================
+   3D SHIPYARD CUSTOMIZATION LOBBY (Ship, Flag & Captain Nick before spawn)
+   ============================================================================ */
+.shipyard-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.4s ease, visibility 0.4s ease;
+}
+
+.shipyard-overlay.hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.shipyard-drag-zone {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: max(18px, env(safe-area-inset-top)) 20px max(18px, env(safe-area-inset-bottom));
+}
+
+.shipyard-drag-zone:active {
+  cursor: grabbing;
+}
+
+.shipyard-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.shipyard-server-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(7, 21, 36, 0.68);
+  border: 1px solid rgba(100, 255, 218, 0.26);
+  backdrop-filter: blur(8px);
+  font-size: 12px;
+  font-weight: 700;
+  color: #e6f8ff;
+}
+
+.shipyard-stats-sep {
+  opacity: 0.45;
+}
+
+.shipyard-tier-switch {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(7, 21, 36, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+  gap: 3px;
+}
+
+.shipyard-tier-btn {
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(214, 238, 248, 0.78);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.16s, color 0.16s;
+}
+
+.shipyard-tier-btn.active {
+  background: linear-gradient(135deg, rgba(255, 213, 79, 0.3), rgba(255, 143, 0, 0.28));
+  color: #ffe58f;
+}
+
+.shipyard-drag-hint {
+  align-self: flex-start;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(7, 20, 34, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(218, 240, 250, 0.76);
+  font-size: 11.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.shipyard-panel {
+  width: min(410px, 42vw);
+  min-width: 340px;
+  height: 100%;
+  overflow-y: auto;
+  padding: max(22px, env(safe-area-inset-top)) 22px max(22px, env(safe-area-inset-bottom));
+  background: linear-gradient(175deg, rgba(7, 22, 37, 0.84), rgba(5, 15, 27, 0.92));
+  border-left: 1px solid rgba(255, 213, 79, 0.26);
+  box-shadow: -14px 0 42px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: auto;
+  touch-action: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.shipyard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.shipyard-title {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  background: linear-gradient(180deg, #fff6cf 0%, #ffd54f 55%, #ff9800 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.shipyard-sub {
+  font-size: 12px;
+  color: rgba(210, 236, 248, 0.76);
+  margin-top: 2px;
+}
+
+.shipyard-identity-box {
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: rgba(4, 14, 25, 0.62);
+  border: 1px solid rgba(128, 222, 234, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.shipyard-nameplate-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(11, 33, 52, 0.85);
+  border: 1px solid rgba(255, 213, 79, 0.26);
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.shipyard-preview-nick {
+  font-size: 13px;
+  font-weight: 800;
+  color: #e8fff9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+
+.shipyard-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.shipyard-pane.hidden {
+  display: none;
+}
+
+.shipyard-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shipyard-group-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(196, 228, 242, 0.78);
+}
+
+.shipyard-swatches {
+  display: grid;
+  gap: 7px;
+}
+
+.shipyard-swatches.cols-6 {
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.shipyard-swatches.cols-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.shipyard-swatches .auth-swatch-btn {
+  height: 28px;
+  border-radius: 8px;
+}
+
+.shipyard-actions {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shipyard-sail-btn {
+  width: 100%;
+  padding: 13px 18px;
+  font-size: 14.5px;
+}
+
+.shipyard-logout-btn {
+  width: 100%;
+  padding: 8px 14px;
+  font-size: 12.5px;
+}
+
+/* Mobile & tablet portrait layout: ship preview on top, sleek scrollable customization sheet below */
+@media (max-width: 919px) {
+  .shipyard-overlay {
+    flex-direction: column;
+  }
+
+  .shipyard-drag-zone {
+    flex: 0 0 38dvh;
+    padding: max(10px, env(safe-area-inset-top)) 12px 10px;
+  }
+
+  .shipyard-server-pill {
+    font-size: 10.5px;
+    padding: 5px 10px;
+  }
+
+  .shipyard-drag-hint {
+    display: none;
+  }
+
+  .shipyard-panel {
+    width: 100%;
+    min-width: 0;
+    flex: 1;
+    height: auto;
+    border-left: none;
+    border-top: 1px solid rgba(255, 213, 79, 0.3);
+    border-radius: 20px 20px 0 0;
+    padding: 16px 16px max(16px, env(safe-area-inset-bottom));
+    gap: 10px;
+  }
+
+  .shipyard-title {
+    font-size: 17px;
+  }
+}
+
+

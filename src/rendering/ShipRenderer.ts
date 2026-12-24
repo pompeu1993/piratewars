@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ShipModelType } from '../config/balance';
 import type { AssetManager } from '../core/AssetManager';
 import { drawFlagOnCanvas } from '../core/FlagGenerator';
+import { shipStyleSignature } from '../core/ShipStyle';
 import type { ShipEntity } from '../simulation/ShipEntity';
 import { getWaveHeight } from '../world/OceanWaveField';
 import { buildShipCrew, type ShipCrewResult } from './ShipCrewBuilder';
@@ -26,8 +27,10 @@ interface ShipVisual {
   labelCanvas: HTMLCanvasElement;
   labelTexture: THREE.CanvasTexture;
   renderedLabelLevel: number;
+  renderedLabelName: string;
   renderedIsLeader: boolean;
   renderedGhostMist: boolean;
+  visualAppearanceKey: string;
   hullMaterials: THREE.MeshStandardMaterial[];
   ghostFadeMaterials: THREE.MeshStandardMaterial[];
 }
@@ -50,28 +53,36 @@ export class ShipRenderer {
     scene.add(this.container);
   }
 
-  sync(ships: ShipEntity[], playerShip: ShipEntity | null, camera: THREE.Camera, time: number): void {
+  sync(
+    ships: ShipEntity[],
+    playerShip: ShipEntity | null,
+    camera: THREE.Camera,
+    time: number,
+    hideAimIndicator = false
+  ): void {
     const aliveIds = new Set<number>();
 
     for (const ship of ships) {
       aliveIds.add(ship.id);
       let vis = this.visuals.get(ship.id);
+      const appearanceKey = `${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
 
       if (
         !vis ||
         vis.modelType !== ship.stats.modelType ||
         vis.tier !== ship.stats.tier ||
         vis.lanternCount !== ship.stats.lanternCount ||
-        vis.deckChestCount !== ship.stats.deckChestCount
+        vis.deckChestCount !== ship.stats.deckChestCount ||
+        vis.visualAppearanceKey !== appearanceKey
       ) {
         if (vis) {
           this.disposeVisual(vis);
         }
-        vis = this.buildVisual(ship);
+        vis = this.buildVisual(ship, appearanceKey);
         this.visuals.set(ship.id, vis);
       }
 
-      this.updateVisual(vis, ship, playerShip, camera, time);
+      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator);
     }
 
     // Remove visuals for despawned ships
@@ -83,14 +94,15 @@ export class ShipRenderer {
     }
   }
 
-  private buildVisual(ship: ShipEntity): ShipVisual {
+  private buildVisual(ship: ShipEntity, visualAppearanceKey: string): ShipVisual {
     const root = new THREE.Group();
     const hullPivot = new THREE.Group();
     root.add(hullPivot);
 
-    // Clone material per ship so hit-flash emissive doesn't flash every ship at once
+    // Clone material per ship so custom hull tint & hit-flash emissive stay per-ship
     const baseMesh = this.assets.createMesh(ship.stats.modelType, true, true);
     const clonedHullMat = (baseMesh.material as THREE.MeshStandardMaterial).clone();
+    clonedHullMat.color.set(ship.shipStyle.hullTint);
     baseMesh.material = clonedHullMat;
     hullPivot.add(baseMesh);
 
@@ -156,12 +168,12 @@ export class ShipRenderer {
       }
     }
 
-    // Attach voxel billowing sails & personalized masthead pennants so every boat looks like a true ship!
-    const sailRig = buildShipSailRig(ship.stats.modelType, ship.stats.tier, ship.flag);
+    // Attach voxel billowing sails & personalized masthead pennants with custom ship style!
+    const sailRig = buildShipSailRig(ship.stats.modelType, ship.stats.tier, ship.flag, ship.shipStyle);
     hullPivot.add(sailRig.group);
 
-    // Attach mini voxel pirate crew on the deck!
-    const crewRig = buildShipCrew(ship.stats.modelType, ship.stats.tier, ship.flag);
+    // Attach mini voxel pirate crew on the deck with custom crew uniform!
+    const crewRig = buildShipCrew(ship.stats.modelType, ship.stats.tier, ship.flag, ship.shipStyle);
     hullPivot.add(crewRig.group);
 
     // Waterline identification ring (teal/gold for player, threat-colored for enemies)
@@ -285,8 +297,10 @@ export class ShipRenderer {
       labelCanvas,
       labelTexture,
       renderedLabelLevel: ship.stats.level,
+      renderedLabelName: ship.name,
       renderedIsLeader: ship.isRankLeader,
       renderedGhostMist: false,
+      visualAppearanceKey,
       hullMaterials,
       ghostFadeMaterials,
     };
@@ -366,7 +380,8 @@ export class ShipRenderer {
     ship: ShipEntity,
     playerShip: ShipEntity | null,
     camera: THREE.Camera,
-    time: number
+    time: number,
+    hideAimIndicator: boolean
   ): void {
     vis.root.position.set(ship.x, ship.y, ship.z);
     vis.root.rotation.set(0, ship.yaw, 0);
@@ -508,9 +523,9 @@ export class ShipRenderer {
       }
     }
 
-    // Position player broadside aim indicator on active lateral side (hidden while underwater/mist active)
+    // Position player broadside aim indicator on active lateral side (hidden in Shipyard showcase or underwater/mist)
     if (vis.aimIndicator) {
-      vis.aimIndicator.visible = ship.alive && !ship.isDutchmanActive && !ship.isGhostMistActive;
+      vis.aimIndicator.visible = !hideAimIndicator && ship.alive && !ship.isDutchmanActive && !ship.isGhostMistActive;
       const xOff = ship.stats.effectiveWidth * 0.55 * ship.aimSide;
       vis.aimIndicator.position.set(xOff, 0.2, 0);
       const aimScale = 0.82 + ship.stats.effectiveLength * 0.065;
@@ -524,14 +539,19 @@ export class ShipRenderer {
       });
     }
 
-    // Redraw overhead nameplate only when ship level or #1 Man-o'-War leader status changes
-    if (vis.renderedLabelLevel !== ship.stats.level || vis.renderedIsLeader !== ship.isRankLeader) {
+    // Redraw overhead nameplate when ship level, captain name, or #1 Man-o'-War leader status changes
+    if (
+      vis.renderedLabelLevel !== ship.stats.level ||
+      vis.renderedLabelName !== ship.name ||
+      vis.renderedIsLeader !== ship.isRankLeader
+    ) {
       vis.renderedLabelLevel = ship.stats.level;
+      vis.renderedLabelName = ship.name;
       vis.renderedIsLeader = ship.isRankLeader;
       (vis.labelSprite.material as THREE.SpriteMaterial).opacity = ship.isRankLeader
         ? 0.72
         : ship.isPlayer
-          ? 0.58
+          ? 0.68
           : 0.48;
       this.drawNameplate(vis.labelCanvas, vis.labelTexture, ship);
     }
