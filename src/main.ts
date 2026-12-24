@@ -32,6 +32,7 @@ import { HudController } from './ui/HudController';
 import { ShipyardScreen } from './ui/ShipyardScreen';
 import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
+import { wrapOceanTime } from './world/OceanWaveField';
 import { WhirlpoolSystem } from './world/WhirlpoolSystem';
 import { WorldChunkManager } from './world/WorldChunkManager';
 
@@ -474,7 +475,9 @@ async function bootstrap(): Promise<void> {
     sceneManager.sunDirection,
     sceneManager.fogColor,
     sceneManager.fogNear,
-    sceneManager.fogFar
+    sceneManager.fogFar,
+    sceneManager.isTouchDevice,
+    sceneManager.renderer.capabilities.getMaxAnisotropy()
   );
   sceneManager.scene.add(ocean.mesh);
 
@@ -910,7 +913,7 @@ async function bootstrap(): Promise<void> {
   let simTime = 0;
 
   function tickAttractSimulation(dt: number): void {
-    simTime += dt;
+    simTime = wrapOceanTime(simTime + dt);
 
     worldChunks.update(attractFocusX, attractFocusZ);
 
@@ -974,7 +977,7 @@ async function bootstrap(): Promise<void> {
   }
 
   function tickCustomizeSimulation(dt: number): void {
-    simTime += dt;
+    simTime = wrapOceanTime(simTime + dt);
     if (!showcaseShip) return;
     // Gentle moored ocean buoyancy & crisp sails filling in the breeze
     showcaseShip.vx = 0;
@@ -1202,17 +1205,17 @@ async function bootstrap(): Promise<void> {
     }
 
     if (gameMode === 'attract') {
-      const focus = cameraCtrl.updateAttractCamera(sceneManager.camera, frameDt, simTime, ships);
+      const renderTime = wrapOceanTime(simTime + accumulator);
+      const focus = cameraCtrl.updateAttractCamera(sceneManager.camera, frameDt, renderTime, ships);
       attractFocusX = focus.focusX;
       attractFocusZ = focus.focusZ;
 
-      ocean.update(simTime, attractFocusX, attractFocusZ);
-      worldChunks.updateVisuals(simTime);
-      shipRenderer.sync(ships, null, sceneManager.camera, simTime, true);
-      overboardCrew?.update(frameDt, simTime);
+      ocean.update(renderTime, attractFocusX, attractFocusZ, worldChunks.activeColliders, ships);
+      shipRenderer.sync(ships, null, sceneManager.camera, renderTime, true);
+      overboardCrew?.update(frameDt, renderTime);
       vfx.update(
         frameDt,
-        simTime,
+        renderTime,
         ships,
         combat ? combat.projectiles : [],
         skills ? skills.mortars : [],
@@ -1226,18 +1229,18 @@ async function bootstrap(): Promise<void> {
 
     if (gameMode === 'customize') {
       if (!showcaseShip) return;
+      const renderTime = wrapOceanTime(simTime + accumulator);
       cameraCtrl.updateShowcaseCamera(
         sceneManager.camera,
         frameDt,
-        simTime,
+        renderTime,
         showcaseShip.x,
         showcaseShip.z,
         showcaseShip.stats.effectiveLength,
         showcaseOrbitOffset
       );
-      ocean.update(simTime, showcaseShip.x, showcaseShip.z);
-      worldChunks.updateVisuals(simTime);
-      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, simTime, true);
+      ocean.update(renderTime, showcaseShip.x, showcaseShip.z, worldChunks.activeColliders, ships);
+      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, renderTime, true);
       sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
       sceneManager.render();
       return;
@@ -1245,13 +1248,14 @@ async function bootstrap(): Promise<void> {
 
     if (!playerShip) return;
 
-    ocean.update(simTime, playerShip.x, playerShip.z);
-    worldChunks.updateVisuals(simTime);
-    shipRenderer.sync(ships, playerShip, sceneManager.camera, simTime, false);
-    overboardCrew?.update(frameDt, simTime);
+    // Smooth sub-millisecond synchronized global wave clock (zero 60Hz stutter on 120/144Hz monitors!)
+    const renderWaveTime = mp.getSyncedWaveTime();
+    ocean.update(renderWaveTime, playerShip.x, playerShip.z, worldChunks.activeColliders, ships);
+    shipRenderer.sync(ships, playerShip, sceneManager.camera, renderWaveTime, false);
+    overboardCrew?.update(frameDt, renderWaveTime);
     vfx.update(
       frameDt,
-      simTime,
+      renderWaveTime,
       ships,
       combat ? combat.projectiles : [],
       skills ? skills.mortars : [],

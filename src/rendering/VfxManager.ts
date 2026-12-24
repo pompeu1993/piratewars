@@ -57,7 +57,6 @@ export class VfxManager {
   private ringGroup = new THREE.Group();
   private dummy = new THREE.Object3D();
   private wakeAccumulator = 0;
-  private rippleAccumulator = 0;
   private trailAccumulator = 0;
   private dutchmanFxAccumulator = 0;
   private fireAccumulator = 0;
@@ -1003,31 +1002,8 @@ export class VfxManager {
       }
     }
 
-    // 3. Periodic expanding wave ripple rings around hulls slicing through the sea
-    this.rippleAccumulator += dt;
-    if (this.rippleAccumulator >= 0.36) {
-      this.rippleAccumulator = 0;
-      for (const ship of ships) {
-        if (!ship.alive) continue;
-        const spd = Math.hypot(ship.vx, ship.vz);
-        if (spd < 2.2 && !ship.isPlayer) continue;
-        const rBase = Math.max(ship.stats.effectiveWidth, ship.stats.effectiveLength) * 0.38;
-        this.spawnRing({
-          x: ship.x,
-          y: 0.12,
-          z: ship.z,
-          nx: 0,
-          ny: 1,
-          nz: 0,
-          startRadius: rBase * 0.72,
-          endRadius: rBase * (1.55 + Math.min(0.65, spd * 0.04)),
-          maxAge: 1.05,
-          colorHex: 0xdff8ff,
-          opacity: ship.isPlayer ? 0.48 : 0.32,
-          followWave: true,
-        });
-      }
-    }
+    // 3. Hull waterline contact foam is now rendered organically in OceanRenderer shader;
+    // keep ExpandingRing strictly for explosive impacts, ramming shockwaves, and splashes!
 
     // 3b. Continuous Flying Dutchman boiling bubbles (charging / submerging) & racing underwater dash wake
     this.dutchmanFxAccumulator += dt;

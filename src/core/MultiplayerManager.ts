@@ -71,7 +71,10 @@ interface RemoteBotState {
 }
 
 // Shared UTC epoch for deterministic ocean waves across all players (zero wave bandwidth!)
+// Period of 600s matches exact harmonic wave frequencies in OceanWaveField.ts so wrap is 100% seamless
+// and WebGL float32/mediump shaders NEVER suffer precision overflow!
 const GLOBAL_WAVE_EPOCH_MS = 1767225600000; // 2026-01-01T00:00:00Z
+const GLOBAL_WAVE_PERIOD_SEC = 600;
 const REMOTE_INTEREST_RADIUS = 280;
 
 function generateSessionId(userId: string): string {
@@ -120,6 +123,8 @@ export class MultiplayerManager {
   // Live latency telemetry (blends Realtime server heartbeat + peer ping/pong)
   private smoothedRttMs = 0;
   private unsubHeartbeat: (() => void) | null = null;
+  // Sub-millisecond monotonic anchor to UTC so high-refresh displays (120/144Hz) glide with zero stutter
+  private readonly utcOriginOffsetMs = Date.now() - performance.now();
 
   constructor(private callbacks: MultiplayerCallbacks) {
     this.sessionId = `anon_${Math.random().toString(36).slice(2, 10)}`;
@@ -131,9 +136,10 @@ export class MultiplayerManager {
     });
   }
 
-  /** Synchronized global wave clock so every player rides the exact same ocean swells */
+  /** Synchronized global wave clock in [0, 600) so every player rides the exact same Gerstner swells with full float32 precision */
   getSyncedWaveTime(): number {
-    return ((Date.now() - GLOBAL_WAVE_EPOCH_MS) * 0.001) % 86400;
+    const utcSec = (this.utcOriginOffsetMs + performance.now() - GLOBAL_WAVE_EPOCH_MS) * 0.001;
+    return ((utcSec % GLOBAL_WAVE_PERIOD_SEC) + GLOBAL_WAVE_PERIOD_SEC) % GLOBAL_WAVE_PERIOD_SEC;
   }
 
   get isHost(): boolean {

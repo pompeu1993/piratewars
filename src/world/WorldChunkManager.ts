@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { WORLD_CONFIG } from '../config/worldConfig';
 import type { AssetManager, ModelName } from '../core/AssetManager';
 import { chunkKey, generateChunk, type ChunkData, type IslandCollider, type IslandMarker } from './ChunkGenerator';
-import { getWaveHeight } from './OceanWaveField';
 
 const WORLD_MODELS: ModelName[] = [
   'Sand_1',
@@ -14,13 +13,6 @@ const WORLD_MODELS: ModelName[] = [
   'Lantern_1',
 ];
 
-interface SurfRingEntry {
-  x: number;
-  z: number;
-  baseRadius: number;
-  phase: number;
-}
-
 export class WorldChunkManager {
   private chunks = new Map<string, ChunkData>();
   private currentCx = Number.NaN;
@@ -28,12 +20,6 @@ export class WorldChunkManager {
 
   private readonly root = new THREE.Group();
   private instancedMeshes = new Map<ModelName, THREE.InstancedMesh>();
-
-  // Animated breaking-wave foam rings around every island & sea rock (2 rings per obstacle, 1 draw call!)
-  private surfFoamMesh: THREE.InstancedMesh | null = null;
-  private surfEntries: SurfRingEntry[] = [];
-  private readonly surfGeom: THREE.RingGeometry;
-  private readonly surfMat: THREE.MeshBasicMaterial;
 
   public activeColliders: IslandCollider[] = [];
   public activeMarkers: IslandMarker[] = [];
@@ -44,15 +30,6 @@ export class WorldChunkManager {
     scene: THREE.Scene,
     private assets: AssetManager
   ) {
-    this.surfGeom = new THREE.RingGeometry(0.92, 1.08, 28);
-    this.surfGeom.rotateX(-Math.PI / 2);
-    this.surfMat = new THREE.MeshBasicMaterial({
-      color: 0xeafaff,
-      transparent: true,
-      opacity: 0.52,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
     scene.add(this.root);
   }
 
@@ -62,17 +39,11 @@ export class WorldChunkManager {
     this.currentCz = Number.NaN;
     this.activeColliders = [];
     this.activeMarkers = [];
-    this.surfEntries = [];
     for (const im of this.instancedMeshes.values()) {
       this.root.remove(im);
       im.dispose();
     }
     this.instancedMeshes.clear();
-    if (this.surfFoamMesh) {
-      this.root.remove(this.surfFoamMesh);
-      this.surfFoamMesh.dispose();
-      this.surfFoamMesh = null;
-    }
   }
 
   update(playerX: number, playerZ: number): void {
@@ -107,28 +78,9 @@ export class WorldChunkManager {
     this.rebuildWorldBatches();
   }
 
-  /** Animates rolling shoreline surf waves around all visible islands and sea stacks */
-  updateVisuals(time: number): void {
-    if (!this.surfFoamMesh || this.surfEntries.length === 0) return;
-
-    let idx = 0;
-    for (let i = 0; i < this.surfEntries.length; i++) {
-      const e = this.surfEntries[i];
-      const waveY = getWaveHeight(e.x, e.z, time) * 0.45;
-
-      // Two out-of-phase breaking surf rings expanding/receding around the shoreline
-      for (let layer = 0; layer < 2; layer++) {
-        const cycle = (time * 0.42 + e.phase + layer * 0.5) % 1;
-        const expand = 0.96 + cycle * 0.24;
-        const radius = e.baseRadius * expand;
-        this.dummy.position.set(e.x, 0.14 + waveY + (1 - cycle) * 0.08, e.z);
-        this.dummy.rotation.set(0, e.phase * 6.28 + layer * 1.1, 0);
-        this.dummy.scale.set(radius, 1, radius);
-        this.dummy.updateMatrix();
-        this.surfFoamMesh.setMatrixAt(idx++, this.dummy.matrix);
-      }
-    }
-    this.surfFoamMesh.instanceMatrix.needsUpdate = true;
+  /** Shoreline foam and shallow turquoise lagoons are rendered natively inside OceanRenderer */
+  updateVisuals(_time: number): void {
+    // No per-frame geometric ring updates needed — zero extra draw calls!
   }
 
   private rebuildWorldBatches(): void {
@@ -137,12 +89,6 @@ export class WorldChunkManager {
       im.dispose();
     }
     this.instancedMeshes.clear();
-
-    if (this.surfFoamMesh) {
-      this.root.remove(this.surfFoamMesh);
-      this.surfFoamMesh.dispose();
-      this.surfFoamMesh = null;
-    }
 
     const buckets = new Map<ModelName, Array<{ x: number; y: number; z: number; rotY: number; scale: number }>>();
     for (const m of WORLD_MODELS) buckets.set(m, []);
@@ -161,7 +107,7 @@ export class WorldChunkManager {
     this.activeColliders = colliders;
     this.activeMarkers = markers;
 
-    // 1. Static voxel islands, trees, buildings, docks, rocks (<= 7 draw calls total)
+    // Static voxel islands, trees, buildings, docks, rocks (<= 7 draw calls total)
     for (const model of WORLD_MODELS) {
       const list = buckets.get(model);
       if (!list || list.length === 0) continue;
@@ -183,26 +129,6 @@ export class WorldChunkManager {
       im.instanceMatrix.needsUpdate = true;
       this.instancedMeshes.set(model, im);
       this.root.add(im);
-    }
-
-    // 2. Shoreline breaking-wave surf rings (2 concentric rings per island/reef in 1 InstancedMesh)
-    this.surfEntries = colliders.map((c, idx) => ({
-      x: c.x,
-      z: c.z,
-      baseRadius: c.radius * 1.06,
-      phase: (idx * 0.37) % 1,
-    }));
-
-    if (this.surfEntries.length > 0) {
-      this.surfFoamMesh = new THREE.InstancedMesh(
-        this.surfGeom,
-        this.surfMat,
-        this.surfEntries.length * 2
-      );
-      this.surfFoamMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.surfFoamMesh.frustumCulled = false;
-      this.root.add(this.surfFoamMesh);
-      this.updateVisuals(0);
     }
   }
 }
