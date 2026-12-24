@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
+import type { NetworkHudStatus } from '../core/MultiplayerManager';
+import type { SeaRoomInfo } from '../core/NetProtocol';
 
 function escapeHtml(text: string): string {
   return text
@@ -38,6 +40,7 @@ export interface HudCallbacks {
   onToggleCamera: () => void;
   onToggleMute: () => boolean;
   onSignOut: () => void;
+  onSwitchRoom: (roomId: string) => void;
 }
 
 const RING_RADIUS = 14.5;
@@ -92,6 +95,10 @@ export class HudController {
   private readonly rankingCard: HTMLDivElement;
   private readonly rankingTitle: HTMLDivElement;
   private readonly rankingList: HTMLUListElement;
+  private readonly netBadge: HTMLSpanElement;
+  private readonly netDot: HTMLSpanElement;
+  private readonly netText: HTMLSpanElement;
+  private readonly roomSelect: HTMLSelectElement;
   private readonly leaderTracker: HTMLDivElement;
   private readonly leaderArrowWrap: HTMLDivElement;
   private readonly leaderDist: HTMLSpanElement;
@@ -121,7 +128,13 @@ export class HudController {
     this.root.className = 'hud-root';
     this.root.innerHTML = `
       <div class="hud-ranking" data-el="rankingCard">
-        <div class="ranking-title" data-el="rankingTitle"><span>Ranking</span></div>
+        <div class="ranking-title" data-el="rankingTitle">
+          <span>Ranking</span>
+          <span class="net-mini-badge" data-el="netBadge" title="Status Multiplayer Supabase Realtime">
+            <span class="net-mini-dot" data-el="netDot"></span>
+            <span data-el="netText">Online</span>
+          </span>
+        </div>
         <ul class="ranking-list" data-el="rankingList"></ul>
       </div>
 
@@ -209,6 +222,11 @@ export class HudController {
           <button class="grimoire-buy-btn" data-el="buyMortarBtn">
             Comprar (${MORTAR_SKILL_CONFIG.goldCost} Gold)
           </button>
+        </div>
+
+        <div class="grimoire-room-row">
+          <span class="grimoire-room-label">Mar / Servidor</span>
+          <select class="grimoire-room-select" data-el="roomSelect" aria-label="Escolher servidor multiplayer"></select>
         </div>
 
         <div class="grimoire-account-bar">
@@ -463,6 +481,10 @@ export class HudController {
     this.rankingCard = q('rankingCard');
     this.rankingTitle = q('rankingTitle');
     this.rankingList = q('rankingList');
+    this.netBadge = q('netBadge');
+    this.netDot = q('netDot');
+    this.netText = q('netText');
+    this.roomSelect = q('roomSelect');
     this.leaderTracker = q('leaderTracker');
     this.leaderArrowWrap = q('leaderArrowWrap');
     this.leaderDist = q('leaderDist');
@@ -567,6 +589,15 @@ export class HudController {
       callbacks.onSignOut();
     });
 
+    this.roomSelect.addEventListener('change', (e) => {
+      e.stopPropagation();
+      const targetId = this.roomSelect.value;
+      if (targetId) {
+        this.setGrimoireOpen(false);
+        callbacks.onSwitchRoom(targetId);
+      }
+    });
+
     q<HTMLButtonElement>('gameOverLogoutBtn').addEventListener('click', (e) => {
       e.stopPropagation();
       this.hideGameOver();
@@ -594,6 +625,36 @@ export class HudController {
     this.accountFlagSlot.innerHTML = renderFlagSvg(profile.flag_config);
     this.accountNameEl.textContent = profile.captain_name;
     this.accountMetaEl.textContent = `Recorde Nv.${profile.best_level} · ${profile.total_kills} abates`;
+  }
+
+  setRoomList(rooms: readonly SeaRoomInfo[], activeRoomId: string): void {
+    this.roomSelect.innerHTML = '';
+    for (const r of rooms) {
+      const opt = document.createElement('option');
+      opt.value = r.id;
+      opt.textContent = r.name;
+      opt.selected = r.id === activeRoomId;
+      this.roomSelect.appendChild(opt);
+    }
+  }
+
+  updateNetworkStatus(net: NetworkHudStatus): void {
+    const quality = !net.connected
+      ? 'offline'
+      : net.rttMs === 0 || net.rttMs < 75
+        ? 'good'
+        : net.rttMs < 150
+          ? 'warn'
+          : 'bad';
+    this.netDot.className = `net-mini-dot ${quality}`;
+    if (!net.connected) {
+      this.netText.textContent = net.reconnecting ? 'Conectando…' : 'Solo';
+      this.netBadge.title = 'Reconectando ao Supabase Realtime…';
+      return;
+    }
+    const pingPart = net.rttMs > 0 ? ` · ${net.rttMs}ms` : '';
+    this.netText.textContent = `${net.onlineCount} online${pingPart}`;
+    this.netBadge.title = `${net.roomName} (${net.sendHz}Hz binário${net.isHost ? ' · Host' : ''})`;
   }
 
   private bindTouchJoystick(
@@ -955,7 +1016,7 @@ export class HudController {
     for (let i = 0; i < top.length; i++) {
       const s = top[i];
       const isFirst = i === 0;
-      const cls = `ranking-row${s.isPlayer ? ' is-player' : ''}${isFirst ? ' is-leader' : ''}`;
+      const cls = `ranking-row${s.isPlayer ? ' is-player' : ''}${s.isRemotePlayer ? ' is-human' : ''}${isFirst ? ' is-leader' : ''}`;
       rows.push(
         `<li class="${cls}">` +
         `<span class="rank-pos">${isFirst ? '☠' : `#${i + 1}`}</span>` +

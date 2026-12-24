@@ -12,3 +12,9 @@ export const WORLD_CONFIG = {
   oceanSize: 960,
   oceanSegments: 140,
 };
+
+export function setWorldSeed(seed: number): void {
+  if (Number.isFinite(seed) && seed > 0) {
+    WORLD_CONFIG.seed = Math.floor(seed);
+  }
+}

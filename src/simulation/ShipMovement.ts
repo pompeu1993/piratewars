@@ -64,6 +64,67 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
   // Smoothly interpolate visual scale toward target stats scale
   ship.renderedScale += (ship.stats.visualScale - ship.renderedScale) * (1 - Math.exp(-dt * 7.5));
 
+  // Remote-controlled ships (other human captains & non-host bots) get XZ/yaw from the 60Hz Hermite interpolator;
+  // here we compute realistic ocean wave buoyancy, turning bank, and Flying Dutchman vertical curve!
+  if (ship.isRemoteControlled) {
+    const wave = sampleWave(ship.x, ship.z, time);
+    const hullDraft = ship.stats.modelType === 'Rowboat' ? 0.22 * ship.renderedScale : 0.42 * ship.renderedScale;
+    const nfx = Math.sin(ship.yaw);
+    const nfz = Math.cos(ship.yaw);
+    const nrx = Math.cos(ship.yaw);
+    const nrz = -Math.sin(ship.yaw);
+
+    if (ship.dutchmanPhase !== 'none') {
+      const maxSubmergeDepth = (ship.stats.modelType === 'Rowboat' ? 5.8 : 11.2) * ship.renderedScale;
+      if (ship.dutchmanPhase === 'charging') {
+        const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.chargeDuration);
+        ship.dutchmanDepth = t * 0.35;
+        ship.y = wave.height - hullDraft - ship.dutchmanDepth;
+        ship.pitch = Math.sin(time * 24) * 0.035 + t * 0.08;
+        ship.roll = Math.cos(time * 21) * 0.045;
+      } else if (ship.dutchmanPhase === 'submerging') {
+        const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.submergeDuration);
+        const eased = t * t;
+        ship.dutchmanDepth = 0.35 + eased * maxSubmergeDepth;
+        ship.y = wave.height - hullDraft - ship.dutchmanDepth;
+        ship.pitch = 0.08 + eased * 0.48;
+      } else if (ship.dutchmanPhase === 'dashing') {
+        ship.dutchmanDepth = maxSubmergeDepth;
+        ship.y = wave.height - hullDraft - maxSubmergeDepth;
+        ship.pitch = 0.15;
+        ship.roll = 0;
+      } else {
+        const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.emergeDuration);
+        let verticalOffset: number;
+        if (t < 0.48) {
+          const u = t / 0.48;
+          const rise = 1 - Math.pow(1 - u, 3);
+          verticalOffset = -maxSubmergeDepth * (1 - rise) + Math.sin(u * Math.PI * 0.5) * (1.85 * ship.renderedScale);
+        } else {
+          const u = (t - 0.48) / 0.52;
+          verticalOffset = (1 - u * u) * (1.85 * ship.renderedScale);
+        }
+        ship.dutchmanDepth = Math.max(0, -verticalOffset);
+        ship.y = wave.height - hullDraft + verticalOffset;
+        ship.pitch = -Math.sin((1 - t) * Math.PI) * 0.46;
+        ship.roll = Math.sin(t * Math.PI * 2) * 0.1;
+      }
+      return out;
+    }
+
+    ship.dutchmanDepth = 0;
+    ship.y = wave.height - hullDraft;
+    const speedNorm = Math.min(1, Math.hypot(ship.vx, ship.vz) / Math.max(1, ship.stats.maxSpeed));
+    const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
+    const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
+    const turnBank = -ship.angularVel * 0.095 * (0.4 + 0.6 * speedNorm);
+    const targetPitch = -Math.atan(waveFwdSlope) * 0.65;
+    const targetRoll = Math.atan(waveSideSlope) * 0.65 + turnBank;
+    ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * 7));
+    ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7));
+    return out;
+  }
+
   // Flying Dutchman 4-phase sequence (immune throughout):
   // 1. charging (1.0s): ship stops & bubbles rise
   // 2. submerging (0.6s): ship dives completely beneath the sea

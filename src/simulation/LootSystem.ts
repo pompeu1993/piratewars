@@ -232,6 +232,11 @@ export class LootSystem {
         const collectDist = collector.stats.hullRadius + 1.3;
 
         if (dist <= collectDist) {
+          if (collector.isRemoteControlled) {
+            // Visually consume crate when a remote player/bot sails over it; their authoritative supplies sync via snapshot
+            this.removeDropAt(i);
+            continue;
+          }
           collector.gold += DUTCHMAN_CONFIG.goldPerChest;
           const result = collector.addSupplies(d.value, COMBAT_CONFIG.supplyHealRatio);
           this.events.emit('supply:collected', {

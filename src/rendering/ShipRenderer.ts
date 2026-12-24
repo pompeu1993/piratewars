@@ -341,9 +341,15 @@ export class ShipRenderer {
     ctx.shadowBlur = 7;
     ctx.shadowOffsetY = 2;
 
-    // Player / Bot name
+    // Player / Remote Human Captain / Bot name
     ctx.font = '700 28px "Segoe UI", system-ui, sans-serif';
-    ctx.fillStyle = ship.isRankLeader ? '#fff3c4' : ship.isPlayer ? '#e8fff9' : '#f1f6f9';
+    ctx.fillStyle = ship.isRankLeader
+      ? '#fff3c4'
+      : ship.isPlayer
+        ? '#e8fff9'
+        : ship.isRemotePlayer
+          ? '#a5f3fc'
+          : '#f1f6f9';
     ctx.fillText(nameText, startX + flagW + gap, cy);
 
     // Ship level right beside the name

@@ -85,8 +85,15 @@ export const BOT_NAMES = [
 export class ShipEntity {
   public readonly id: number;
   public isPlayer: boolean;
-  public readonly name: string;
-  public readonly flag: ShipFlag;
+  public isRemotePlayer = false;
+  /** True for remote human captains AND remote host-simulated bots (driven by Hermite interpolation) */
+  public isRemoteControlled = false;
+  public remoteSessionId: string | null = null;
+  public remotePeerHash = 0;
+  public netBotId = 0;
+  public netNameIdx = 0;
+  public name: string;
+  public flag: ShipFlag;
 
   // Spatial state (XZ simulation plane)
   public x: number;
@@ -307,6 +314,26 @@ export class ShipEntity {
     this.dutchmanDepth = 0;
     this.dutchmanEmergeTriggered = false;
     return true;
+  }
+
+  setNetworkIdentity(name: string, nameIdx: number): void {
+    this.name = name;
+    this.netNameIdx = nameIdx;
+    this.flag = createShipFlag(nameIdx + 2, false);
+  }
+
+  syncSuppliesFromNetwork(newSupplies: number): void {
+    const prevTier = this.stats.tier;
+    const prevSupplies = this.supplies;
+    this.supplies = Math.max(0, newSupplies);
+    this.stats = computeShipStats(this.supplies);
+    if (this.supplies > prevSupplies) {
+      this.growthBounce = Math.max(this.growthBounce, 0.85);
+    }
+    if (this.stats.tier > prevTier) {
+      this.renderedScale = this.stats.visualScale * 0.85;
+      this.growthBounce = 1.35;
+    }
   }
 
   addSupplies(

@@ -56,6 +56,25 @@ export class WorldChunkManager {
     scene.add(this.root);
   }
 
+  resetWorld(): void {
+    this.chunks.clear();
+    this.currentCx = Number.NaN;
+    this.currentCz = Number.NaN;
+    this.activeColliders = [];
+    this.activeMarkers = [];
+    this.surfEntries = [];
+    for (const im of this.instancedMeshes.values()) {
+      this.root.remove(im);
+      im.dispose();
+    }
+    this.instancedMeshes.clear();
+    if (this.surfFoamMesh) {
+      this.root.remove(this.surfFoamMesh);
+      this.surfFoamMesh.dispose();
+      this.surfFoamMesh = null;
+    }
+  }
+
   update(playerX: number, playerZ: number): void {
     const cx = Math.floor(playerX / WORLD_CONFIG.chunkSize);
     const cz = Math.floor(playerZ / WORLD_CONFIG.chunkSize);

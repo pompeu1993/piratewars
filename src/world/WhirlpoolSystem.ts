@@ -284,10 +284,10 @@ export class WhirlpoolSystem {
         else w.damageTimers.set(shipId, t - dt);
       }
 
-      // 3. Apply inward suction + vortex swirl + inner-core crushing damage to ships!
+      // 3. Apply inward suction + vortex swirl + inner-core crushing damage to locally simulated ships!
       for (let s = 0; s < ships.length; s++) {
         const ship = ships[s];
-        if (!ship.alive) continue;
+        if (!ship.alive || ship.isRemoteControlled) continue;
 
         const dx = w.x - ship.x;
         const dz = w.z - ship.z;

@@ -1,4 +1,5 @@
 import type { AuthService, CaptainProfile } from '../core/AuthService';
+import { DEFAULT_SEA_ROOMS, type SeaRoomInfo } from '../core/NetProtocol';
 import {
   createRandomPlayerFlag,
   DEFAULT_PLAYER_FLAG,
@@ -12,7 +13,7 @@ import {
 } from '../core/FlagGenerator';
 
 export interface AuthScreenCallbacks {
-  onAuthenticated: (profile: CaptainProfile) => void;
+  onAuthenticated: (profile: CaptainProfile, roomId: string) => void;
   onToggleMute: () => boolean;
 }
 
@@ -61,8 +62,11 @@ export class AuthScreen {
   private readonly statusBanner: HTMLDivElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly battleCountEl: HTMLSpanElement;
+  private readonly roomPillsEl: HTMLDivElement;
 
   private activeTab: AuthTab = 'login';
+  private selectedRoomId: string = DEFAULT_SEA_ROOMS[0].id;
+  private rooms: SeaRoomInfo[] = [...DEFAULT_SEA_ROOMS];
   private flag: ShipFlag = { ...DEFAULT_PLAYER_FLAG };
   private busy = false;
   private visible = false;
@@ -118,6 +122,11 @@ export class AuthScreen {
           <button type="button" role="tab" class="auth-tab" data-el="tabSignupBtn" aria-selected="false">
             Criar Conta
           </button>
+        </div>
+
+        <div class="auth-room-picker">
+          <span class="auth-room-label">Servidor Multiplayer</span>
+          <div class="auth-room-pills" data-el="roomPills"></div>
         </div>
 
         <div class="auth-status hidden" data-el="statusBanner" role="alert"></div>
@@ -260,6 +269,7 @@ export class AuthScreen {
     this.statusBanner = q('statusBanner');
     this.muteBtn = q('muteBtn');
     this.battleCountEl = q('battleCount');
+    this.roomPillsEl = q('roomPills');
 
     // Prevent clicks/touches inside AuthScreen from reaching the 3D canvas
     this.root.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -305,12 +315,41 @@ export class AuthScreen {
 
     this.buildFlagPickers();
     this.syncFlagCustomizers();
+    this.renderRoomPills();
 
     if (!this.auth.isConfigured) {
       this.showStatus(
         'error',
         'Variáveis do Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY) não configuradas.'
       );
+    }
+  }
+
+  setRooms(rooms: readonly SeaRoomInfo[]): void {
+    if (rooms.length === 0) return;
+    this.rooms = [...rooms];
+    if (!this.rooms.some((r) => r.id === this.selectedRoomId)) {
+      this.selectedRoomId = this.rooms[0].id;
+    }
+    this.renderRoomPills();
+  }
+
+  getSelectedRoomId(): string {
+    return this.selectedRoomId;
+  }
+
+  private renderRoomPills(): void {
+    this.roomPillsEl.innerHTML = '';
+    for (const room of this.rooms) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `auth-room-pill${room.id === this.selectedRoomId ? ' selected' : ''}`;
+      btn.textContent = room.name;
+      btn.addEventListener('click', () => {
+        this.selectedRoomId = room.id;
+        this.renderRoomPills();
+      });
+      this.roomPillsEl.appendChild(btn);
     }
   }
 
@@ -454,7 +493,7 @@ export class AuthScreen {
         return;
       }
       this.loginPassword.value = '';
-      this.callbacks.onAuthenticated(res.profile);
+      this.callbacks.onAuthenticated(res.profile, this.selectedRoomId);
     } finally {
       this.setBusy(false);
     }
@@ -500,7 +539,7 @@ export class AuthScreen {
       }
       if (res.profile) {
         this.signupPassword.value = '';
-        this.callbacks.onAuthenticated(res.profile);
+        this.callbacks.onAuthenticated(res.profile, this.selectedRoomId);
       }
     } finally {
       this.setBusy(false);

@@ -4,6 +4,8 @@ import { AssetManager } from './core/AssetManager';
 import { AuthService, type CaptainProfile } from './core/AuthService';
 import { EventBus } from './core/EventBus';
 import { InputManager } from './core/InputManager';
+import { MultiplayerManager } from './core/MultiplayerManager';
+import { DEFAULT_SEA_ROOMS, NetSkillId, type CombatPacket } from './core/NetProtocol';
 import { SoundManager } from './core/SoundManager';
 import { CameraController } from './rendering/CameraController';
 import { OceanRenderer } from './rendering/OceanRenderer';
@@ -27,7 +29,7 @@ import { updateShipMovement } from './simulation/ShipMovement';
 import { SkillSystem } from './simulation/SkillSystem';
 import { AuthScreen } from './ui/AuthScreen';
 import { HudController } from './ui/HudController';
-import { WORLD_CONFIG } from './config/worldConfig';
+import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
 import { WhirlpoolSystem } from './world/WhirlpoolSystem';
 import { WorldChunkManager } from './world/WorldChunkManager';
@@ -50,6 +52,7 @@ async function bootstrap(): Promise<void> {
 
   let gameMode: GameMode = 'attract';
   let currentProfile: CaptainProfile | null = null;
+  let activeRoomId: string = DEFAULT_SEA_ROOMS[0].id;
   let playerShip: ShipEntity | null = null;
   let ships: ShipEntity[] = [];
   let gameOverShown = false;
@@ -58,6 +61,7 @@ async function bootstrap(): Promise<void> {
   let attractFocusX = 0;
   let attractFocusZ = 0;
   let attractBadgeTimer = 0;
+  let netHudTimer = 0;
 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
@@ -69,6 +73,171 @@ async function bootstrap(): Promise<void> {
   let hasCursorAim = false;
 
   let skills: SkillSystem | null = null;
+  let combat: CombatSystem | null = null;
+  let loot: LootSystem | null = null;
+  let overboardCrew: OverboardCrewManager | null = null;
+  let ai: AISystem | null = null;
+
+  // --- AAA Low-Latency Supabase Realtime Multiplayer Manager ---
+  const mp = new MultiplayerManager({
+    onRemoteCannonFire: (pkt: CombatPacket) => {
+      if (gameMode !== 'playing' || !combat) return;
+      const shooter =
+        pkt.entityBotId > 0
+          ? mp.findRemoteBotById(pkt.entityBotId)
+          : mp.findRemotePlayerByHash(pkt.actorHash);
+      if (!shooter || !shooter.alive) return;
+      const side: -1 | 1 = pkt.subKind === 1 ? 1 : -1;
+      // Half-RTT lag compensation aligns visual projectile spawn with real fire timing!
+      const halfRttSec = mp.rttMs > 0 ? (mp.rttMs * 0.5) / 1000 : 0.03;
+      combat.spawnRemoteBroadside(shooter, side, halfRttSec);
+    },
+    onRemoteDamageReq: (pkt: CombatPacket) => {
+      if (gameMode !== 'playing') return;
+      const dmg = Math.max(0, Math.min(2500, pkt.valueA));
+      if (dmg <= 0) return;
+
+      // Case 1: Remote captain damaged OUR local player ship (authoritative owner validation)
+      if (pkt.targetHash === mp.localPeerHash && playerShip && playerShip.alive) {
+        if (playerShip.isUntouchable) return;
+        const killed = playerShip.applyDamage(dmg);
+        events.emit('ship:hit', {
+          shipId: playerShip.id,
+          x: pkt.x || playerShip.x,
+          y: playerShip.y + 1.3,
+          z: pkt.z || playerShip.z,
+          damage: dmg,
+          isPlayer: true,
+        });
+        if (killed) {
+          const attacker = mp.findRemotePlayerByHash(pkt.actorHash);
+          handleShipKilled(playerShip, attacker ? attacker.id : -1, pkt.actorHash);
+        }
+        return;
+      }
+
+      // Case 2: Non-host player damaged one of our Host-owned AI bots
+      if (pkt.entityBotId > 0 && mp.isHost) {
+        const bot = ships.find((s) => !s.isPlayer && !s.isRemotePlayer && s.netBotId === pkt.entityBotId);
+        if (!bot || !bot.alive || bot.isUntouchable) return;
+        const killed = bot.applyDamage(dmg);
+        events.emit('ship:hit', {
+          shipId: bot.id,
+          x: pkt.x || bot.x,
+          y: bot.y + 1.2,
+          z: pkt.z || bot.z,
+          damage: dmg,
+          isPlayer: false,
+        });
+        if (killed) {
+          const attacker = mp.findRemotePlayerByHash(pkt.actorHash);
+          handleShipKilled(bot, attacker ? attacker.id : -1, pkt.actorHash);
+        }
+      }
+    },
+    onRemoteSkillCast: (pkt: CombatPacket) => {
+      if (gameMode !== 'playing' || !skills) return;
+      const caster = mp.findRemotePlayerByHash(pkt.actorHash);
+      if (!caster || !caster.alive) return;
+
+      if (pkt.subKind === NetSkillId.DUTCHMAN) {
+        caster.dutchmanDirYaw = pkt.a1;
+        caster.dutchmanPhase = 'charging';
+        caster.dutchmanPhaseTimer = 0;
+        events.emit('dutchman:charge', {
+          shipId: caster.id,
+          x: caster.x,
+          z: caster.z,
+          scale: caster.renderedScale,
+          isPlayer: false,
+        });
+      } else if (pkt.subKind === NetSkillId.BARRELS) {
+        skills.triggerBombBarrels(caster, true);
+      } else if (pkt.subKind === NetSkillId.MORTAR) {
+        skills.triggerMortarBarrage(caster, pkt.x, pkt.z, true);
+      } else if (pkt.subKind === NetSkillId.GHOST_MIST) {
+        caster.ghostMistTimer = GHOST_MIST_CONFIG.duration;
+        events.emit('ghost:activated', {
+          x: caster.x,
+          z: caster.z,
+          scale: caster.renderedScale,
+          isPlayer: false,
+        });
+      } else if (pkt.subKind === NetSkillId.GREEK_FIRE) {
+        skills.triggerGreekFireBarrel(caster, pkt.x, pkt.z, true);
+      }
+    },
+    onRemoteShipSunk: (pkt: CombatPacket) => {
+      if (gameMode !== 'playing') return;
+      const victim =
+        pkt.entityBotId > 0
+          ? mp.findRemoteBotById(pkt.entityBotId)
+          : mp.findRemotePlayerByHash(pkt.actorHash);
+
+      if (victim) {
+        if (victim.alive) {
+          victim.hp = 0;
+          victim.alive = false;
+          victim.sinkProgress = 0.001;
+        }
+        overboardCrew?.spawnJumpFromShip(victim);
+        loot?.spawnSuppliesFromShip(victim);
+        events.emit('ship:sunk', {
+          shipId: victim.id,
+          x: victim.x,
+          z: victim.z,
+          isPlayer: false,
+          suppliesDropped: pkt.valueA || 1,
+          scale: victim.renderedScale,
+        });
+      }
+
+      // If OUR local player landed the killing blow on a remote captain or host-bot, credit the kill!
+      if (pkt.targetHash === mp.localPeerHash && playerShip) {
+        playerShip.shipsDefeated++;
+        unsyncedKills++;
+        void flushCaptainStats(false);
+        if (victim) {
+          hud.showToast(
+            victim.isRemotePlayer
+              ? `☠ Capitão ${victim.name} afundado!`
+              : `☠ ${victim.name} derrotado!`
+          );
+        }
+      }
+    },
+    onPeerJoined: (peer) => {
+      if (gameMode === 'playing') {
+        hud.showToast(`⛵ ${peer.captainName} entrou no mar!`);
+      }
+    },
+    onPeerLeft: (peer) => {
+      if (gameMode === 'playing') {
+        hud.showToast(`${peer.captainName} deixou o mar`);
+      }
+    },
+  });
+
+  function isOwnedLocallyByUs(ownerId: number): boolean {
+    if (playerShip && ownerId === playerShip.id) return true;
+    if (mp.isHost) {
+      const s = ships.find((x) => x.id === ownerId);
+      return Boolean(s && !s.isRemotePlayer && !s.isRemoteControlled);
+    }
+    return false;
+  }
+
+  function handleOutgoingRemoteHit(
+    target: ShipEntity,
+    damage: number,
+    hitX: number,
+    hitZ: number,
+    ownerId: number
+  ): void {
+    if (gameMode !== 'playing' || damage <= 0) return;
+    if (!isOwnedLocallyByUs(ownerId)) return;
+    mp.broadcastDamageRequest(target, damage, hitX, hitZ);
+  }
 
   function sampleCursorOnOcean(): { x: number; z: number } | null {
     if (!hasCursorAim) return null;
@@ -94,6 +263,7 @@ async function bootstrap(): Promise<void> {
     }
 
     if (playerShip.triggerDutchman(dirYaw)) {
+      mp.broadcastSkillCast(NetSkillId.DUTCHMAN, playerShip.x, playerShip.z, dirYaw);
       events.emit('dutchman:charge', {
         shipId: playerShip.id,
         x: playerShip.x,
@@ -106,27 +276,25 @@ async function bootstrap(): Promise<void> {
 
   function triggerPlayerBarrels(): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
-    skills.triggerBombBarrels(playerShip);
+    if (skills.triggerBombBarrels(playerShip)) {
+      mp.broadcastSkillCast(NetSkillId.BARRELS, playerShip.x, playerShip.z, playerShip.yaw);
+    }
   }
 
   function triggerPlayerMortars(): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
     const aim = sampleCursorOnOcean();
-    if (aim) {
-      skills.triggerMortarBarrage(playerShip, aim.x, aim.z);
-    } else {
-      const side = playerShip.getBroadsideDir(playerShip.aimSide);
-      skills.triggerMortarBarrage(
-        playerShip,
-        playerShip.x + side.x * 46,
-        playerShip.z + side.z * 46
-      );
+    const tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 46;
+    const tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 46;
+    if (skills.triggerMortarBarrage(playerShip, tx, tz)) {
+      mp.broadcastSkillCast(NetSkillId.MORTAR, tx, tz, playerShip.yaw);
     }
   }
 
   function triggerPlayerGhostMist(): void {
     if (gameMode !== 'playing' || !playerShip) return;
     if (playerShip.triggerGhostMist()) {
+      mp.broadcastSkillCast(NetSkillId.GHOST_MIST, playerShip.x, playerShip.z, playerShip.yaw);
       events.emit('ghost:activated', {
         x: playerShip.x,
         z: playerShip.z,
@@ -139,15 +307,10 @@ async function bootstrap(): Promise<void> {
   function triggerPlayerGreekFire(): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
     const aim = sampleCursorOnOcean();
-    if (aim) {
-      skills.triggerGreekFireBarrel(playerShip, aim.x, aim.z);
-    } else {
-      const side = playerShip.getBroadsideDir(playerShip.aimSide);
-      skills.triggerGreekFireBarrel(
-        playerShip,
-        playerShip.x + side.x * 38,
-        playerShip.z + side.z * 38
-      );
+    const tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 38;
+    const tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 38;
+    if (skills.triggerGreekFireBarrel(playerShip, tx, tz)) {
+      mp.broadcastSkillCast(NetSkillId.GREEK_FIRE, tx, tz, playerShip.yaw);
     }
   }
 
@@ -234,15 +397,23 @@ async function bootstrap(): Promise<void> {
     onSignOut: () => {
       void handleSignOut();
     },
+    onSwitchRoom: (roomId) => {
+      if (currentProfile && roomId !== activeRoomId) {
+        void flushCaptainStats(false).finally(() => {
+          if (currentProfile) {
+            void startGameplayForCaptain(currentProfile, roomId, true);
+          }
+        });
+      }
+    },
   });
 
-  // Hide gameplay HUD until authenticated
   hud.setGameplayVisible(false);
   input.setEnabled(false);
 
   const authScreen = new AuthScreen(container, auth, {
-    onAuthenticated: (profile) => {
-      startGameplayForCaptain(profile);
+    onAuthenticated: (profile, roomId) => {
+      void startGameplayForCaptain(profile, roomId);
     },
     onToggleMute: () => toggleGlobalMute(),
   });
@@ -261,6 +432,10 @@ async function bootstrap(): Promise<void> {
         hud.showToast(muted ? 'Som desligado' : 'Som ligado');
       }
     }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    mp.dispose();
   });
 
   // Load normalized voxel GLBs + check existing Supabase session in parallel
@@ -287,24 +462,20 @@ async function bootstrap(): Promise<void> {
   const worldChunks = new WorldChunkManager(sceneManager.scene, assets);
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
   const shipRenderer = new ShipRenderer(sceneManager.scene, assets);
-  const overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
-  const combat = new CombatSystem(sceneManager.scene, events);
+  overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
+  combat = new CombatSystem(sceneManager.scene, events);
   skills = new SkillSystem(sceneManager.scene, events);
   const collisions = new CollisionSystem(events);
-  const loot = new LootSystem(sceneManager.scene, assets, events);
-  const ai = new AISystem();
+  loot = new LootSystem(sceneManager.scene, assets, events);
+  ai = new AISystem();
   const vfx = new VfxManager(sceneManager.scene, events);
 
   // Camera shake & UI toasts bound to gameplay events
   events.on('cannon:fired', (e) => {
-    if (gameMode === 'playing' && e.isPlayer) {
-      cameraCtrl.addTrauma(0.18);
-    }
+    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.18);
   });
   events.on('ship:ram', (e) => {
-    if (gameMode === 'playing' && e.involvesPlayer) {
-      cameraCtrl.addTrauma(0.32 + e.intensity * 0.35);
-    }
+    if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.32 + e.intensity * 0.35);
   });
   events.on('ship:sunk', (e) => {
     if (gameMode === 'attract') {
@@ -316,9 +487,7 @@ async function bootstrap(): Promise<void> {
       cameraCtrl.addTrauma(0.85);
     } else if (playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 110) {
-        cameraCtrl.addTrauma(0.35 * (1 - dist / 110));
-      }
+      if (dist < 110) cameraCtrl.addTrauma(0.35 * (1 - dist / 110));
     }
   });
   events.on('ship:levelUp', (e) => {
@@ -388,6 +557,21 @@ async function bootstrap(): Promise<void> {
 
       const directFactor = dist < emergeRadius * 0.55 ? 1.0 : Math.max(0.6, 1 - (dist / hitLimit) * 0.4);
       const dmg = Math.round(baseImpactDamage * directFactor);
+
+      if (target.isRemoteControlled) {
+        target.hitFlash = 1.0;
+        events.emit('ship:hit', {
+          shipId: target.id,
+          x: target.x,
+          y: target.y + 1.4,
+          z: target.z,
+          damage: dmg,
+          isPlayer: false,
+        });
+        handleOutgoingRemoteHit(target, dmg, target.x, target.z, caster.id);
+        continue;
+      }
+
       const killed = target.applyDamage(dmg);
 
       const nx = dist > 0.01 ? dx / dist : Math.sin(caster.yaw);
@@ -412,12 +596,12 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function handleShipKilled(victim: ShipEntity, killerId: number): void {
-    const dropped = loot.spawnSuppliesFromShip(victim);
-    overboardCrew.spawnJumpFromShip(victim);
+  function handleShipKilled(victim: ShipEntity, killerId: number, killerPeerHashOverride?: number): void {
+    const dropped = loot ? loot.spawnSuppliesFromShip(victim) : 0;
+    overboardCrew?.spawnJumpFromShip(victim);
 
-    if (gameMode === 'playing' && !victim.isPlayer) {
-      ai.notifyBotKilled(victim);
+    if (gameMode === 'playing' && !victim.isPlayer && !victim.isRemotePlayer) {
+      ai?.notifyBotKilled(victim);
       if (victim.isRankLeader && playerShip && killerId === playerShip.id) {
         hud.showToast(`☠ Man-o'-War ${victim.name} derrotado!`);
       }
@@ -432,6 +616,17 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    if (gameMode === 'playing' && (victim.isPlayer || (!victim.isRemotePlayer && mp.isHost))) {
+      const killerHash =
+        killerPeerHashOverride ??
+        (killer?.isPlayer
+          ? mp.localPeerHash
+          : killer?.isRemotePlayer
+            ? killer.remotePeerHash
+            : 0);
+      mp.broadcastShipSunk(victim, killerHash, dropped);
+    }
+
     events.emit('ship:sunk', {
       shipId: victim.id,
       x: victim.x,
@@ -442,7 +637,6 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  /** Finds a random open-water respawn spot away from islands and crowded bot battles */
   function findQuietRespawnSpot(originX: number, originZ: number): { x: number; z: number } {
     const chunkCache = new Map<string, ReturnType<typeof generateChunk>>();
     const getChunkColliders = (wx: number, wz: number) => {
@@ -490,16 +684,16 @@ async function bootstrap(): Promise<void> {
       if (nearWhirlpool) continue;
 
       let minShipDist = Infinity;
-      let nearbyBots = 0;
+      let nearbyShips = 0;
       for (let i = 0; i < ships.length; i++) {
         const s = ships[i];
         if (!s.alive || s.isPlayer) continue;
         const d = Math.hypot(x - s.x, z - s.z);
         if (d < minShipDist) minShipDist = d;
-        if (d < 120) nearbyBots++;
+        if (d < 120) nearbyShips++;
       }
 
-      const safetyScore = Math.min(260, minShipDist) - nearbyBots * 55 + Math.min(40, minIslandGap) * 0.4;
+      const safetyScore = Math.min(260, minShipDist) - nearbyShips * 55 + Math.min(40, minIslandGap) * 0.4;
       if (safetyScore > bestSafetyScore) {
         bestSafetyScore = safetyScore;
         bestSpot = { x, z };
@@ -511,11 +705,11 @@ async function bootstrap(): Promise<void> {
 
   function clearArenaState(): void {
     sound.stopReloadLoop();
-    combat.clearAll();
+    combat?.clearAll();
     skills?.clearAll();
-    loot.clearAll();
+    loot?.clearAll();
     whirlpools.clearAll();
-    ai.reset();
+    ai?.reset();
     ships = [];
     playerShip = null;
     gameOverShown = false;
@@ -525,7 +719,11 @@ async function bootstrap(): Promise<void> {
 
   /** Launches the live 3D naval battle scene behind the animated login / signup card */
   function startAttractBattle(): void {
+    void mp.leaveRoom(ships);
     clearArenaState();
+    setWorldSeed(DEFAULT_SEA_ROOMS[0].world_seed);
+    worldChunks.resetWorld();
+
     gameMode = 'attract';
     currentProfile = null;
     input.setEnabled(false);
@@ -535,39 +733,73 @@ async function bootstrap(): Promise<void> {
     attractFocusX = 0;
     attractFocusZ = 0;
     worldChunks.update(0, 0);
-    ai.spawnAttractBattleFleet(0, 0, ships, worldChunks.activeColliders);
-    loot.spawnInitialWildSupplies(0, 0, worldChunks.activeColliders);
+    ai?.spawnAttractBattleFleet(0, 0, ships, worldChunks.activeColliders);
+    loot?.spawnInitialWildSupplies(0, 0, worldChunks.activeColliders);
     whirlpools.spawnInitialWhirlpools(0, 0, worldChunks.activeColliders);
     cameraCtrl.snapTo(0, 0, 0.4, 8);
     authScreen.updateLiveBattleBadge(ships.length);
   }
 
-  /** Transitions cleanly from Login Battle -> Live Open-World Gameplay with the captain's identity */
-  function startGameplayForCaptain(profile: CaptainProfile): void {
-    if (gameMode === 'playing' && currentProfile?.id === profile.id) return;
+  /** Transitions cleanly into an authenticated multiplayer sea room with shared deterministic seed & waves */
+  async function startGameplayForCaptain(
+    profile: CaptainProfile,
+    requestedRoomId?: string,
+    forceSwitch = false
+  ): Promise<void> {
+    const targetRoomId = requestedRoomId ?? authScreen.getSelectedRoomId() ?? activeRoomId;
+    if (!forceSwitch && gameMode === 'playing' && currentProfile?.id === profile.id && activeRoomId === targetRoomId) {
+      return;
+    }
+
+    // Load authoritative room directory from Supabase public.sea_rooms
+    const rooms = await mp.fetchRooms();
+    authScreen.setRooms(rooms);
+
+    await mp.leaveRoom(ships);
     clearArenaState();
+
+    const chosenRoom = rooms.find((r) => r.id === targetRoomId) ?? rooms[0] ?? DEFAULT_SEA_ROOMS[0];
+    activeRoomId = chosenRoom.id;
+    setWorldSeed(chosenRoom.world_seed);
+    worldChunks.resetWorld();
+
     gameMode = 'playing';
     currentProfile = profile;
     hud.setAccountProfile(profile);
+    hud.setRoomList(rooms, chosenRoom.id);
     authScreen.hide();
     hud.setGameplayVisible(true);
     input.setEnabled(true);
 
-    playerShip = new ShipEntity(true, 0, 0, 0, 0, {
-      name: profile.captain_name,
-      flag: profile.flag_config,
-    });
+    // Slight random spawn jitter near origin safe zone so simultaneous players never overlap on join
+    const spawnAngle = Math.random() * Math.PI * 2;
+    const spawnDist = 8 + Math.random() * 14;
+    playerShip = new ShipEntity(
+      true,
+      Math.sin(spawnAngle) * spawnDist,
+      Math.cos(spawnAngle) * spawnDist,
+      spawnAngle,
+      0,
+      {
+        name: profile.captain_name,
+        flag: profile.flag_config,
+      }
+    );
     ships = [playerShip];
 
     worldChunks.update(playerShip.x, playerShip.z);
-    ai.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders);
-    loot.spawnInitialWildSupplies(playerShip.x, playerShip.z, worldChunks.activeColliders);
+    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, chosenRoom.target_bots);
+    loot?.spawnInitialWildSupplies(playerShip.x, playerShip.z, worldChunks.activeColliders);
     whirlpools.spawnInitialWhirlpools(playerShip.x, playerShip.z, worldChunks.activeColliders);
     cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
-    hud.showToast(`Bem-vindo a bordo, ${profile.captain_name}!`);
+
+    // Join private RLS-authorized Supabase Realtime room (`sea:<roomId>`)
+    await mp.joinRoom(chosenRoom.id, profile, ships);
+    hud.updateNetworkStatus(mp.getHudStatus());
+    hud.showToast(`Bem-vindo ao ${chosenRoom.name}, ${profile.captain_name}!`);
   }
 
-  /** Persistent-world respawn: server, bots, rankings and sea crates DO NOT reset! */
+  /** Persistent-world respawn: server, online captains, bots, rankings and crates DO NOT reset! */
   function respawnPlayer(): void {
     const deathX = playerShip ? playerShip.x : 0;
     const deathZ = playerShip ? playerShip.z : 0;
@@ -600,29 +832,30 @@ async function bootstrap(): Promise<void> {
 
   async function handleSignOut(): Promise<void> {
     await flushCaptainStats(false);
+    await mp.leaveRoom(ships);
     await auth.signOut();
     if (gameMode !== 'attract') {
       startAttractBattle();
     }
   }
 
-  // Handle email-confirmation return or session expiration automatically
   auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_OUT' && gameMode === 'playing') {
+    if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+      void mp.refreshRealtimeAuth(session.access_token);
+    } else if (event === 'SIGNED_OUT' && gameMode === 'playing') {
       startAttractBattle();
     } else if (event === 'SIGNED_IN' && session?.user && gameMode === 'attract' && !currentProfile) {
       void auth.fetchOrCreateProfile(session.user).then((profile) => {
         if (gameMode === 'attract') {
-          startGameplayForCaptain(profile);
+          void startGameplayForCaptain(profile, authScreen.getSelectedRoomId());
         }
       });
     }
   });
 
-  // Boot directly into gameplay if already signed in, otherwise show animated live-battle login screen!
   const restoredProfile = await sessionPromise;
   if (restoredProfile) {
-    startGameplayForCaptain(restoredProfile);
+    await startGameplayForCaptain(restoredProfile, activeRoomId);
   } else {
     startAttractBattle();
   }
@@ -636,10 +869,8 @@ async function bootstrap(): Promise<void> {
   function tickAttractSimulation(dt: number): void {
     simTime += dt;
 
-    // Stream islands around the scenic battle arena
     worldChunks.update(attractFocusX, attractFocusZ);
 
-    // Keep spatial audio listener centered on the cinematic camera
     camRightVec.set(1, 0, 0).applyQuaternion(sceneManager.camera.quaternion);
     const rightLen = Math.hypot(camRightVec.x, camRightVec.z) || 1;
     sound.setListener(
@@ -650,18 +881,16 @@ async function bootstrap(): Promise<void> {
       false
     );
 
-    // Drive dramatic free-for-all AI fleet combat
-    ai.updateAttractBattle(
+    ai?.updateAttractBattle(
       dt,
       attractFocusX,
       attractFocusZ,
       ships,
-      loot.drops,
+      loot ? loot.drops : [],
       worldChunks.activeColliders,
       whirlpools.activeHazards
     );
 
-    // Mark the strongest ship in the live background battle as Man-o'-War
     let leader: ShipEntity | null = null;
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
@@ -680,18 +909,18 @@ async function bootstrap(): Promise<void> {
       dt,
       simTime,
       ships,
-      loot.drops,
+      loot ? loot.drops : [],
       attractFocusX,
       attractFocusZ,
       worldChunks.activeColliders,
       handleShipKilled
     );
 
-    combat.updateWeapons(ships, dt);
-    combat.updateProjectiles(dt, simTime, ships, worldChunks.activeColliders, handleShipKilled);
-    skills?.update(dt, simTime, ships, combat.projectiles, handleShipKilled);
+    combat?.updateWeapons(ships, dt);
+    combat?.updateProjectiles(dt, simTime, ships, worldChunks.activeColliders, handleShipKilled);
+    skills?.update(dt, simTime, ships, combat ? combat.projectiles : [], handleShipKilled);
     collisions.update(dt, ships, worldChunks.activeColliders, handleShipKilled);
-    loot.update(dt, simTime, ships, attractFocusX, attractFocusZ, worldChunks.activeColliders);
+    loot?.update(dt, simTime, ships, attractFocusX, attractFocusZ, worldChunks.activeColliders);
 
     attractBadgeTimer -= dt;
     if (attractBadgeTimer <= 0) {
@@ -703,16 +932,13 @@ async function bootstrap(): Promise<void> {
 
   function tickGameplaySimulation(dt: number): void {
     if (!playerShip) return;
-    simTime += dt;
+    // Use global synchronized ocean wave time so all players ride the exact same swells!
+    simTime = mp.getSyncedWaveTime();
 
-    // 1. Sample player input
+    // 1. Sample player input (instant 0ms local client-side prediction!)
     const sampled = input.sample();
-    if (sampled.cameraToggleJustPressed) {
-      cameraCtrl.toggleMode();
-    }
-    if (sampled.grimoireToggleJustPressed) {
-      hud.toggleGrimoire();
-    }
+    if (sampled.cameraToggleJustPressed) cameraCtrl.toggleMode();
+    if (sampled.grimoireToggleJustPressed) hud.toggleGrimoire();
     cameraCtrl.adjustZoom(input.consumeZoomDelta());
 
     if (sampled.usePointerSide) {
@@ -792,8 +1018,33 @@ async function bootstrap(): Promise<void> {
     );
 
     worldChunks.update(playerShip.x, playerShip.z);
-    ai.update(dt, playerShip, ships, loot.drops, worldChunks.activeColliders, whirlpools.activeHazards);
 
+    // 2. Drive AI bots ONLY when this client is the elected Sea Host!
+    if (mp.isHost) {
+      const dynamicBotCap = Math.max(
+        4,
+        mp.activeRoom.target_bots - Math.max(0, mp.onlinePlayerCount - 1)
+      );
+      ai?.update(
+        dt,
+        playerShip,
+        ships,
+        loot ? loot.drops : [],
+        worldChunks.activeColliders,
+        whirlpools.activeHazards,
+        dynamicBotCap
+      );
+    } else {
+      // Clean up fully sunk old local player wrecks when non-host
+      for (let i = ships.length - 1; i >= 0; i--) {
+        const s = ships[i];
+        if (!s.isPlayer && !s.isRemotePlayer && !s.isRemoteControlled && !s.alive && s.sinkProgress >= 1) {
+          ships.splice(i, 1);
+        }
+      }
+    }
+
+    // 3. Advance local physics & remote visual buoyancy/waves
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
       const moveEvents = updateShipMovement(s, dt, simTime);
@@ -811,18 +1062,26 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // 4. Advance Hermite interpolation for remote players/bots & send adaptive binary snapshots!
+    mp.tick(dt, playerShip, ships);
+
     whirlpools.update(
       dt,
       simTime,
       ships,
-      loot.drops,
+      loot ? loot.drops : [],
       playerShip.x,
       playerShip.z,
       worldChunks.activeColliders,
       handleShipKilled
     );
 
-    combat.updateWeapons(ships, dt);
+    // 5. Weapons & projectiles (broadcasts compact binary CANNON_FIRE & DAMAGE_REQ events!)
+    combat?.updateWeapons(ships, dt, (firedShip) => {
+      if (firedShip.isPlayer || (!firedShip.isRemotePlayer && mp.isHost)) {
+        mp.broadcastCannonFire(firedShip);
+      }
+    });
     if (!wasPlayerReloading && playerShip.isReloading && playerShip.alive) {
       sound.startReloadLoop(playerShip.reloadTimer);
     } else if (wasPlayerReloading && (!playerShip.isReloading || !playerShip.alive)) {
@@ -834,10 +1093,37 @@ async function bootstrap(): Promise<void> {
     }
     wasPlayerReloading = playerShip.isReloading;
 
-    combat.updateProjectiles(dt, simTime, ships, worldChunks.activeColliders, handleShipKilled);
-    skills?.update(dt, simTime, ships, combat.projectiles, handleShipKilled);
-    collisions.update(dt, ships, worldChunks.activeColliders, handleShipKilled);
-    loot.update(dt, simTime, ships, playerShip.x, playerShip.z, worldChunks.activeColliders);
+    combat?.updateProjectiles(
+      dt,
+      simTime,
+      ships,
+      worldChunks.activeColliders,
+      handleShipKilled,
+      handleOutgoingRemoteHit
+    );
+    skills?.update(
+      dt,
+      simTime,
+      ships,
+      combat ? combat.projectiles : [],
+      handleShipKilled,
+      handleOutgoingRemoteHit
+    );
+    collisions.update(
+      dt,
+      ships,
+      worldChunks.activeColliders,
+      handleShipKilled,
+      handleOutgoingRemoteHit
+    );
+    loot?.update(dt, simTime, ships, playerShip.x, playerShip.z, worldChunks.activeColliders);
+
+    // Update minimalist network telemetry badge every 0.5s
+    netHudTimer -= dt;
+    if (netHudTimer <= 0) {
+      netHudTimer = 0.5;
+      hud.updateNetworkStatus(mp.getHudStatus());
+    }
 
     if (!playerShip.alive && playerShip.sinkProgress >= 0.36 && !gameOverShown) {
       gameOverShown = true;
@@ -876,12 +1162,12 @@ async function bootstrap(): Promise<void> {
       ocean.update(simTime, attractFocusX, attractFocusZ);
       worldChunks.updateVisuals(simTime);
       shipRenderer.sync(ships, null, sceneManager.camera, simTime);
-      overboardCrew.update(frameDt, simTime);
+      overboardCrew?.update(frameDt, simTime);
       vfx.update(
         frameDt,
         simTime,
         ships,
-        combat.projectiles,
+        combat ? combat.projectiles : [],
         skills ? skills.mortars : [],
         skills ? skills.thrownGreekBarrels : [],
         skills ? skills.greekFireZones : []
@@ -896,12 +1182,12 @@ async function bootstrap(): Promise<void> {
     ocean.update(simTime, playerShip.x, playerShip.z);
     worldChunks.updateVisuals(simTime);
     shipRenderer.sync(ships, playerShip, sceneManager.camera, simTime);
-    overboardCrew.update(frameDt, simTime);
+    overboardCrew?.update(frameDt, simTime);
     vfx.update(
       frameDt,
       simTime,
       ships,
-      combat.projectiles,
+      combat ? combat.projectiles : [],
       skills ? skills.mortars : [],
       skills ? skills.thrownGreekBarrels : [],
       skills ? skills.greekFireZones : []

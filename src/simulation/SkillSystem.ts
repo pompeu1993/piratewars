@@ -153,9 +153,11 @@ export class SkillSystem {
   }
 
   /** Skill 2: Barris de Bombas — drops a minefield of explosive powder barrels behind the ship */
-  triggerBombBarrels(caster: ShipEntity): boolean {
-    if (!caster.barrelReady) return false;
-    caster.barrelCooldown = BARREL_SKILL_CONFIG.cooldownDuration;
+  triggerBombBarrels(caster: ShipEntity, fromRemote = false): boolean {
+    if (!fromRemote) {
+      if (!caster.barrelReady) return false;
+      caster.barrelCooldown = BARREL_SKILL_CONFIG.cooldownDuration;
+    }
 
     const count = 3 + Math.min(3, Math.floor(caster.stats.level / 4));
     const fx = Math.sin(caster.yaw);
@@ -234,9 +236,11 @@ export class SkillSystem {
   }
 
   /** Skill 3: Morteiros — launches high-arc shells into the sky with red demarcated impact zones on the sea */
-  triggerMortarBarrage(caster: ShipEntity, aimWorldX: number, aimWorldZ: number): boolean {
-    if (!caster.mortarReady) return false;
-    caster.mortarCooldown = MORTAR_SKILL_CONFIG.cooldownDuration;
+  triggerMortarBarrage(caster: ShipEntity, aimWorldX: number, aimWorldZ: number, fromRemote = false): boolean {
+    if (!fromRemote) {
+      if (!caster.mortarReady) return false;
+      caster.mortarCooldown = MORTAR_SKILL_CONFIG.cooldownDuration;
+    }
 
     const maxRange = MORTAR_SKILL_CONFIG.baseMaxRange + caster.stats.effectiveLength * 2.2;
     let dx = aimWorldX - caster.x;
@@ -354,9 +358,11 @@ export class SkillSystem {
   }
 
   /** Skill 5: Barril de Fogo Grego — throws an alchemical barrel that spreads a burning wildfire slick on the sea */
-  triggerGreekFireBarrel(caster: ShipEntity, aimWorldX: number, aimWorldZ: number): boolean {
-    if (!caster.greekFireReady) return false;
-    caster.greekFireCooldown = GREEK_FIRE_CONFIG.cooldownDuration;
+  triggerGreekFireBarrel(caster: ShipEntity, aimWorldX: number, aimWorldZ: number, fromRemote = false): boolean {
+    if (!fromRemote) {
+      if (!caster.greekFireReady) return false;
+      caster.greekFireCooldown = GREEK_FIRE_CONFIG.cooldownDuration;
+    }
 
     const maxRange = GREEK_FIRE_CONFIG.baseMaxRange + caster.stats.effectiveLength * 1.6;
     let dx = aimWorldX - caster.x;
@@ -532,13 +538,19 @@ export class SkillSystem {
     });
   }
 
+  private onRemoteHitCb:
+    | ((target: ShipEntity, damage: number, hitX: number, hitZ: number, ownerId: number) => void)
+    | undefined;
+
   update(
     dt: number,
     time: number,
     ships: ShipEntity[],
     projectiles: Projectile[],
-    onShipKilled: (victim: ShipEntity, killerId: number) => void
+    onShipKilled: (victim: ShipEntity, killerId: number) => void,
+    onRemoteHit?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, ownerId: number) => void
   ): void {
+    this.onRemoteHitCb = onRemoteHit;
     this.updateBarrels(dt, time, ships, projectiles, onShipKilled);
     this.updateMortars(dt, time, ships, onShipKilled);
     this.updateGreekFire(dt, time, ships, onShipKilled);
@@ -782,6 +794,21 @@ export class SkillSystem {
 
       const falloff = dist < radius * 0.45 ? 1.0 : Math.max(0.55, 1 - (dist / hitLimit) * 0.45);
       const dmg = Math.round(baseDamage * falloff);
+
+      if (target.isRemoteControlled) {
+        target.hitFlash = 1.0;
+        this.events.emit('ship:hit', {
+          shipId: target.id,
+          x: target.x,
+          y: target.y + 1.3,
+          z: target.z,
+          damage: dmg,
+          isPlayer: false,
+        });
+        this.onRemoteHitCb?.(target, dmg, target.x, target.z, ownerId);
+        continue;
+      }
+
       const killed = target.applyDamage(dmg);
 
       const nx = dist > 0.01 ? dx / dist : 1;
@@ -893,6 +920,11 @@ export class SkillSystem {
       if (ship.greekFireBurnTick <= 0) {
         ship.greekFireBurnTick = GREEK_FIRE_CONFIG.burnTickInterval;
         const dmg = Math.max(10, ship.greekFireBurnDamage);
+        if (ship.isRemoteControlled) {
+          ship.hitFlash = 0.7;
+          this.onRemoteHitCb?.(ship, dmg, ship.x, ship.z, ship.greekFireBurnOwnerId);
+          continue;
+        }
         const killed = ship.applyDamage(dmg);
         this.events.emit('ship:hit', {
           shipId: ship.id,

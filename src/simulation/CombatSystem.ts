@@ -79,9 +79,9 @@ export class CombatSystem {
   private playerMat: THREE.MeshStandardMaterial;
   private enemyMat: THREE.MeshStandardMaterial;
 
-  updateWeapons(ships: ShipEntity[], dt: number): void {
+  updateWeapons(ships: ShipEntity[], dt: number, onFired?: (ship: ShipEntity) => void): void {
     for (const ship of ships) {
-      if (!ship.alive || ship.isDutchmanActive || ship.isGhostMistActive) continue;
+      if (!ship.alive || ship.isRemoteControlled || ship.isDutchmanActive || ship.isGhostMistActive) continue;
 
       if (ship.shotCooldown > 0) {
         ship.shotCooldown = Math.max(0, ship.shotCooldown - dt);
@@ -105,8 +105,85 @@ export class CombatSystem {
       // Single-direction cadence firing (bow forward +Z)
       if (ship.inputFire && ship.shotCooldown <= 0 && ship.ammoInSalvo > 0) {
         this.fireCannon(ship);
+        onFired?.(ship);
       }
     }
+  }
+
+  /** Replays a remote captain's or remote bot's broadside with half-RTT lag compensation! */
+  spawnRemoteBroadside(ship: ShipEntity, side: -1 | 1, lagCompSec = 0): void {
+    if (!ship.alive) return;
+    ship.aimSide = side;
+    const broadside = ship.getBroadsideDir(side);
+    const fx = Math.sin(ship.yaw);
+    const fz = Math.cos(ship.yaw);
+
+    const barrels = ship.stats.barrelsPerShot;
+    const lateralDist = ship.stats.effectiveWidth * 0.54;
+    const muzzleHeight =
+      ship.stats.modelType === 'Rowboat'
+        ? 0.85 * ship.renderedScale
+        : 1.95 * ship.renderedScale;
+
+    const speed = ship.stats.projectileSpeed;
+    const flightTime = ship.stats.projectileRange / speed;
+    const compSec = Math.max(0, Math.min(0.11, lagCompSec));
+
+    for (let b = 0; b < barrels; b++) {
+      const proj = this.projectiles.find((p) => !p.active);
+      if (!proj) break;
+
+      const barrelFrac = barrels === 1 ? 0 : b / (barrels - 1) - 0.5;
+      const alongHull = barrelFrac * 0.36 * ship.stats.effectiveLength;
+      const spreadYaw = barrels === 1 ? 0 : barrelFrac * 0.075;
+      const shotYaw = broadside.yaw + spreadYaw;
+      const dirX = Math.sin(shotYaw);
+      const dirZ = Math.cos(shotYaw);
+
+      const vx = dirX * speed + ship.vx * 0.28;
+      const vz = dirZ * speed + ship.vz * 0.28;
+      const vy0 =
+        COMBAT_CONFIG.projectileArcLift +
+        0.5 * COMBAT_CONFIG.projectileGravity * flightTime * 0.38;
+
+      const sx = ship.x + broadside.x * lateralDist + fx * alongHull + vx * compSec;
+      const sy = Math.max(0.4, ship.y + muzzleHeight + vy0 * compSec - 0.5 * COMBAT_CONFIG.projectileGravity * compSec * compSec);
+      const sz = ship.z + broadside.z * lateralDist + fz * alongHull + vz * compSec;
+
+      proj.active = true;
+      proj.ownerId = ship.id;
+      proj.ownerIsPlayer = false;
+      proj.x = sx;
+      proj.y = sy;
+      proj.z = sz;
+      proj.vx = vx;
+      proj.vz = vz;
+      proj.vy = vy0 - COMBAT_CONFIG.projectileGravity * compSec;
+      proj.damage = Math.round(ship.stats.cannonDamage / (1 + (barrels - 1) * 0.32));
+      proj.radius = ship.stats.projectileRadius;
+      proj.age = compSec;
+      proj.maxAge = flightTime * 1.15;
+
+      proj.mesh.material = this.enemyMat;
+      proj.mesh.scale.setScalar(proj.radius);
+      proj.mesh.position.set(sx, sy, sz);
+      proj.mesh.visible = true;
+
+      this.events.emit('cannon:fired', {
+        x: sx,
+        y: sy,
+        z: sz,
+        yaw: shotYaw,
+        isPlayer: false,
+        scale: ship.renderedScale,
+        level: ship.stats.level,
+        barrels,
+        projectileRadius: proj.radius,
+      });
+    }
+
+    ship.recoilOffset = 0.95;
+    ship.recoilSide = side;
   }
 
   private startReload(ship: ShipEntity): void {
@@ -212,7 +289,8 @@ export class CombatSystem {
     time: number,
     ships: ShipEntity[],
     islandColliders: IslandCollider[],
-    onShipKilled: (victim: ShipEntity, killerId: number) => void
+    onShipKilled: (victim: ShipEntity, killerId: number) => void,
+    onRemoteHit?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, ownerId: number) => void
   ): void {
     for (const p of this.projectiles) {
       if (!p.active) continue;
@@ -281,17 +359,31 @@ export class CombatSystem {
 
         if (hit) {
           this.deactivate(p);
-          const killed = target.applyDamage(p.damage);
-          this.events.emit('ship:hit', {
-            shipId: target.id,
-            x: p.x,
-            y: p.y,
-            z: p.z,
-            damage: p.damage,
-            isPlayer: target.isPlayer,
-          });
-          if (killed) {
-            onShipKilled(target, p.ownerId);
+          if (target.isRemoteControlled) {
+            // Remote ships are authoritative on their owner / Sea Host: emit crisp visual feedback & send DAMAGE_REQ!
+            target.hitFlash = 1.0;
+            this.events.emit('ship:hit', {
+              shipId: target.id,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              damage: p.damage,
+              isPlayer: false,
+            });
+            onRemoteHit?.(target, p.damage, p.x, p.z, p.ownerId);
+          } else {
+            const killed = target.applyDamage(p.damage);
+            this.events.emit('ship:hit', {
+              shipId: target.id,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              damage: p.damage,
+              isPlayer: target.isPlayer,
+            });
+            if (killed) {
+              onShipKilled(target, p.ownerId);
+            }
           }
           break;
         }

@@ -13,6 +13,7 @@ function normalizeAngle(a: number): number {
 
 interface PendingBotRespawn {
   name: string;
+  nameIdx: number;
   flag: ShipFlag;
   timer: number;
 }
@@ -21,10 +22,12 @@ export class AISystem {
   private spawnTimer = 0;
   private respawnQueue: PendingBotRespawn[] = [];
   private nextNameIdx = 0;
+  private nextNetBotId = 1;
 
   reset(): void {
     this.spawnTimer = 0;
     this.respawnQueue = [];
+    this.nextNetBotId = 1;
   }
 
   /** Spawns a dramatic mixed-tier fleet right around the login camera for the live animated background battle */
@@ -143,20 +146,21 @@ export class AISystem {
 
   /** Queue a dead bot to respawn cleanly back at Level 1 with its same pirate name & flag */
   notifyBotKilled(bot: ShipEntity): void {
-    if (bot.isPlayer) return;
+    if (bot.isPlayer || bot.isRemotePlayer) return;
     // Avoid duplicates if already queued
     if (this.respawnQueue.some((r) => r.name === bot.name)) return;
     this.respawnQueue.push({
       name: bot.name,
+      nameIdx: bot.netNameIdx,
       flag: bot.flag,
       timer: 3.0 + Math.random() * 2.0,
     });
   }
 
-  private allocateUniqueIdentity(ships: ShipEntity[]): { name: string; flag: ShipFlag } {
+  private allocateUniqueIdentity(ships: ShipEntity[]): { name: string; nameIdx: number; flag: ShipFlag } {
     const used = new Set<string>();
     for (const s of ships) {
-      if (!s.isPlayer) used.add(s.name);
+      if (!s.isPlayer && !s.isRemotePlayer) used.add(s.name);
     }
     for (const q of this.respawnQueue) {
       used.add(q.name);
@@ -167,14 +171,19 @@ export class AISystem {
       const candidate = BOT_NAMES[idx];
       if (!used.has(candidate)) {
         this.nextNameIdx = (idx + 1) % BOT_NAMES.length;
-        return { name: candidate, flag: createShipFlag(idx + 2, false) };
+        return { name: candidate, nameIdx: idx, flag: createShipFlag(idx + 2, false) };
       }
     }
     const idx = this.nextNameIdx++ % BOT_NAMES.length;
-    return { name: BOT_NAMES[idx], flag: createShipFlag(idx + 2, false) };
+    return { name: BOT_NAMES[idx], nameIdx: idx, flag: createShipFlag(idx + 2, false) };
   }
 
-  spawnInitialFleet(player: ShipEntity, ships: ShipEntity[], colliders: IslandCollider[]): void {
+  spawnInitialFleet(
+    player: ShipEntity,
+    ships: ShipEntity[],
+    colliders: IslandCollider[],
+    maxBots = WORLD_CONFIG.maxEnemyShips
+  ): void {
     // All bots start strictly at Level 1 (0 supplies, Rowboat)
     const starterConfigs = [
       { angle: 0.35, dist: 38 },
@@ -182,20 +191,26 @@ export class AISystem {
       { angle: -0.85, dist: 46 },
       { angle: 2.35, dist: 54 },
     ];
+    let spawned = 0;
     for (const cfg of starterConfigs) {
+      if (spawned >= maxBots) break;
       const x = player.x + Math.sin(cfg.angle) * cfg.dist;
       const z = player.z + Math.cos(cfg.angle) * cfg.dist;
       if (!this.isBlocked(x, z, 8, colliders)) {
         const identity = this.allocateUniqueIdentity(ships);
         const enemy = new ShipEntity(false, x, z, cfg.angle + Math.PI * 0.5, 0, identity);
+        enemy.netBotId = this.nextNetBotId++;
+        enemy.netNameIdx = identity.nameIdx;
         enemy.aiWaypointX = x + (Math.random() - 0.5) * 55;
         enemy.aiWaypointZ = z + (Math.random() - 0.5) * 55;
         ships.push(enemy);
+        spawned++;
       }
     }
 
-    // Fill outer open sea with Level 1 bots
-    for (let i = 0; i < 12; i++) {
+    // Fill outer open sea with Level 1 bots up to room cap
+    const outerTarget = Math.max(0, Math.min(12, maxBots - spawned));
+    for (let i = 0; i < outerTarget; i++) {
       this.trySpawnEnemy(player, ships, colliders);
     }
   }
@@ -206,12 +221,13 @@ export class AISystem {
     ships: ShipEntity[],
     drops: SupplyDrop[],
     colliders: IslandCollider[],
-    whirlpools: readonly WhirlpoolHazard[]
+    whirlpools: readonly WhirlpoolHazard[],
+    maxBots = WORLD_CONFIG.maxEnemyShips
   ): void {
-    // 1. Remove fully sunk wrecks; only despawn very far bots so active captains persist
+    // 1. Remove fully sunk local bots; never touch local player or remote human captains!
     for (let i = ships.length - 1; i >= 0; i--) {
       const s = ships[i];
-      if (s.isPlayer) continue;
+      if (s.isPlayer || s.isRemotePlayer || s.isRemoteControlled) continue;
       if (!s.alive && s.sinkProgress >= 1) {
         ships.splice(i, 1);
         continue;
@@ -224,12 +240,15 @@ export class AISystem {
     }
 
     // 2. Process dead bot respawn queue -> every dead bot ALWAYS respawns at Level 1 (0 supplies)!
-    const aliveEnemyCount = ships.reduce((acc, s) => acc + (!s.isPlayer && s.alive ? 1 : 0), 0);
+    const aliveEnemyCount = ships.reduce(
+      (acc, s) => acc + (!s.isPlayer && !s.isRemotePlayer && !s.isRemoteControlled && s.alive ? 1 : 0),
+      0
+    );
     for (let i = this.respawnQueue.length - 1; i >= 0; i--) {
       this.respawnQueue[i].timer -= dt;
-      if (this.respawnQueue[i].timer <= 0 && aliveEnemyCount < WORLD_CONFIG.maxEnemyShips) {
+      if (this.respawnQueue[i].timer <= 0 && aliveEnemyCount < maxBots) {
         const item = this.respawnQueue[i];
-        if (this.trySpawnEnemy(player, ships, colliders, { name: item.name, flag: item.flag })) {
+        if (this.trySpawnEnemy(player, ships, colliders, { name: item.name, nameIdx: item.nameIdx, flag: item.flag })) {
           this.respawnQueue.splice(i, 1);
         }
       }
@@ -238,16 +257,16 @@ export class AISystem {
     // 3. Top up fleet with fresh Level 1 bots if below cap and queue is empty
     this.spawnTimer -= dt;
     if (
-      aliveEnemyCount + this.respawnQueue.length < WORLD_CONFIG.maxEnemyShips &&
+      aliveEnemyCount + this.respawnQueue.length < maxBots &&
       this.spawnTimer <= 0
     ) {
       this.trySpawnEnemy(player, ships, colliders);
       this.spawnTimer = 1.6;
     }
 
-    // 4. Drive AI ships (free-for-all: bots fight BOTH other bots and the player!)
+    // 4. Drive local AI ships (free-for-all: bots fight other bots, local player, and remote human captains!)
     for (const ship of ships) {
-      if (ship.isPlayer || !ship.alive) continue;
+      if (ship.isPlayer || ship.isRemotePlayer || ship.isRemoteControlled || !ship.alive) continue;
       this.driveShip(ship, ships, drops, dt, colliders, whirlpools);
     }
   }
@@ -256,7 +275,7 @@ export class AISystem {
     player: ShipEntity,
     ships: ShipEntity[],
     colliders: IslandCollider[],
-    identity?: { name: string; flag: ShipFlag }
+    identity?: { name: string; nameIdx: number; flag: ShipFlag }
   ): boolean {
     const minDist = Math.max(WORLD_CONFIG.enemySpawnMinDist, player.stats.effectiveLength * 2.4 + 42);
     const maxDist = Math.max(WORLD_CONFIG.enemySpawnMaxDist, minDist + 90);
@@ -272,6 +291,8 @@ export class AISystem {
       // Bots ALWAYS spawn strictly at Level 1 (supplies = 0, Rowboat) regardless of player size!
       const id = identity ?? this.allocateUniqueIdentity(ships);
       const enemy = new ShipEntity(false, x, z, Math.random() * Math.PI * 2, 0, id);
+      enemy.netBotId = this.nextNetBotId++;
+      enemy.netNameIdx = id.nameIdx;
       enemy.aiWaypointX = x + (Math.random() - 0.5) * 90;
       enemy.aiWaypointZ = z + (Math.random() - 0.5) * 90;
       ships.push(enemy);

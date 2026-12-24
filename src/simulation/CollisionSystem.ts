@@ -13,7 +13,8 @@ export class CollisionSystem {
     dt: number,
     ships: ShipEntity[],
     islandColliders: IslandCollider[],
-    onShipKilled: (victim: ShipEntity, killerId: number) => void
+    onShipKilled: (victim: ShipEntity, killerId: number) => void,
+    onRemoteRamDamage?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, attackerId: number) => void
   ): void {
     // Decay ram pair cooldowns
     for (const [key, t] of this.pairCooldowns) {
@@ -70,15 +71,15 @@ export class CollisionSystem {
         }
 
         if (deepestPen > 0) {
-          this.resolveShipPair(a, b, hitNx, hitNz, deepestPen, contactX, contactZ, onShipKilled);
+          this.resolveShipPair(a, b, hitNx, hitNz, deepestPen, contactX, contactZ, onShipKilled, onRemoteRamDamage);
         }
       }
     }
 
-    // 2. Ship x Island / Rock collisions (smooth sliding)
+    // 2. Ship x Island / Rock collisions (smooth sliding — locally controlled ships only)
     for (let i = 0; i < ships.length; i++) {
       const ship = ships[i];
-      if (!ship.alive) continue;
+      if (!ship.alive || ship.isRemoteControlled) continue;
       const circles = ship.getHullCircles();
 
       for (let k = 0; k < islandColliders.length; k++) {
@@ -124,18 +125,29 @@ export class CollisionSystem {
     penetration: number,
     contactX: number,
     contactZ: number,
-    onShipKilled: (victim: ShipEntity, killerId: number) => void
+    onShipKilled: (victim: ShipEntity, killerId: number) => void,
+    onRemoteRamDamage?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, attackerId: number) => void
   ): void {
+    if (a.isRemoteControlled && b.isRemoteControlled) return;
+
     const invMassA = 1 / a.stats.mass;
     const invMassB = 1 / b.stats.mass;
     const invMassSum = invMassA + invMassB;
 
-    // Positional separation weighted by inverse mass
+    // Positional separation weighted by inverse mass (never push remote interpolated hulls locally)
     const sep = penetration * 1.02;
-    a.x -= nx * sep * (invMassA / invMassSum);
-    a.z -= nz * sep * (invMassA / invMassSum);
-    b.x += nx * sep * (invMassB / invMassSum);
-    b.z += nz * sep * (invMassB / invMassSum);
+    if (!a.isRemoteControlled && b.isRemoteControlled) {
+      a.x -= nx * sep;
+      a.z -= nz * sep;
+    } else if (a.isRemoteControlled && !b.isRemoteControlled) {
+      b.x += nx * sep;
+      b.z += nz * sep;
+    } else {
+      a.x -= nx * sep * (invMassA / invMassSum);
+      a.z -= nz * sep * (invMassA / invMassSum);
+      b.x += nx * sep * (invMassB / invMassSum);
+      b.z += nz * sep * (invMassB / invMassSum);
+    }
 
     // Relative velocity along collision normal
     const rvx = b.vx - a.vx;
@@ -145,10 +157,14 @@ export class CollisionSystem {
     if (velAlongNormal < 0) {
       const impactSpeed = -velAlongNormal;
       const j = (-(1 + COMBAT_CONFIG.ramRestitution) * velAlongNormal) / invMassSum;
-      a.vx -= nx * j * invMassA;
-      a.vz -= nz * j * invMassA;
-      b.vx += nx * j * invMassB;
-      b.vz += nz * j * invMassB;
+      if (!a.isRemoteControlled) {
+        a.vx -= nx * j * invMassA;
+        a.vz -= nz * j * invMassA;
+      }
+      if (!b.isRemoteControlled) {
+        b.vx += nx * j * invMassB;
+        b.vz += nz * j * invMassB;
+      }
 
       // Apply ramming damage if colliding with meaningful force & outside pair cooldown
       const pairKey = a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`;
@@ -156,15 +172,31 @@ export class CollisionSystem {
         this.pairCooldowns.set(pairKey, COMBAT_CONFIG.ramPairCooldown);
 
         const baseForce = (impactSpeed - COMBAT_CONFIG.ramMinSpeed * 0.5) * COMBAT_CONFIG.ramDamageScale;
-        // Larger ship deals more ramming damage and takes proportionally less!
         const ratioAtoB = Math.min(3.5, Math.max(0.3, a.stats.mass / b.stats.mass));
         const ratioBtoA = Math.min(3.5, Math.max(0.3, b.stats.mass / a.stats.mass));
 
         const dmgToB = b.isUntouchable ? 0 : Math.round(baseForce * Math.pow(ratioAtoB, 0.7));
         const dmgToA = a.isUntouchable ? 0 : Math.round(baseForce * Math.pow(ratioBtoA, 0.7));
 
-        const killedB = b.applyDamage(dmgToB);
-        const killedA = a.applyDamage(dmgToA);
+        let killedB = false;
+        let killedA = false;
+        if (b.isRemoteControlled) {
+          if (dmgToB > 0) {
+            b.hitFlash = 1.0;
+            onRemoteRamDamage?.(b, dmgToB, contactX, contactZ, a.id);
+          }
+        } else {
+          killedB = b.applyDamage(dmgToB);
+        }
+
+        if (a.isRemoteControlled) {
+          if (dmgToA > 0) {
+            a.hitFlash = 1.0;
+            onRemoteRamDamage?.(a, dmgToA, contactX, contactZ, b.id);
+          }
+        } else {
+          killedA = a.applyDamage(dmgToA);
+        }
 
         this.events.emit('ship:ram', {
           x: contactX,

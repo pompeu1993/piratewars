@@ -1688,3 +1688,134 @@ canvas {
     padding: 5px 10px;
   }
 }
+
+/* ============================================================================
+   MULTIPLAYER ROOM PICKER & ULTRA-MINIMALIST NETWORK TELEMETRY
+   ============================================================================ */
+.ranking-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.net-mini-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: rgba(214, 240, 250, 0.85);
+  font-variant-numeric: tabular-nums;
+}
+
+.net-mini-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #69f0ae;
+  box-shadow: 0 0 6px rgba(105, 240, 174, 0.8);
+  flex-shrink: 0;
+}
+
+.net-mini-dot.warn {
+  background: #ffd54f;
+  box-shadow: 0 0 6px rgba(255, 213, 79, 0.8);
+}
+
+.net-mini-dot.bad,
+.net-mini-dot.offline {
+  background: #ff5252;
+  box-shadow: 0 0 6px rgba(255, 82, 82, 0.75);
+}
+
+.ranking-row.is-human {
+  background: rgba(56, 189, 248, 0.14);
+  color: #e0f7ff;
+}
+
+.ranking-row.is-human .rank-name::before {
+  content: '● ';
+  font-size: 8px;
+  color: #38bdf8;
+  vertical-align: middle;
+}
+
+.auth-room-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auth-room-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(190, 226, 242, 0.72);
+}
+
+.auth-room-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.auth-room-pill {
+  padding: 6px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 222, 234, 0.22);
+  background: rgba(6, 19, 32, 0.62);
+  color: rgba(214, 238, 248, 0.78);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.auth-room-pill:hover {
+  border-color: rgba(255, 213, 79, 0.5);
+}
+
+.auth-room-pill.selected {
+  background: rgba(38, 255, 190, 0.16);
+  border-color: rgba(100, 255, 218, 0.78);
+  color: #d6fff5;
+}
+
+.grimoire-room-row {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.grimoire-room-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(198, 230, 244, 0.8);
+}
+
+.grimoire-room-select {
+  flex: 1;
+  max-width: 175px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(100, 255, 218, 0.35);
+  background: rgba(7, 22, 36, 0.88);
+  color: #e2fff8;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+}
+
