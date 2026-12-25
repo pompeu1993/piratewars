@@ -10,7 +10,16 @@ export interface GameEvents {
     barrels: number;
     projectileRadius: number;
   };
-  'ship:hit': { shipId: number; x: number; y: number; z: number; damage: number; isPlayer: boolean };
+  'ship:hit': {
+    shipId: number;
+    x: number;
+    y: number;
+    z: number;
+    damage: number;
+    isPlayer: boolean;
+    projectileRadius?: number;
+    level?: number;
+  };
   'ship:ram': { x: number; y: number; z: number; intensity: number; involvesPlayer: boolean };
   'ship:sunk': { shipId: number; x: number; z: number; isPlayer: boolean; suppliesDropped: number; scale: number };
   'supply:collected': { shipId: number; x: number; y: number; z: number; value: number; isPlayer: boolean };
@@ -25,7 +34,14 @@ export interface GameEvents {
     z: number;
   };
   'ship:tierUp': { shipId: number; tier: number; tierName: string; isPlayer: boolean; x: number; z: number };
-  'water:splash': { x: number; z: number; scale: number };
+  'water:splash': {
+    x: number;
+    z: number;
+    scale: number;
+    source?: 'cannon' | 'jump' | 'crew' | 'whirlpool';
+    projectileRadius?: number;
+    level?: number;
+  };
   'dutchman:charge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean };
   'dutchman:submerge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean };
   'dutchman:emerge': { shipId: number; x: number; z: number; radius: number; scale: number; isPlayer: boolean };

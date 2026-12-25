@@ -3,7 +3,7 @@ import type { IslandCollider } from '../world/ChunkGenerator';
 import {
   getActiveOceanShockwaves,
   getOceanGerstnerGlsl,
-  MAX_OCEAN_SHOCKWAVES,
+  type OceanShockwave,
   wrapOceanTime,
 } from '../world/OceanWaveField';
 import { createOceanDetailTexture } from './OceanTextureGenerator';
@@ -109,9 +109,10 @@ export class OceanRenderer {
   private lastIslandFocusX = Number.NaN;
   private lastIslandFocusZ = Number.NaN;
 
-  // Reusable scratch buffer for sorting nearest islands/ships with zero GC allocations
+  // Reusable scratch buffers for sorting nearest islands/ships/shockwaves with zero GC allocations
   private readonly islandScratch: Array<{ distSq: number; x: number; z: number; r: number }> = [];
   private readonly shipScratch: Array<{ distSq: number; x: number; z: number; r: number; spd: number }> = [];
+  private readonly shockScratch: Array<{ score: number; sw: OceanShockwave }> = [];
 
   constructor(
     sunDirection: THREE.Vector3,
@@ -130,7 +131,7 @@ export class OceanRenderer {
 
     this.maxIslands = isTouchDevice ? 12 : 24;
     this.maxShips = isTouchDevice ? 4 : 8;
-    this.maxShockwaves = isTouchDevice ? 4 : MAX_OCEAN_SHOCKWAVES;
+    this.maxShockwaves = isTouchDevice ? 6 : 12;
 
     const geometry = buildRadialLodOceanGeometry(coreHalf, this.coreStep, outerRings, outerGrowth);
     this.detailTex = createOceanDetailTexture(isTouchDevice ? 1 : maxAnisotropy);
@@ -248,7 +249,8 @@ export class OceanRenderer {
                   vec2 rDir = diff / max(dist, 0.25);
                   sx += dHdR * rDir.x;
                   sz += dHdR * rDir.y;
-                  shockFoam = max(shockFoam, clamp(abs(cosP) * ampEnv * 0.55 + ringEnv * sp.w * radialFade * 0.55, 0.0, 1.0));
+                  float ampFoam = clamp(sc.x * 0.45, 0.22, 1.0);
+                  shockFoam = max(shockFoam, clamp(abs(cosP) * ampEnv * 0.58 + ringEnv * sp.w * radialFade * 0.52 * ampFoam, 0.0, 1.0));
                 }
               }
             }
@@ -459,11 +461,24 @@ export class OceanRenderer {
       frac((t * 2) / 600)
     );
 
-    // Upload active dynamic explosion/skill shockwaves (zero GC allocations!)
+    // Upload top nearest & strongest dynamic shockwaves (explosions, skills & cannon impacts) — zero GC!
     const shockwaves = getActiveOceanShockwaves();
-    const swCount = Math.min(this.maxShockwaves, shockwaves.length);
-    for (let i = 0; i < swCount; i++) {
+    this.shockScratch.length = 0;
+    for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
+      const dist = Math.hypot(sw.x - focusX, sw.z - focusZ);
+      if (dist > sw.maxRadius + 240) continue;
+      const timeFade = Math.max(0, 1 - sw.age / sw.duration);
+      const energy = sw.amplitude * timeFade * timeFade;
+      if (energy < 0.02) continue;
+      this.shockScratch.push({ score: energy / (1 + dist * 0.014), sw });
+    }
+    if (this.shockScratch.length > this.maxShockwaves) {
+      this.shockScratch.sort((a, b) => b.score - a.score);
+    }
+    const swCount = Math.min(this.maxShockwaves, this.shockScratch.length);
+    for (let i = 0; i < swCount; i++) {
+      const sw = this.shockScratch[i].sw;
       const timeFade = Math.max(0, 1 - sw.age / sw.duration);
       this.shockPosUniforms[i].set(sw.x, sw.z, sw.age * sw.speed, timeFade * timeFade);
       this.shockCfgUniforms[i].set(sw.amplitude, sw.k, sw.ringSigma, sw.maxRadius);

@@ -17,6 +17,7 @@ export interface Projectile {
   vz: number;
   damage: number;
   radius: number;
+  level: number;
   age: number;
   maxAge: number;
   mesh: THREE.Mesh;
@@ -66,6 +67,7 @@ export class CombatSystem {
         vz: 0,
         damage: 0,
         radius: 0.25,
+        level: 1,
         age: 0,
         maxAge: 2,
         mesh,
@@ -162,6 +164,7 @@ export class CombatSystem {
       proj.vy = vy0 - COMBAT_CONFIG.projectileGravity * compSec;
       proj.damage = Math.round(ship.stats.cannonDamage / (1 + (barrels - 1) * 0.32));
       proj.radius = ship.stats.projectileRadius;
+      proj.level = ship.stats.level;
       proj.age = compSec;
       proj.maxAge = flightTime * 1.15;
 
@@ -248,6 +251,7 @@ export class CombatSystem {
       // Scale damage per ball nicely when firing multiple barrels so DPS rises cleanly without one-shotting peers
       proj.damage = Math.round(ship.stats.cannonDamage / (1 + (barrels - 1) * 0.32));
       proj.radius = ship.stats.projectileRadius;
+      proj.level = ship.stats.level;
       proj.age = 0;
       proj.maxAge = flightTime * 1.15;
 
@@ -306,11 +310,19 @@ export class CombatSystem {
       p.mesh.rotation.x += dt * 7;
       p.mesh.rotation.z += dt * 5;
 
-      // Check water hit or lifetime expiry
-      const waterY = getWaveHeight(p.x, p.z, time);
+      // Check water hit or lifetime expiry (uses island-sheltered wave height!)
+      const waterY = getWaveHeight(p.x, p.z, time, islandColliders);
       if (p.y <= waterY || p.age >= p.maxAge) {
         this.deactivate(p);
-        this.events.emit('water:splash', { x: p.x, z: p.z, scale: p.radius * 3.2 });
+        const splashScale = p.radius * 3.2 * (1 + Math.min(0.7, Math.max(0, p.level - 1) * 0.045));
+        this.events.emit('water:splash', {
+          x: p.x,
+          z: p.z,
+          scale: splashScale,
+          source: 'cannon',
+          projectileRadius: p.radius,
+          level: p.level,
+        });
         continue;
       }
 
@@ -371,6 +383,8 @@ export class CombatSystem {
               z: p.z,
               damage: p.damage,
               isPlayer: false,
+              projectileRadius: p.radius,
+              level: p.level,
             });
             onRemoteHit?.(target, p.damage, p.x, p.z, p.ownerId);
           } else {
@@ -382,6 +396,8 @@ export class CombatSystem {
               z: p.z,
               damage: p.damage,
               isPlayer: target.isPlayer,
+              projectileRadius: p.radius,
+              level: p.level,
             });
             if (killed) {
               onShipKilled(target, p.ownerId);

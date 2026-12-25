@@ -35,6 +35,7 @@ import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
 import {
   clearOceanShockwaves,
+  triggerCannonImpactWave,
   triggerOceanShockwave,
   updateOceanShockwaves,
   wrapOceanTime,
@@ -670,9 +671,32 @@ async function bootstrap(): Promise<void> {
   ai = new AISystem();
   const vfx = new VfxManager(sceneManager.scene, events, sceneManager.isTouchDevice);
 
-  // Camera shake, UI toasts & AGGRESSIVE OCEAN SHOCKWAVES triggered by explosions & skills!
+  // Camera shake, UI toasts & AGGRESSIVE OCEAN SHOCKWAVES triggered by shots, explosions & skills!
   events.on('cannon:fired', (e) => {
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.18);
+  });
+  events.on('water:splash', (e) => {
+    if (e.source === 'cannon' && typeof e.projectileRadius === 'number') {
+      triggerCannonImpactWave(e.x, e.z, e.projectileRadius, e.level ?? 1, false);
+    } else if (e.source === 'jump' && e.scale >= 0.95) {
+      // Heavy jet-ski boat landing slams a real circular splash swell outward!
+      triggerOceanShockwave({
+        x: e.x,
+        z: e.z,
+        amplitude: Math.min(1.65, 0.42 + e.scale * 0.46),
+        speed: 20,
+        wavelength: 9.2,
+        maxRadius: 36,
+        coalesceRadius: 10,
+        maxCombinedAmplitude: 1.9,
+      });
+    }
+  });
+  events.on('ship:hit', (e) => {
+    if (e.damage > 0 && typeof e.projectileRadius === 'number') {
+      // Direct cannon hits on hulls also radiate impact waves scaled by shot caliber & level!
+      triggerCannonImpactWave(e.x, e.z, e.projectileRadius, e.level ?? 1, true);
+    }
   });
   events.on('ship:ram', (e) => {
     if (e.intensity > 0.35) {
@@ -1261,6 +1285,7 @@ async function bootstrap(): Promise<void> {
           x: s.x,
           z: s.z,
           scale: ev.splashImpact * (0.75 + s.renderedScale * 0.25),
+          source: 'jump',
         });
       }
     }
@@ -1473,6 +1498,7 @@ async function bootstrap(): Promise<void> {
           x: s.x,
           z: s.z,
           scale: moveEvents.splashImpact * (0.75 + s.renderedScale * 0.25),
+          source: 'jump',
         });
         if (s.isPlayer) {
           cameraCtrl.addTrauma(Math.min(0.22, moveEvents.splashImpact * 0.11));

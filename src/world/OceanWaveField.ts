@@ -13,7 +13,7 @@ const BASE_OMEGA = (Math.PI * 2) / OCEAN_WAVE_CYCLE_SEC;
 export const ISLAND_SHELTER_DIST = 34.0;
 export const ISLAND_MIN_WAVE_SCALE = 0.18;
 
-export const MAX_OCEAN_SHOCKWAVES = 8;
+export const MAX_OCEAN_SHOCKWAVES = 16;
 
 export interface OceanShockwave {
   x: number;
@@ -29,7 +29,7 @@ export interface OceanShockwave {
 
 const activeShockwaves: OceanShockwave[] = [];
 
-/** Spawns a physical + visual expanding aggressive ocean shockwave ring from an explosion or skill! */
+/** Spawns a physical + visual expanding aggressive ocean shockwave ring from an explosion, skill, or cannon impact! */
 export function triggerOceanShockwave(opts: {
   x: number;
   z: number;
@@ -38,11 +38,40 @@ export function triggerOceanShockwave(opts: {
   wavelength?: number;
   maxRadius?: number;
   duration?: number;
+  /** Optional spatial merge radius (m) so tight multi-barrel cannon volleys coalesce into one stronger salvo wave */
+  coalesceRadius?: number;
+  maxCombinedAmplitude?: number;
 }): void {
   const wavelength = opts.wavelength ?? 15;
   const speed = opts.speed ?? 28;
   const maxRadius = opts.maxRadius ?? 85;
-  const duration = opts.duration ?? Math.max(2.2, maxRadius / speed + 0.65);
+  const duration = opts.duration ?? Math.max(1.85, maxRadius / speed + 0.55);
+  const k = (Math.PI * 2) / wavelength;
+  const ringSigma = wavelength * 0.92;
+
+  // Coalesce fresh nearby cannonball impacts into one surging salvo wave instead of burning multiple slots!
+  if (opts.coalesceRadius && opts.coalesceRadius > 0) {
+    const crSq = opts.coalesceRadius * opts.coalesceRadius;
+    const cap = opts.maxCombinedAmplitude ?? Math.max(opts.amplitude * 1.5, 2.6);
+    for (let i = 0; i < activeShockwaves.length; i++) {
+      const s = activeShockwaves[i];
+      if (s.age > 0.28) continue;
+      const dx = opts.x - s.x;
+      const dz = opts.z - s.z;
+      if (dx * dx + dz * dz <= crSq) {
+        s.x += dx * 0.35;
+        s.z += dz * 0.35;
+        s.amplitude = Math.min(cap, Math.hypot(s.amplitude, opts.amplitude) * 0.92);
+        s.maxRadius = Math.min(82, Math.max(s.maxRadius, maxRadius) + 3.5);
+        s.k = Math.min(s.k, k);
+        s.ringSigma = Math.max(s.ringSigma, ringSigma);
+        s.speed = Math.max(s.speed, speed);
+        s.duration = Math.max(s.duration, duration);
+        s.age *= 0.45;
+        return;
+      }
+    }
+  }
 
   const entry: OceanShockwave = {
     x: opts.x,
@@ -51,13 +80,13 @@ export function triggerOceanShockwave(opts: {
     duration,
     speed,
     amplitude: opts.amplitude,
-    k: (Math.PI * 2) / wavelength,
-    ringSigma: wavelength * 0.92,
+    k,
+    ringSigma,
     maxRadius,
   };
 
   if (activeShockwaves.length >= MAX_OCEAN_SHOCKWAVES) {
-    // Replace the oldest/weakest shockwave cleanly
+    // Replace only if the new shockwave is stronger than the weakest active wave (never let tiny ripples evict explosions!)
     let replaceIdx = 0;
     let lowestEnergy = Infinity;
     for (let i = 0; i < activeShockwaves.length; i++) {
@@ -68,10 +97,51 @@ export function triggerOceanShockwave(opts: {
         replaceIdx = i;
       }
     }
+    if (opts.amplitude < lowestEnergy * 0.92) return;
     activeShockwaves[replaceIdx] = entry;
   } else {
     activeShockwaves.push(entry);
   }
+}
+
+/**
+ * Generates an ocean impact wave scaled directly by cannonball size (radius) AND shot level!
+ * - Lv 1 tiny rowboat shot (r=0.25) -> crisp 0.6m splash ripple (27m radius)
+ * - Lv 4 Chalupa shot (r=0.53)      -> noticeable 1.03m swell (40m radius)
+ * - Lv 10+ Man-o'-War heavy shot    -> heavy 1.6m..2.35m surging wave (58..70m radius), coalescing volleys up to 2.85m!
+ */
+export function triggerCannonImpactWave(
+  x: number,
+  z: number,
+  projectileRadius: number,
+  level: number,
+  isHullHit = false
+): void {
+  const safeRadius = Number.isFinite(projectileRadius) ? Math.max(0.2, projectileRadius) : 0.25;
+  const safeLevel = Number.isFinite(level) ? Math.max(1, level) : 1;
+
+  // Normalized projectile caliber (0.0 at Lv1 0.25m -> 1.0 at heavy 0.85m Man-o'-War ball)
+  const sizeNorm = Math.max(0, Math.min(1.3, (safeRadius - 0.22) / 0.63));
+  // Smooth level progression continuing well past Lv 10 heavy shots
+  const levelNorm = Math.min(1.5, Math.pow(Math.max(0, safeLevel - 1) / 11, 0.82));
+  const shotPower = 0.32 + sizeNorm * 0.62 + levelNorm * 0.68;
+
+  const hullScale = isHullHit ? 0.68 : 1.0;
+  const amplitude = Math.min(2.35, (0.3 + shotPower * 0.85) * hullScale);
+  const wavelength = (6.2 + shotPower * 4.2) * (isHullHit ? 0.92 : 1.0);
+  const speed = 16.5 + shotPower * 6.5;
+  const maxRadius = (18 + shotPower * 26) * (isHullHit ? 0.78 : 1.0);
+
+  triggerOceanShockwave({
+    x,
+    z,
+    amplitude,
+    speed,
+    wavelength,
+    maxRadius,
+    coalesceRadius: 8.5 + sizeNorm * 5.0,
+    maxCombinedAmplitude: Math.min(2.85, amplitude * 1.52),
+  });
 }
 
 /** Advances and prunes active explosion/skill shockwaves (call once per fixed simulation tick) */

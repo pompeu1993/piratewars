@@ -397,18 +397,20 @@ export class VfxManager {
       });
     });
 
-    // 6. Cannonball water splash: vertical water column + dual expanding wave rings!
+    // 6. Cannonball & splashdown water impact: vertical sea geyser + expanding wave rings scaled by shot size & level!
     events.on('water:splash', (e) => {
-      const s = Math.min(2.4, Math.max(0.7, e.scale));
-      this.burst(e.x, 0.2, e.z, 12, {
+      const lvlBoost = e.level ? Math.min(0.65, Math.max(0, e.level - 1) * 0.055) : 0;
+      const s = Math.min(2.85, Math.max(0.65, e.scale * (1 + lvlBoost * 0.25)));
+      const particleCount = Math.min(24, Math.round(10 + s * 4.5));
+      this.burst(e.x, 0.2, e.z, particleCount, {
         behavior: 'debris',
         colors: [0xf4fdff, 0xb2ebf2, 0x4dd0e1],
         speed: 3.4 * s,
-        upSpeed: 8.8 * Math.min(1.8, s),
+        upSpeed: 8.8 * Math.min(2.15, s),
         drag: 0.4,
         gravity: 18,
-        size: 0.26 * Math.min(1.8, s * 0.85),
-        maxAge: 0.68,
+        size: 0.26 * Math.min(2.0, s * 0.85),
+        maxAge: 0.68 + Math.min(0.32, lvlBoost * 0.4),
       });
       this.spawnRing({
         x: e.x,
@@ -418,10 +420,10 @@ export class VfxManager {
         ny: 1,
         nz: 0,
         startRadius: 0.4 * s,
-        endRadius: 3.8 * s,
-        maxAge: 0.9,
+        endRadius: (3.8 + lvlBoost * 2.2) * s,
+        maxAge: 0.9 + Math.min(0.35, lvlBoost * 0.45),
         colorHex: 0xf0fcff,
-        opacity: 0.82,
+        opacity: Math.min(0.92, 0.78 + lvlBoost * 0.2),
         followWave: true,
       });
       this.spawnRing({
@@ -432,10 +434,10 @@ export class VfxManager {
         ny: 1,
         nz: 0,
         startRadius: 0.2 * s,
-        endRadius: 2.4 * s,
-        maxAge: 0.62,
+        endRadius: (2.4 + lvlBoost * 1.4) * s,
+        maxAge: 0.62 + Math.min(0.25, lvlBoost * 0.3),
         colorHex: 0x80deea,
-        opacity: 0.65,
+        opacity: 0.68,
         followWave: true,
       });
     });
