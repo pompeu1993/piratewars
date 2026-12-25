@@ -965,7 +965,7 @@ export class VfxManager {
     if (this.wakeAccumulator >= wakeStep) {
       this.wakeAccumulator = 0;
       for (const ship of ships) {
-        if (!ship.alive) continue;
+        if (!ship.alive || ship.isUnderwater || ship.airborne) continue;
         const spd = Math.hypot(ship.vx, ship.vz);
         if (spd < 1.8) continue;
 
@@ -973,7 +973,9 @@ export class VfxManager {
         const fz = Math.cos(ship.yaw);
         const rx = Math.cos(ship.yaw);
         const rz = -Math.sin(ship.yaw);
-        const speedNorm = Math.min(1, spd / Math.max(1, ship.stats.maxSpeed));
+        const speedNorm = Math.min(1.4, spd / Math.max(1, ship.stats.maxSpeed));
+        const lvl = ship.stats.level;
+        const lvlFactor = 1 + (lvl - 1) * 0.16;
 
         // Dual V-wake foam fanning outward from stern quarters
         const sternX = ship.x - fx * ship.stats.effectiveLength * 0.45;
@@ -986,35 +988,58 @@ export class VfxManager {
           this.burst(wx, wy, wz, 1, {
             behavior: 'foam',
             colors: [0xf2fcff, 0xb2ebf2, 0x80deea],
-            speed: 0.9,
-            dirX: rx * side * (1.8 + speedNorm * 2.4) - fx * 1.2,
-            dirZ: rz * side * (1.8 + speedNorm * 2.4) - fz * 1.2,
-            upSpeed: 0.35,
+            speed: 0.9 + lvlFactor * 0.25,
+            dirX: rx * side * (1.8 + speedNorm * 2.5 * Math.min(1.8, lvlFactor)) - fx * 1.2,
+            dirZ: rz * side * (1.8 + speedNorm * 2.5 * Math.min(1.8, lvlFactor)) - fz * 1.2,
+            upSpeed: 0.35 + Math.min(0.8, (lvl - 1) * 0.05),
             drag: 2.0,
             gravity: 0.9,
-            size: 0.24 + ship.stats.effectiveWidth * 0.085,
-            maxAge: 0.95,
+            size: 0.24 + ship.stats.effectiveWidth * 0.085 + Math.min(0.45, (lvl - 1) * 0.03),
+            maxAge: 0.95 + Math.min(0.45, (lvl - 1) * 0.03),
           });
         }
 
-        // Bow wave spray cutting through ocean crests when moving briskly
-        if (speedNorm > 0.32) {
-          const bowX = ship.x + fx * ship.stats.effectiveLength * 0.46;
-          const bowZ = ship.z + fz * ship.stats.effectiveLength * 0.46;
-          const bowY = getWaveHeight(bowX, bowZ, time) + 0.16;
-          const spraySide = Math.random() < 0.5 ? 1 : -1;
-          this.burst(bowX, bowY, bowZ, 1, {
-            behavior: 'debris',
-            colors: [0xffffff, 0xe0f7fa],
-            speed: 1.5,
-            dirX: rx * spraySide * (2.6 + speedNorm * 2.5) + fx * 1.5,
-            dirZ: rz * spraySide * (2.6 + speedNorm * 2.5) + fz * 1.5,
-            upSpeed: 2.2 + speedNorm * 2.0,
-            drag: 0.8,
-            gravity: 11,
-            size: 0.18 + ship.stats.effectiveWidth * 0.045,
-            maxAge: 0.45,
-          });
+        // Bow-tip curling wave spray — dramatically evolves as ship level increases!
+        if (speedNorm > 0.24) {
+          const bowX = ship.x + fx * ship.stats.effectiveLength * 0.48;
+          const bowZ = ship.z + fz * ship.stats.effectiveLength * 0.48;
+          const bowY = getWaveHeight(bowX, bowZ, time) + 0.18;
+          const sides: Array<-1 | 1> =
+            lvl >= 4 && !this.isTouchDevice ? [-1, 1] : [Math.random() < 0.5 ? 1 : -1];
+          const plumeCount = lvl >= 8 && !this.isTouchDevice ? 2 : 1;
+
+          for (const spraySide of sides) {
+            this.burst(bowX + rx * spraySide * (ship.stats.effectiveWidth * 0.14), bowY, bowZ + rz * spraySide * (ship.stats.effectiveWidth * 0.14), plumeCount, {
+              behavior: 'debris',
+              colors: lvl >= 8 ? [0xffffff, 0xe0f7fa, 0xb2ebf2] : [0xffffff, 0xe0f7fa],
+              speed: 1.4 + Math.min(2.6, lvlFactor * 0.65),
+              dirX: rx * spraySide * (2.5 + speedNorm * 2.8 * Math.min(2.1, lvlFactor)) + fx * (1.4 + speedNorm * 1.2),
+              dirZ: rz * spraySide * (2.5 + speedNorm * 2.8 * Math.min(2.1, lvlFactor)) + fz * (1.4 + speedNorm * 1.2),
+              upSpeed: 2.0 + speedNorm * (2.2 + Math.min(3.8, (lvl - 1) * 0.28)),
+              drag: 0.78,
+              gravity: 11.2,
+              size: 0.18 + ship.stats.effectiveWidth * 0.048 + Math.min(0.32, (lvl - 1) * 0.02),
+              maxAge: 0.46 + Math.min(0.36, (lvl - 1) * 0.025),
+            });
+          }
+
+          // Higher-level ships periodically throw crisp white prow wave rings off the bow tip!
+          if (lvl >= 5 && speedNorm > 0.48 && Math.random() < (this.isTouchDevice ? 0.16 : 0.3)) {
+            this.spawnRing({
+              x: bowX,
+              y: bowY,
+              z: bowZ,
+              nx: 0,
+              ny: 1,
+              nz: 0,
+              startRadius: Math.max(0.5, ship.stats.effectiveWidth * 0.24),
+              endRadius: ship.stats.effectiveWidth * (1.1 + Math.min(1.4, (lvl - 4) * 0.12)),
+              maxAge: 0.65,
+              colorHex: 0xf0fcff,
+              opacity: Math.min(0.75, 0.38 + (lvl - 4) * 0.04),
+              followWave: true,
+            });
+          }
         }
       }
     }

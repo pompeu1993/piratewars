@@ -32,6 +32,7 @@ export interface ActiveMortarShell {
   id: number;
   ownerId: number;
   ownerIsPlayer: boolean;
+  ownerLevel: number;
   startX: number;
   startY: number;
   startZ: number;
@@ -58,6 +59,7 @@ export interface ThrownGreekFireBarrel {
   id: number;
   ownerId: number;
   ownerIsPlayer: boolean;
+  ownerLevel: number;
   startX: number;
   startY: number;
   startZ: number;
@@ -267,6 +269,8 @@ export class SkillSystem {
       x: centerX,
       z: centerZ,
       isPlayer: caster.isPlayer,
+      level: caster.stats.level,
+      scale: caster.renderedScale,
     });
 
     return true;
@@ -368,6 +372,7 @@ export class SkillSystem {
         id: nextSkillEntityId++,
         ownerId: caster.id,
         ownerIsPlayer: caster.isPlayer,
+        ownerLevel: caster.stats.level,
         startX: caster.x,
         startY: deckY,
         startZ: caster.z,
@@ -445,6 +450,7 @@ export class SkillSystem {
       id: nextSkillEntityId++,
       ownerId: caster.id,
       ownerIsPlayer: caster.isPlayer,
+      ownerLevel: caster.stats.level,
       startX: caster.x,
       startY,
       startZ: caster.z,
@@ -572,6 +578,8 @@ export class SkillSystem {
       z: b.targetZ,
       radius: b.poolRadius,
       isPlayer: b.ownerIsPlayer,
+      level: b.ownerLevel,
+      damage: b.tickDamage * 8,
     });
   }
 
@@ -709,6 +717,8 @@ export class SkillSystem {
         z: b.z,
         radius: b.blastRadius,
         isPlayer: b.ownerIsPlayer,
+        level: b.ownerLevel,
+        damage: b.damage,
       });
 
       this.applyExplosionDamage(b.x, b.z, b.blastRadius, b.damage, b.ownerId, ships, onShipKilled);
@@ -784,6 +794,8 @@ export class SkillSystem {
           z: m.targetZ,
           radius: m.impactRadius,
           isPlayer: m.ownerIsPlayer,
+          level: m.ownerLevel,
+          damage: m.damage,
         });
         this.applyExplosionDamage(
           m.targetX,

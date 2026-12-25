@@ -457,9 +457,15 @@ export class ShipRenderer {
       vis.paddleRight.rotation.y = -stroke;
     }
 
+    // Scale sails visibly by sailScale (anchored at deck level) so larger sail area physically & visually powers higher top speed!
+    const sailScl = ship.stats.sailScale;
+    const deckAnchorY = ship.stats.modelType === 'Rowboat' ? 0.55 : 2.1;
+    vis.sailRig.group.scale.set(sailScl, sailScl, 1 + (sailScl - 1) * 0.65);
+    vis.sailRig.group.position.y = -(sailScl - 1) * deckAnchorY;
+
     // Dynamic wind billowing on sails, slight yardarm brace while turning, and fluttering mast pennants
     const windBreath = Math.sin(time * 3.1 + ship.id * 1.7) * 0.07;
-    const billowZ = 0.8 + speedNorm * 0.45 + windBreath;
+    const billowZ = 0.78 + speedNorm * 0.62 + windBreath;
     for (let i = 0; i < vis.sailRig.sailBillows.length; i++) {
       vis.sailRig.sailBillows[i].scale.z = billowZ;
     }

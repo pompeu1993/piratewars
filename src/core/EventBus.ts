@@ -21,7 +21,16 @@ export interface GameEvents {
     level?: number;
   };
   'ship:ram': { x: number; y: number; z: number; intensity: number; involvesPlayer: boolean };
-  'ship:sunk': { shipId: number; x: number; z: number; isPlayer: boolean; suppliesDropped: number; scale: number };
+  'ship:sunk': {
+    shipId: number;
+    x: number;
+    z: number;
+    isPlayer: boolean;
+    suppliesDropped: number;
+    scale: number;
+    level?: number;
+    mass?: number;
+  };
   'supply:collected': { shipId: number; x: number; y: number; z: number; value: number; isPlayer: boolean };
   'ship:levelUp': {
     shipId: number;
@@ -41,17 +50,27 @@ export interface GameEvents {
     source?: 'cannon' | 'jump' | 'crew' | 'whirlpool';
     projectileRadius?: number;
     level?: number;
+    damage?: number;
   };
-  'dutchman:charge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean };
-  'dutchman:submerge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean };
-  'dutchman:emerge': { shipId: number; x: number; z: number; radius: number; scale: number; isPlayer: boolean };
-  'barrel:dropped': { x: number; z: number; isPlayer: boolean };
-  'barrel:exploded': { x: number; z: number; radius: number; isPlayer: boolean };
+  'dutchman:charge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean; level?: number };
+  'dutchman:submerge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean; level?: number };
+  'dutchman:emerge': {
+    shipId: number;
+    x: number;
+    z: number;
+    radius: number;
+    scale: number;
+    isPlayer: boolean;
+    level?: number;
+    damage?: number;
+  };
+  'barrel:dropped': { x: number; z: number; isPlayer: boolean; level?: number; scale?: number };
+  'barrel:exploded': { x: number; z: number; radius: number; isPlayer: boolean; level?: number; damage?: number };
   'mortar:fired': { x: number; y: number; z: number; isPlayer: boolean; scale: number };
-  'mortar:impact': { x: number; z: number; radius: number; isPlayer: boolean };
-  'ghost:activated': { x: number; z: number; scale: number; isPlayer: boolean };
+  'mortar:impact': { x: number; z: number; radius: number; isPlayer: boolean; level?: number; damage?: number };
+  'ghost:activated': { x: number; z: number; scale: number; isPlayer: boolean; level?: number };
   'greekfire:thrown': { x: number; y: number; z: number; isPlayer: boolean };
-  'greekfire:burst': { x: number; z: number; radius: number; isPlayer: boolean };
+  'greekfire:burst': { x: number; z: number; radius: number; isPlayer: boolean; level?: number; damage?: number };
 }
 
 type Handler<T> = (payload: T) => void;

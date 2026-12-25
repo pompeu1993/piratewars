@@ -322,6 +322,7 @@ export class CombatSystem {
           source: 'cannon',
           projectileRadius: p.radius,
           level: p.level,
+          damage: p.damage,
         });
         continue;
       }

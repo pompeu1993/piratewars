@@ -29,7 +29,7 @@ export interface OceanShockwave {
 
 const activeShockwaves: OceanShockwave[] = [];
 
-/** Spawns a physical + visual expanding aggressive ocean shockwave ring from an explosion, skill, or cannon impact! */
+/** Spawns an UNBOUNDED physical + visual extravagant ocean shockwave ring from an explosion, skill, or cannon impact! */
 export function triggerOceanShockwave(opts: {
   x: number;
   z: number;
@@ -38,36 +38,38 @@ export function triggerOceanShockwave(opts: {
   wavelength?: number;
   maxRadius?: number;
   duration?: number;
-  /** Optional spatial merge radius (m) so tight multi-barrel cannon volleys coalesce into one stronger salvo wave */
+  /** Optional spatial merge radius (m) so tight multi-barrel cannon volleys coalesce into an even taller salvo tsunami */
   coalesceRadius?: number;
-  maxCombinedAmplitude?: number;
 }): void {
-  const wavelength = opts.wavelength ?? 15;
-  const speed = opts.speed ?? 28;
-  const maxRadius = opts.maxRadius ?? 85;
-  const duration = opts.duration ?? Math.max(1.85, maxRadius / speed + 0.55);
+  const amplitude = Number.isFinite(opts.amplitude) ? Math.max(0.15, opts.amplitude) : 0.8;
+  // Scale wavelength naturally with amplitude so extravagant 8m-30m+ waves look like majestic ocean walls (never jagged spikes)
+  const rawWavelength = opts.wavelength ?? 15;
+  const wavelength = Math.max(rawWavelength, amplitude * 3.8 + 5.2);
+  const speed = opts.speed ?? (24 + amplitude * 2.2);
+  const maxRadius = Math.max(opts.maxRadius ?? 85, wavelength * 3.4);
+  const duration = opts.duration ?? Math.max(2.1, maxRadius / Math.max(10, speed) + 0.65);
   const k = (Math.PI * 2) / wavelength;
-  const ringSigma = wavelength * 0.92;
+  const ringSigma = wavelength * 0.94;
 
-  // Coalesce fresh nearby cannonball impacts into one surging salvo wave instead of burning multiple slots!
+  // Coalesce fresh nearby cannonball impacts with ZERO upper cap so multi-barrel salvos stack into massive swells!
   if (opts.coalesceRadius && opts.coalesceRadius > 0) {
     const crSq = opts.coalesceRadius * opts.coalesceRadius;
-    const cap = opts.maxCombinedAmplitude ?? Math.max(opts.amplitude * 1.5, 2.6);
     for (let i = 0; i < activeShockwaves.length; i++) {
       const s = activeShockwaves[i];
-      if (s.age > 0.28) continue;
+      if (s.age > 0.3) continue;
       const dx = opts.x - s.x;
       const dz = opts.z - s.z;
       if (dx * dx + dz * dz <= crSq) {
         s.x += dx * 0.35;
         s.z += dz * 0.35;
-        s.amplitude = Math.min(cap, Math.hypot(s.amplitude, opts.amplitude) * 0.92);
-        s.maxRadius = Math.min(82, Math.max(s.maxRadius, maxRadius) + 3.5);
-        s.k = Math.min(s.k, k);
-        s.ringSigma = Math.max(s.ringSigma, ringSigma);
-        s.speed = Math.max(s.speed, speed);
-        s.duration = Math.max(s.duration, duration);
-        s.age *= 0.45;
+        s.amplitude = Math.hypot(s.amplitude, amplitude) * 0.95;
+        const mergedWl = Math.max((Math.PI * 2) / s.k, wavelength, s.amplitude * 3.8 + 5.2);
+        s.k = (Math.PI * 2) / mergedWl;
+        s.ringSigma = mergedWl * 0.94;
+        s.maxRadius = Math.max(s.maxRadius, maxRadius) + 4.5 + amplitude * 1.4;
+        s.speed = Math.max(s.speed, speed) + amplitude * 0.4;
+        s.duration = Math.max(s.duration, s.maxRadius / Math.max(10, s.speed) + 0.65);
+        s.age *= 0.42;
         return;
       }
     }
@@ -79,14 +81,14 @@ export function triggerOceanShockwave(opts: {
     age: 0,
     duration,
     speed,
-    amplitude: opts.amplitude,
+    amplitude,
     k,
     ringSigma,
     maxRadius,
   };
 
   if (activeShockwaves.length >= MAX_OCEAN_SHOCKWAVES) {
-    // Replace only if the new shockwave is stronger than the weakest active wave (never let tiny ripples evict explosions!)
+    // Replace only if the new shockwave is stronger than the weakest active wave (never let tiny ripples evict tsunamis!)
     let replaceIdx = 0;
     let lowestEnergy = Infinity;
     for (let i = 0; i < activeShockwaves.length; i++) {
@@ -97,7 +99,7 @@ export function triggerOceanShockwave(opts: {
         replaceIdx = i;
       }
     }
-    if (opts.amplitude < lowestEnergy * 0.92) return;
+    if (amplitude < lowestEnergy * 0.92) return;
     activeShockwaves[replaceIdx] = entry;
   } else {
     activeShockwaves.push(entry);
@@ -105,32 +107,32 @@ export function triggerOceanShockwave(opts: {
 }
 
 /**
- * Generates an ocean impact wave scaled directly by cannonball size (radius) AND shot level!
- * - Lv 1 tiny rowboat shot (r=0.25) -> crisp 0.6m splash ripple (27m radius)
- * - Lv 4 Chalupa shot (r=0.53)      -> noticeable 1.03m swell (40m radius)
- * - Lv 10+ Man-o'-War heavy shot    -> heavy 1.6m..2.35m surging wave (58..70m radius), coalescing volleys up to 2.85m!
+ * Generates an UNBOUNDED extravagant ocean wave scaled by cannonball size (radius), shot level, and bullet damage!
+ * No artificial upper limit: higher-level giant cannonballs unleash colossal roaring waves across the sea.
  */
 export function triggerCannonImpactWave(
   x: number,
   z: number,
   projectileRadius: number,
   level: number,
+  damage = 0,
   isHullHit = false
 ): void {
   const safeRadius = Number.isFinite(projectileRadius) ? Math.max(0.2, projectileRadius) : 0.25;
   const safeLevel = Number.isFinite(level) ? Math.max(1, level) : 1;
+  const safeDamage = Number.isFinite(damage) ? Math.max(0, damage) : 0;
 
-  // Normalized projectile caliber (0.0 at Lv1 0.25m -> 1.0 at heavy 0.85m Man-o'-War ball)
-  const sizeNorm = Math.max(0, Math.min(1.3, (safeRadius - 0.22) / 0.63));
-  // Smooth level progression continuing well past Lv 10 heavy shots
-  const levelNorm = Math.min(1.5, Math.pow(Math.max(0, safeLevel - 1) / 11, 0.82));
-  const shotPower = 0.32 + sizeNorm * 0.62 + levelNorm * 0.68;
+  // Uncapped bullet power combining caliber, level, and raw damage
+  const sizePower = Math.max(0.15, (safeRadius - 0.16) / 0.52);
+  const levelPower = Math.max(0, safeLevel - 1) * 0.2;
+  const damagePower = safeDamage / 90;
+  const totalPower = 0.25 + sizePower * 0.62 + levelPower + damagePower * 0.48;
 
-  const hullScale = isHullHit ? 0.68 : 1.0;
-  const amplitude = Math.min(2.35, (0.3 + shotPower * 0.85) * hullScale);
-  const wavelength = (6.2 + shotPower * 4.2) * (isHullHit ? 0.92 : 1.0);
-  const speed = 16.5 + shotPower * 6.5;
-  const maxRadius = (18 + shotPower * 26) * (isHullHit ? 0.78 : 1.0);
+  const hullScale = isHullHit ? 0.72 : 1.0;
+  const amplitude = (0.38 + totalPower * 1.18) * hullScale;
+  const wavelength = (7.2 + totalPower * 3.4) * (isHullHit ? 0.92 : 1.0);
+  const speed = 18.5 + totalPower * 4.4;
+  const maxRadius = (24 + totalPower * 21) * (isHullHit ? 0.8 : 1.0);
 
   triggerOceanShockwave({
     x,
@@ -139,8 +141,42 @@ export function triggerCannonImpactWave(
     speed,
     wavelength,
     maxRadius,
-    coalesceRadius: 8.5 + sizeNorm * 5.0,
-    maxCombinedAmplitude: Math.min(2.85, amplitude * 1.52),
+    coalesceRadius: 9.0 + sizePower * 4.5,
+  });
+}
+
+/**
+ * Generates an UNBOUNDED extravagant skill or ship-explosion ocean tsunami scaled by caster level, ship scale, and damage!
+ */
+export function triggerSkillWave(opts: {
+  x: number;
+  z: number;
+  baseAmplitude: number;
+  level?: number;
+  scale?: number;
+  damage?: number;
+  speedBase?: number;
+  wavelengthBase?: number;
+  maxRadiusBase?: number;
+}): void {
+  const lvl = Math.max(1, opts.level ?? 1);
+  const scl = Math.max(0.8, opts.scale ?? 1);
+  const dmg = Math.max(0, opts.damage ?? 0);
+
+  // Uncapped power multiplier so giant high-level ships trigger truly extravagant waves!
+  const powerMult = 1 + (lvl - 1) * 0.19 + Math.max(0, scl - 1) * 0.48 + dmg / 260;
+  const amplitude = opts.baseAmplitude * powerMult;
+  const wavelength = (opts.wavelengthBase ?? 14) + (powerMult - 1) * 6.8;
+  const speed = (opts.speedBase ?? 26) + (powerMult - 1) * 5.2;
+  const maxRadius = (opts.maxRadiusBase ?? 76) + (powerMult - 1) * 34;
+
+  triggerOceanShockwave({
+    x: opts.x,
+    z: opts.z,
+    amplitude,
+    speed,
+    wavelength,
+    maxRadius,
   });
 }
 
@@ -209,21 +245,118 @@ function makeWave(
   };
 }
 
-// 6 aggressive physically-dispersed directional ocean bands (up to ~5m crest-to-trough in open sea!):
+// 6 aggressive physically-dispersed directional ocean bands tuned for continuous wave-to-wave boat jumping in open sea:
 export const GERSTNER_WAVES: readonly GerstnerWaveSpec[] = [
   // 0. Primary monster trade-wind swell (76m wavelength, phase speed ~15.4 m/s)
-  makeWave(0.857, 0.515, 76, 0.92, 1.85, 122, false),
-  // 1. Secondary cross-swell (50m wavelength, phase speed ~12.4 m/s -> steep pyramid peaks!)
-  makeWave(-0.424, 0.906, 50, 0.62, 1.25, 149, false),
+  makeWave(0.857, 0.515, 76, 0.98, 1.92, 122, false),
+  // 1. Secondary cross-swell (50m wavelength, phase speed ~12.4 m/s -> steep jumping crests!)
+  makeWave(-0.424, 0.906, 50, 0.68, 1.34, 149, false),
   // 2. Deep ocean groundswell (122m wavelength, phase speed ~19.5 m/s -> rolling sea valleys)
   makeWave(-0.883, -0.469, 122, 0.56, 1.05, 96, false),
-  // 3. Aggressive ramp wave A (31m wavelength, phase speed ~9.8 m/s -> snappy jet-ski ramps!)
-  makeWave(0.638, -0.770, 31, 0.34, 0.68, 190, false),
-  // 4. Aggressive wind chop B (20m wavelength, phase speed ~8.0 m/s, fades smoothly near horizon)
-  makeWave(0.951, -0.309, 20, 0.19, 0.36, 239, true),
+  // 3. Aggressive ramp wave A (30m wavelength, phase speed ~9.6 m/s -> crisp rhythmic jump ramps!)
+  makeWave(0.638, -0.770, 30, 0.44, 0.80, 190, false),
+  // 4. Aggressive wind chop B (19m wavelength, phase speed ~7.8 m/s, fades smoothly near horizon)
+  makeWave(0.951, -0.309, 19, 0.23, 0.40, 239, true),
   // 5. Crisp surface bite (13m wavelength, phase speed ~6.4 m/s, fades smoothly near horizon)
-  makeWave(-0.259, -0.966, 13, 0.11, 0.19, 294, true),
+  makeWave(-0.259, -0.966, 13, 0.12, 0.20, 294, true),
 ];
+
+export interface BowWaveSource {
+  id: number;
+  x: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  alive: boolean;
+  isUnderwater: boolean;
+  airborne: boolean;
+  stats: {
+    level: number;
+    effectiveLength: number;
+    hullRadius: number;
+  };
+}
+
+/**
+ * Evaluates physical 3D Kelvin bow waves generated at the front tip of nearby moving ships,
+ * scaled progressively by ship level! Matched 1:1 with the OceanRenderer vertex shader so smaller
+ * boats literally rock and hop over a giant Man-o'-War's bow wake.
+ */
+export function sampleBowWaveContribution(
+  x: number,
+  z: number,
+  time: number,
+  selfShipId: number,
+  ships?: readonly BowWaveSource[]
+): { height: number; slopeX: number; slopeZ: number; velY: number } {
+  if (!ships || ships.length === 0) {
+    return { height: 0, slopeX: 0, slopeZ: 0, velY: 0 };
+  }
+  const t = wrapOceanTime(time);
+  let h = 0;
+  let slopeX = 0;
+  let slopeZ = 0;
+  let velY = 0;
+
+  for (let i = 0; i < ships.length; i++) {
+    const s = ships[i];
+    if (!s.alive || s.isUnderwater || s.id === selfShipId) continue;
+    const spd = Math.hypot(s.vx, s.vz);
+    if (spd < 3.5) continue;
+
+    const airMult = s.airborne ? 0.18 : 1.0;
+    const speedFactor = Math.min(2.4, spd / 14.0) * airMult;
+    const levelPower = 1 + (s.stats.level - 1) * 0.22;
+    const wakeLen = 14 + s.stats.effectiveLength * 1.45 + (s.stats.level - 1) * 2.4;
+
+    const sinY = Math.sin(s.yaw);
+    const cosY = Math.cos(s.yaw);
+    const bowX = s.x + sinY * (s.stats.effectiveLength * 0.48);
+    const bowZ = s.z + cosY * (s.stats.effectiveLength * 0.48);
+
+    const relX = x - bowX;
+    const relZ = z - bowZ;
+    if (relX * relX + relZ * relZ > (wakeLen + 14) * (wakeLen + 14)) continue;
+
+    // Local coordinates relative to bow tip: along = +front / -trailing, across = signed starboard/port
+    const along = relX * sinY + relZ * cosY;
+    if (along > 6.5 || along < -wakeLen) continue;
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const acrossSigned = relX * rightX + relZ * rightZ;
+    const across = Math.abs(acrossSigned);
+    const sideSign = acrossSigned >= 0 ? 1 : -1;
+
+    const trailDist = Math.max(0, -along);
+    const vSlope = Math.min(0.56, 0.36 + (s.stats.level - 1) * 0.014);
+    const armOffset = s.stats.hullRadius * 0.32 + trailDist * vSlope;
+    const dArm = across - armOffset;
+    const armWidth = 2.6 + Math.min(4.8, (s.stats.level - 1) * 0.32) + trailDist * 0.08;
+    const normArm = dArm / armWidth;
+    if (Math.abs(normArm) > 2.5) continue;
+
+    const backFade = Math.max(0, 1 - trailDist / wakeLen);
+    const frontRamp = along > 0 ? Math.exp(-along * along * 0.22) : 1.0;
+    const armEnv = Math.exp(-normArm * normArm) * backFade * frontRamp;
+
+    const bowAmp = (0.28 + Math.pow(levelPower, 0.85) * 0.36) * speedFactor;
+    const wakeK = Math.max(0.32, 0.95 / (1 + (s.stats.level - 1) * 0.06));
+    const phase = dArm * wakeK - t * 2.8;
+    const cosP = Math.cos(phase);
+    const sinP = Math.sin(phase);
+
+    const ampEnv = bowAmp * armEnv;
+    h += cosP * ampEnv;
+
+    const dHdArm = ampEnv * (-wakeK * sinP - (2 * normArm / armWidth) * cosP);
+    slopeX += dHdArm * rightX * sideSign;
+    slopeZ += dHdArm * rightZ * sideSign;
+    velY += ampEnv * 2.8 * sinP;
+  }
+
+  return { height: h, slopeX, slopeZ, velY };
+}
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));

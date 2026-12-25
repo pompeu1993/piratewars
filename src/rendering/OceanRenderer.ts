@@ -11,12 +11,16 @@ import { createOceanDetailTexture } from './OceanTextureGenerator';
 export interface OceanShipWakeInput {
   x: number;
   z: number;
+  yaw: number;
   vx: number;
   vz: number;
   alive: boolean;
   isUnderwater: boolean;
+  airborne: boolean;
   stats: {
+    level: number;
     hullRadius: number;
+    effectiveLength: number;
     maxSpeed: number;
   };
 }
@@ -99,7 +103,8 @@ export class OceanRenderer {
   private readonly maxShockwaves: number;
 
   private readonly islandUniforms: THREE.Vector4[] = [];
-  private readonly shipUniforms: THREE.Vector4[] = [];
+  private readonly shipPosUniforms: THREE.Vector4[] = [];
+  private readonly shipMetaUniforms: THREE.Vector4[] = [];
   private readonly shockPosUniforms: THREE.Vector4[] = [];
   private readonly shockCfgUniforms: THREE.Vector4[] = [];
 
@@ -111,7 +116,17 @@ export class OceanRenderer {
 
   // Reusable scratch buffers for sorting nearest islands/ships/shockwaves with zero GC allocations
   private readonly islandScratch: Array<{ distSq: number; x: number; z: number; r: number }> = [];
-  private readonly shipScratch: Array<{ distSq: number; x: number; z: number; r: number; spd: number }> = [];
+  private readonly shipScratch: Array<{
+    distSq: number;
+    bowX: number;
+    bowZ: number;
+    sinY: number;
+    cosY: number;
+    r: number;
+    spdF: number;
+    lvl: number;
+    len: number;
+  }> = [];
   private readonly shockScratch: Array<{ score: number; sw: OceanShockwave }> = [];
 
   constructor(
@@ -140,7 +155,8 @@ export class OceanRenderer {
       this.islandUniforms.push(new THREE.Vector4(0, 0, 0, 0));
     }
     for (let i = 0; i < this.maxShips; i++) {
-      this.shipUniforms.push(new THREE.Vector4(0, 0, 0, 0));
+      this.shipPosUniforms.push(new THREE.Vector4(0, 0, 0, 1));
+      this.shipMetaUniforms.push(new THREE.Vector4(1, 0, 1, 4));
     }
     for (let i = 0; i < this.maxShockwaves; i++) {
       this.shockPosUniforms.push(new THREE.Vector4(0, 0, 0, 1));
@@ -171,7 +187,8 @@ export class OceanRenderer {
         uFogFar: { value: fogFar },
         uIslands: { value: this.islandUniforms },
         uIslandCount: { value: 0 },
-        uShips: { value: this.shipUniforms },
+        uShipPos: { value: this.shipPosUniforms },   // (bowX, bowZ, sinYaw, cosYaw)
+        uShipMeta: { value: this.shipMetaUniforms }, // (hullRadius, speedFactor, level, effectiveLength)
         uShipCount: { value: 0 },
         uShockPos: { value: this.shockPosUniforms }, // (x, z, frontDist, timeFadeSq)
         uShockCfg: { value: this.shockCfgUniforms }, // (amplitude, k, ringSigma, maxRadius)
@@ -179,12 +196,16 @@ export class OceanRenderer {
       },
       vertexShader: /* glsl */ `
         #define MAX_ISLANDS ${this.maxIslands}
+        #define MAX_SHIPS ${this.maxShips}
         #define MAX_SHOCKWAVES ${this.maxShockwaves}
 
         uniform float uTime;
         uniform vec2 uFocusPos;
         uniform vec4 uIslands[MAX_ISLANDS];
         uniform int uIslandCount;
+        uniform vec4 uShipPos[MAX_SHIPS];
+        uniform vec4 uShipMeta[MAX_SHIPS];
+        uniform int uShipCount;
         uniform vec4 uShockPos[MAX_SHOCKWAVES];
         uniform vec4 uShockCfg[MAX_SHOCKWAVES];
         uniform int uShockCount;
@@ -258,6 +279,70 @@ export class OceanRenderer {
             crestFold = clamp(crestFold + shockFoam, 0.0, 1.0);
           }
 
+          // Add real 3D Kelvin bow waves curling off the front tip of moving ships, evolving with ship level!
+          if (uShipCount > 0) {
+            float bsx = 0.0;
+            float bsz = 0.0;
+            float bowFoam = 0.0;
+            for (int i = 0; i < MAX_SHIPS; i++) {
+              if (i >= uShipCount) break;
+              vec4 sp = uShipPos[i];
+              vec4 sm = uShipMeta[i];
+              float speedF = sm.y;
+              if (speedF > 0.08) {
+                float lvlMinus = max(0.0, sm.z - 1.0);
+                float wakeLen = 14.0 + sm.w * 1.45 + lvlMinus * 2.4;
+                vec2 rel = baseXZ - sp.xy;
+                float maxD = wakeLen + 14.0;
+                if (dot(rel, rel) < maxD * maxD) {
+                  vec2 fwd = vec2(sp.z, sp.w);
+                  vec2 right = vec2(sp.w, -sp.z);
+                  float along = dot(rel, fwd);
+                  if (along < 6.5 && along > -wakeLen) {
+                    float acrossSigned = dot(rel, right);
+                    float across = abs(acrossSigned);
+                    float sideSign = acrossSigned >= 0.0 ? 1.0 : -1.0;
+
+                    float trailDist = max(0.0, -along);
+                    float vSlope = min(0.56, 0.36 + lvlMinus * 0.014);
+                    float armOffset = sm.x * 0.32 + trailDist * vSlope;
+                    float dArm = across - armOffset;
+                    float armWidth = 2.6 + min(4.8, lvlMinus * 0.32) + trailDist * 0.08;
+                    float normArm = dArm / armWidth;
+                    if (abs(normArm) < 2.5) {
+                      float backFade = max(0.0, 1.0 - trailDist / wakeLen);
+                      float frontRamp = along > 0.0 ? exp(-along * along * 0.22) : 1.0;
+                      float armEnv = exp(-normArm * normArm) * backFade * frontRamp;
+
+                      float levelPower = 1.0 + lvlMinus * 0.22;
+                      float bowAmp = (0.28 + pow(levelPower, 0.85) * 0.36) * speedF;
+                      float wakeK = max(0.32, 0.95 / (1.0 + lvlMinus * 0.06));
+                      float phase = dArm * wakeK - uTime * 2.8;
+                      float cosP = cos(phase);
+                      float sinP = sin(phase);
+
+                      // Sculpted prow surge curling right around the tip of the bow!
+                      float prowEnv = exp(-(along * along * 0.14 + across * across / max(2.2, sm.x * sm.x * 1.6)));
+                      float prowSurge = bowAmp * 0.65 * prowEnv;
+
+                      float ampEnv = bowAmp * armEnv;
+                      displaced.y += cosP * ampEnv + prowSurge;
+
+                      float dHdArm = ampEnv * (-wakeK * sinP - (2.0 * normArm / armWidth) * cosP);
+                      bsx += dHdArm * right.x * sideSign;
+                      bsz += dHdArm * right.y * sideSign;
+
+                      float lvlFoamBoost = clamp(0.42 + lvlMinus * 0.07, 0.42, 1.0);
+                      bowFoam = max(bowFoam, clamp((max(0.0, cosP) * armEnv * 0.78 + prowEnv * 0.92) * speedF * lvlFoamBoost, 0.0, 1.0));
+                    }
+                  }
+                }
+              }
+            }
+            surfNormal = normalize(surfNormal + vec3(-bsx, 0.0, -bsz));
+            crestFold = clamp(crestFold + bowFoam, 0.0, 1.0);
+          }
+
           vWorldPos = displaced;
           vNormal = surfNormal;
           vWaveHeight = displaced.y;
@@ -287,7 +372,8 @@ export class OceanRenderer {
         uniform vec3 uFogColor;
         uniform float uFogNear;
         uniform float uFogFar;
-        uniform vec4 uShips[MAX_SHIPS];
+        uniform vec4 uShipPos[MAX_SHIPS];
+        uniform vec4 uShipMeta[MAX_SHIPS];
         uniform int uShipCount;
 
         varying vec3 vWorldPos;
@@ -399,18 +485,57 @@ export class OceanRenderer {
           float beachCollar = 1.0 - smoothstep(-0.2, 1.65, shoreOrganic);
           float shoreFoam = clamp((surfBands * (0.45 + 0.75 * foamLace) + beachCollar * (0.68 + 0.45 * foamLace)), 0.0, 1.0);
 
-          // 6d. Organic hull waterline contact foam around nearby active ships (fast polynomial falloff, no exp/pow!)
+          // 6d. Organic hull waterline foam + level-evolving bow-tip surge & V-wake foam arms!
           float shipFoam = 0.0;
-          if (dist < 135.0 && uShipCount > 0) {
+          if (dist < 165.0 && uShipCount > 0) {
             for (int i = 0; i < MAX_SHIPS; i++) {
               if (i >= uShipCount) break;
-              vec4 sh = uShips[i];
-              float sd = length(vWorldPos.xz - sh.xy) - sh.z;
-              float ringWidth = 2.4 + sh.w * 2.0;
-              float u = clamp(1.0 - max(sd, 0.0) / ringWidth, 0.0, 1.0);
-              float hullBand = u * u * smoothstep(-sh.z * 0.65, 0.15, sd);
-              float intensity = (0.36 + 0.48 * sh.w) * (0.48 + 0.68 * foamLace);
-              shipFoam = max(shipFoam, hullBand * intensity);
+              vec4 sp = uShipPos[i];
+              vec4 sm = uShipMeta[i];
+              vec2 fwd = vec2(sp.z, sp.w);
+              vec2 right = vec2(sp.w, -sp.z);
+              float speedF = sm.y;
+              float lvlMinus = max(0.0, sm.z - 1.0);
+
+              // Hull waterline contact foam around ship body
+              vec2 hullCenter = sp.xy - fwd * (sm.w * 0.48);
+              float sd = length(vWorldPos.xz - hullCenter) - sm.x;
+              float ringWidth = 2.3 + min(2.6, speedF * 1.45) + min(2.0, lvlMinus * 0.14);
+              float uHull = clamp(1.0 - max(sd, 0.0) / ringWidth, 0.0, 1.0);
+              float hullBand = uHull * uHull * smoothstep(-sm.x * 0.65, 0.15, sd);
+              float hullInt = (0.34 + 0.44 * min(1.3, speedF)) * (0.48 + 0.68 * foamLace);
+              shipFoam = max(shipFoam, hullBand * hullInt);
+
+              // Bow-tip curling foam + expanding Kelvin V-wake foam arms evolving with ship level!
+              if (speedF > 0.1) {
+                vec2 rel = vWorldPos.xz - sp.xy;
+                float along = dot(rel, fwd);
+                float wakeLen = 14.0 + sm.w * 1.45 + lvlMinus * 2.4;
+                if (along < 4.5 && along > -wakeLen) {
+                  float across = abs(dot(rel, right));
+                  float trail = max(0.0, -along);
+                  float vSlope = min(0.56, 0.36 + lvlMinus * 0.014);
+                  float armX = sm.x * 0.30 + trail * vSlope;
+                  float bandW = 1.65 + min(3.2, lvlMinus * 0.22) + trail * 0.065;
+                  float armU = clamp(1.0 - abs(across - armX) / bandW, 0.0, 1.0);
+                  float backFade = 1.0 - smoothstep(0.0, wakeLen, trail);
+                  float frontFade = along > 0.0 ? max(0.0, 1.0 - along / 3.2) : 1.0;
+
+                  // Secondary inner V-wake chevron unlocked on higher-level ships (Lv 5+)!
+                  float innerU = 0.0;
+                  if (lvlMinus >= 4.0) {
+                    float innerArm = sm.x * 0.14 + trail * (vSlope * 0.56);
+                    innerU = clamp(1.0 - abs(across - innerArm) / (bandW * 0.72), 0.0, 1.0) * min(1.0, (lvlMinus - 3.0) * 0.22);
+                  }
+
+                  // Bright foamy bow-tip mustache right at the prow!
+                  float prowR = 1.8 + sm.x * 0.55 + min(2.6, lvlMinus * 0.18);
+                  float prowU = clamp(1.0 - length(rel) / prowR, 0.0, 1.0);
+                  float wakeMask = max(max(armU * armU, innerU * innerU) * backFade * frontFade, prowU * prowU * 1.15);
+                  float wakeInt = clamp(0.45 + speedF * 0.42 + lvlMinus * 0.04, 0.0, 1.15) * (0.42 + 0.72 * foamLace);
+                  shipFoam = max(shipFoam, wakeMask * wakeInt);
+                }
+              }
             }
           }
 
@@ -467,11 +592,11 @@ export class OceanRenderer {
     for (let i = 0; i < shockwaves.length; i++) {
       const sw = shockwaves[i];
       const dist = Math.hypot(sw.x - focusX, sw.z - focusZ);
-      if (dist > sw.maxRadius + 240) continue;
+      if (dist > sw.maxRadius + 280) continue;
       const timeFade = Math.max(0, 1 - sw.age / sw.duration);
       const energy = sw.amplitude * timeFade * timeFade;
       if (energy < 0.02) continue;
-      this.shockScratch.push({ score: energy / (1 + dist * 0.014), sw });
+      this.shockScratch.push({ score: energy / (1 + dist * 0.012), sw });
     }
     if (this.shockScratch.length > this.maxShockwaves) {
       this.shockScratch.sort((a, b) => b.score - a.score);
@@ -533,14 +658,24 @@ export class OceanRenderer {
         const dx = s.x - focusX;
         const dz = s.z - focusZ;
         const dSq = dx * dx + dz * dz;
-        if (dSq > 135 * 135) continue;
-        const spdNorm = Math.min(1, Math.hypot(s.vx, s.vz) / Math.max(1, s.stats.maxSpeed));
+        if (dSq > 180 * 180) continue;
+        const sinY = Math.sin(s.yaw);
+        const cosY = Math.cos(s.yaw);
+        const bowX = s.x + sinY * (s.stats.effectiveLength * 0.48);
+        const bowZ = s.z + cosY * (s.stats.effectiveLength * 0.48);
+        const spd = Math.hypot(s.vx, s.vz);
+        const airMult = s.airborne ? 0.18 : 1.0;
+        const spdF = Math.min(2.4, spd / 14.0) * airMult;
         this.shipScratch.push({
           distSq: dSq,
-          x: s.x,
-          z: s.z,
+          bowX,
+          bowZ,
+          sinY,
+          cosY,
           r: s.stats.hullRadius * 0.92,
-          spd: spdNorm,
+          spdF,
+          lvl: s.stats.level,
+          len: s.stats.effectiveLength,
         });
       }
       if (this.shipScratch.length > this.maxShips) {
@@ -549,7 +684,8 @@ export class OceanRenderer {
       const sCount = Math.min(this.maxShips, this.shipScratch.length);
       for (let i = 0; i < sCount; i++) {
         const sh = this.shipScratch[i];
-        this.shipUniforms[i].set(sh.x, sh.z, sh.r, sh.spd);
+        this.shipPosUniforms[i].set(sh.bowX, sh.bowZ, sh.sinY, sh.cosY);
+        this.shipMetaUniforms[i].set(sh.r, sh.spdF, sh.lvl, sh.len);
       }
       u.uShipCount.value = sCount;
     } else {

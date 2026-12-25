@@ -11,6 +11,8 @@ export interface ShipStats {
   hullRadius: number;
   hullCircleOffset: number;
   mass: number;
+  sailArea: number;
+  sailScale: number;
   maxHp: number;
   maxSpeed: number;
   reverseSpeed: number;
@@ -95,12 +97,16 @@ export function computeShipStats(supplies: number): ShipStats {
   const hullCircleOffset = effectiveLength * 0.28;
   const mass = Math.pow(effectiveLength / 3.7, 2.15);
 
-  // Larger ships take noticeably longer to build up speed (heavy warship inertia!)
+  // Larger hulls have heavier inertia (slower acceleration), while larger sails drive higher cruising top speed!
   const sizeRatio = Math.max(1, effectiveLength / 3.7);
+  const baseRigSailArea = tier === 1 ? 5.0 : tier === 2 ? 21.8 : tier === 3 ? 32.7 : 41.3;
+  const sailScale = 1.0 + Math.min(0.45, (level - 1) * 0.025);
+  const sailArea = baseRigSailArea * (visualScale * sailScale) * (visualScale * sailScale);
+
   const maxHp = Math.round(75 + s * 15 + (level - 1) * 18 + (tier - 1) * 35);
-  const maxSpeed = 14.5 + Math.min(7.5, (tier - 1) * 1.4 + Math.log1p(level - 1) * 1.45);
-  const reverseSpeed = maxSpeed * 0.4;
-  const acceleration = Math.max(2.2, 21.5 / Math.pow(sizeRatio, 0.74));
+  const maxSpeed = 12.2 + 4.35 * Math.log1p(sailArea / 4.8);
+  const reverseSpeed = maxSpeed * 0.38;
+  const acceleration = Math.max(1.35, 22.0 / Math.pow(sizeRatio, 1.02));
   const turnSpeed = Math.max(0.72, 2.35 / (1 + Math.max(0, effectiveLength - 4.2) * 0.055));
 
   // Level-driven broadside progression:
@@ -114,8 +120,10 @@ export function computeShipStats(supplies: number): ShipStats {
   const reloadDuration = Math.max(1.15, 2.2 - lvlBonus * 0.1);
 
   const cannonDamage = Math.round(22 + lvlBonus * 6 + s * 1.3);
-  const projectileSpeed = 38 + Math.min(24, lvlBonus * 2.2 + effectiveLength * 0.7);
-  const projectileRadius = Math.min(0.85, 0.25 + lvlBonus * 0.055 + effectiveLength * 0.015);
+  const projectileSpeed = 38 + Math.min(28, lvlBonus * 2.2 + effectiveLength * 0.7);
+  // Cannonballs keep scaling upward with level & hull size with no artificial 0.85 ceiling!
+  const projectileRadius =
+    0.25 + Math.min(0.6, lvlBonus * 0.055) + effectiveLength * 0.016 + Math.max(0, lvlBonus - 9) * 0.024;
   const projectileRange = 46 + lvlBonus * 3.5 + effectiveLength * 2.1;
 
   const magnetRadius = 3.8 + effectiveLength * 0.95;
@@ -133,6 +141,8 @@ export function computeShipStats(supplies: number): ShipStats {
     hullRadius,
     hullCircleOffset,
     mass,
+    sailArea,
+    sailScale,
     maxHp,
     maxSpeed,
     reverseSpeed,
