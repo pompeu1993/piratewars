@@ -152,8 +152,13 @@ export class SkillSystem {
     scene.add(this.root);
   }
 
-  /** Skill 2: Barris de Bombas — drops a minefield of explosive powder barrels behind the ship */
-  triggerBombBarrels(caster: ShipEntity, fromRemote = false): boolean {
+  /** Skill 2: Barris de Bombas — drops a minefield of explosive powder barrels behind the ship or at a dragged sea spot */
+  triggerBombBarrels(
+    caster: ShipEntity,
+    fromRemote = false,
+    aimWorldX?: number,
+    aimWorldZ?: number
+  ): boolean {
     if (!fromRemote) {
       if (!caster.barrelReady) return false;
       caster.barrelCooldown = BARREL_SKILL_CONFIG.cooldownDuration;
@@ -169,13 +174,45 @@ export class SkillSystem {
     const damage = Math.round(72 + caster.stats.level * 18 + caster.stats.tier * 12);
     const blastRadius = BARREL_SKILL_CONFIG.blastRadius + Math.min(5, caster.stats.effectiveLength * 0.16);
 
+    // Support drag-and-drop placement on water within 32m radius (default: deploy behind stern)
+    const hasCustomTarget =
+      typeof aimWorldX === 'number' &&
+      typeof aimWorldZ === 'number' &&
+      Number.isFinite(aimWorldX) &&
+      Number.isFinite(aimWorldZ);
+    let centerX = caster.x - fx * sternDist;
+    let centerZ = caster.z - fz * sternDist;
+    let lineAxisX = rx;
+    let lineAxisZ = rz;
+    let driftDirX = -fx;
+    let driftDirZ = -fz;
+
+    if (hasCustomTarget) {
+      const dx = aimWorldX - caster.x;
+      const dz = aimWorldZ - caster.z;
+      const dist = Math.hypot(dx, dz);
+      const maxDropRange = 32 + caster.stats.effectiveLength * 0.45;
+      if (dist > 1.5) {
+        const clamped = Math.min(maxDropRange, dist);
+        const nx = dx / dist;
+        const nz = dz / dist;
+        centerX = caster.x + nx * clamped;
+        centerZ = caster.z + nz * clamped;
+        // Spread barrels perpendicularly across the aimed drop corridor
+        lineAxisX = -nz;
+        lineAxisZ = nx;
+        driftDirX = nx;
+        driftDirZ = nz;
+      }
+    }
+
     for (let i = 0; i < count; i++) {
       const spreadFrac = count === 1 ? 0 : i / (count - 1) - 0.5; // -0.5..+0.5
       const sideOffset = spreadFrac * (caster.stats.effectiveWidth * 1.45 + 4.8);
-      const backOffset = sternDist + Math.abs(spreadFrac) * 2.2;
+      const backOffset = Math.abs(spreadFrac) * 1.9;
 
-      const bx = caster.x - fx * backOffset + rx * sideOffset;
-      const bz = caster.z - fz * backOffset + rz * sideOffset;
+      const bx = centerX + lineAxisX * sideOffset - driftDirX * backOffset;
+      const bz = centerZ + lineAxisZ * sideOffset - driftDirZ * backOffset;
 
       const group = new THREE.Group();
       const body = new THREE.Mesh(this.barrelBodyGeom, this.barrelWoodMat);
@@ -214,8 +251,8 @@ export class SkillSystem {
         x: bx,
         y: 0,
         z: bz,
-        vx: -fx * 3.8 + rx * spreadFrac * 5.2,
-        vz: -fz * 3.8 + rz * spreadFrac * 5.2,
+        vx: driftDirX * 3.4 + lineAxisX * spreadFrac * 4.5,
+        vz: driftDirZ * 3.4 + lineAxisZ * spreadFrac * 4.5,
         age: 0,
         bobPhase: Math.random() * Math.PI * 2,
         damage,
@@ -227,8 +264,8 @@ export class SkillSystem {
     }
 
     this.events.emit('barrel:dropped', {
-      x: caster.x - fx * sternDist,
-      z: caster.z - fz * sternDist,
+      x: centerX,
+      z: centerZ,
       isPlayer: caster.isPlayer,
     });
 

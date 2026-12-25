@@ -1,25 +1,40 @@
 import { WORLD_CONFIG } from '../config/worldConfig';
+import type { IslandCollider } from '../world/ChunkGenerator';
 import { sampleWave } from '../world/OceanWaveField';
 import { DUTCHMAN_CONFIG, GHOST_MIST_CONFIG, type ShipEntity } from './ShipEntity';
 
 export interface MovementEvents {
   dutchmanSubmerged?: boolean;
   dutchmanEmerged?: boolean;
+  /** Non-zero intensity when a ship lands back into the ocean after jumping off a wave crest */
+  splashImpact?: number;
 }
 
 const TWO_PI = Math.PI * 2;
+const AIR_GRAVITY = 19.8;
+
 function normalizeAngle(a: number): number {
   if (!Number.isFinite(a)) return 0;
   return ((((a + Math.PI) % TWO_PI) + TWO_PI) % TWO_PI) - Math.PI;
 }
 
-export function updateShipMovement(ship: ShipEntity, dt: number, time: number): MovementEvents {
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+export function updateShipMovement(
+  ship: ShipEntity,
+  dt: number,
+  time: number,
+  colliders?: readonly IslandCollider[]
+): MovementEvents {
   const out: MovementEvents = {};
 
   // Visual timers decay even while sinking
   ship.hitFlash = Math.max(0, ship.hitFlash - dt * 4.5);
   ship.growthBounce = Math.max(0, ship.growthBounce - dt * 3.2);
   ship.recoilOffset = Math.max(0, ship.recoilOffset - dt * 4.0);
+  if (ship.jumpCooldown > 0) ship.jumpCooldown = Math.max(0, ship.jumpCooldown - dt);
 
   if (ship.dutchmanCooldown > 0 && ship.dutchmanPhase === 'none') {
     ship.dutchmanCooldown = Math.max(0, ship.dutchmanCooldown - dt);
@@ -46,13 +61,15 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
     ship.dutchmanPhase = 'none';
     ship.ghostMistTimer = 0;
     ship.greekFireBurnTimer = 0;
+    ship.airborne = false;
+    ship.vy = 0;
     // Slow dramatic burning & sinking animation (~5.8 seconds total!)
     ship.sinkProgress = Math.min(1, ship.sinkProgress + dt * 0.17);
     ship.vx *= Math.exp(-dt * 1.8);
     ship.vz *= Math.exp(-dt * 1.8);
     ship.x += ship.vx * dt;
     ship.z += ship.vz * dt;
-    const wave = sampleWave(ship.x, ship.z, time);
+    const wave = sampleWave(ship.x, ship.z, time, colliders);
     const listSide = ship.id % 2 === 0 ? 1 : -1;
     const depthCurve = Math.pow(ship.sinkProgress, 1.45);
     const maxSinkDepth = ship.stats.effectiveLength * 0.95 + 4.0;
@@ -64,18 +81,21 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
 
   // Smoothly interpolate visual scale toward target stats scale
   ship.renderedScale += (ship.stats.visualScale - ship.renderedScale) * (1 - Math.exp(-dt * 7.5));
+  const hullDraft = ship.stats.modelType === 'Rowboat' ? 0.22 * ship.renderedScale : 0.42 * ship.renderedScale;
+  const sizeRatio = Math.max(1, ship.stats.effectiveLength / 3.7);
 
   // Remote-controlled ships (other human captains & non-host bots) get XZ/yaw from the 60Hz Hermite interpolator;
-  // here we compute realistic ocean wave buoyancy, turning bank, and Flying Dutchman vertical curve!
+  // here we compute sheltered Gerstner buoyancy, jet-ski crest hops, and Flying Dutchman curves!
   if (ship.isRemoteControlled) {
-    const wave = sampleWave(ship.x, ship.z, time);
-    const hullDraft = ship.stats.modelType === 'Rowboat' ? 0.22 * ship.renderedScale : 0.42 * ship.renderedScale;
+    const wave = sampleWave(ship.x, ship.z, time, colliders);
     const nfx = Math.sin(ship.yaw);
     const nfz = Math.cos(ship.yaw);
     const nrx = Math.cos(ship.yaw);
     const nrz = -Math.sin(ship.yaw);
 
     if (ship.dutchmanPhase !== 'none') {
+      ship.airborne = false;
+      ship.vy = 0;
       const maxSubmergeDepth = (ship.stats.modelType === 'Rowboat' ? 5.8 : 11.2) * ship.renderedScale;
       if (ship.dutchmanPhase === 'charging') {
         const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.chargeDuration);
@@ -114,32 +134,37 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
     }
 
     ship.dutchmanDepth = 0;
-    ship.y = wave.height - hullDraft;
-    const speedNorm = Math.min(1, Math.hypot(ship.vx, ship.vz) / Math.max(1, ship.stats.maxSpeed));
+    const speed = Math.hypot(ship.vx, ship.vz);
+    const speedNorm = Math.min(1, speed / Math.max(1, ship.stats.maxSpeed));
+    const splash = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
+    if (splash > 0) out.splashImpact = splash;
+
     const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
     const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
-    const turnBank = -ship.angularVel * 0.095 * (0.4 + 0.6 * speedNorm);
-    const targetPitch = -Math.atan(waveFwdSlope) * 0.65;
-    const targetRoll = Math.atan(waveSideSlope) * 0.65 + turnBank;
-    ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * 7));
-    ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7));
+    const turnBank = -ship.angularVel * 0.105 * (0.4 + 0.6 * speedNorm);
+    const targetPitch = ship.airborne
+      ? clamp(-ship.vy * 0.056, -0.34, 0.46)
+      : clamp(-Math.atan(waveFwdSlope) * 0.78, -0.42, 0.42);
+    const targetRoll = clamp(
+      (ship.airborne ? ship.roll * 0.92 : Math.atan(waveSideSlope) * 0.78) + turnBank,
+      -0.48,
+      0.48
+    );
+    ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * 8));
+    ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7.5));
     return out;
   }
 
-  // Flying Dutchman 4-phase sequence (immune throughout):
-  // 1. charging (1.0s): ship stops & bubbles rise
-  // 2. submerging (0.6s): ship dives completely beneath the sea
-  // 3. dashing (0.72s): high-speed underwater dash in chosen direction
-  // 4. emerging (0.68s): explosive breach upward out of the water + AoE impact
+  // Flying Dutchman 4-phase sequence (immune throughout)
   if (ship.dutchmanPhase !== 'none') {
+    ship.airborne = false;
+    ship.vy = 0;
     ship.dutchmanPhaseTimer += dt;
-    const wave = sampleWave(ship.x, ship.z, time);
-    const hullDraft = ship.stats.modelType === 'Rowboat' ? 0.22 * ship.renderedScale : 0.42 * ship.renderedScale;
+    const wave = sampleWave(ship.x, ship.z, time, colliders);
     const maxSubmergeDepth =
       (ship.stats.modelType === 'Rowboat' ? 5.8 : 11.2) * ship.renderedScale;
 
     if (ship.dutchmanPhase === 'charging') {
-      // Ship comes to a crisp halt for 1 second while turning toward dash direction and bubbling
       ship.vx *= Math.exp(-dt * 9.0);
       ship.vz *= Math.exp(-dt * 9.0);
       ship.x += ship.vx * dt;
@@ -151,7 +176,6 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
       const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.chargeDuration);
       ship.dutchmanDepth = t * 0.35;
       ship.y = wave.height - hullDraft - ship.dutchmanDepth;
-      // Subtle ominous tremble as water boils underneath
       ship.pitch = Math.sin(time * 24) * 0.035 + t * 0.08;
       ship.roll = Math.cos(time * 21) * 0.045;
 
@@ -168,10 +192,10 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
       ship.vx *= Math.exp(-dt * 8.0);
       ship.vz *= Math.exp(-dt * 8.0);
       const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.submergeDuration);
-      const eased = t * t; // Accelerating plunge below surface
+      const eased = t * t;
       ship.dutchmanDepth = 0.35 + eased * maxSubmergeDepth;
       ship.y = wave.height - hullDraft - ship.dutchmanDepth;
-      ship.pitch = 0.08 + eased * 0.48; // Nose pitches down into the abyss
+      ship.pitch = 0.08 + eased * 0.48;
       ship.roll *= Math.exp(-dt * 6);
 
       if (ship.dutchmanPhaseTimer >= DUTCHMAN_CONFIG.submergeDuration) {
@@ -206,13 +230,11 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
 
     if (ship.dutchmanPhase === 'emerging') {
       const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.emergeDuration);
-      // Carry dramatic forward momentum out of the breach, slowing smoothly to cruising speed
       ship.vx *= Math.exp(-dt * 3.8);
       ship.vz *= Math.exp(-dt * 3.8);
       ship.x += ship.vx * dt;
       ship.z += ship.vz * dt;
 
-      // Overshoot slightly above waterline on breach peak (t ~ 0.45), then splash back onto waves!
       let verticalOffset: number;
       if (t < 0.48) {
         const u = t / 0.48;
@@ -225,7 +247,6 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
 
       ship.dutchmanDepth = Math.max(0, -verticalOffset);
       ship.y = wave.height - hullDraft + verticalOffset;
-      // Dramatic bow-up breach pitch settling back down onto the waves
       ship.pitch = -Math.sin((1 - t) * Math.PI) * 0.46;
       ship.roll = Math.sin(t * Math.PI * 2) * 0.1;
 
@@ -248,9 +269,10 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
   let fwdSpeed = ship.vx * fx + ship.vz * fz;
   let latSpeed = ship.vx * rx + ship.vz * rz;
 
-  // Steering: nimble even at low speed so aiming feels responsive, crisper underway
+  // Steering: crisp in water, reduced rudder authority while flying airborne off a wave crest!
   const speedNorm = Math.min(1, Math.abs(fwdSpeed) / Math.max(1, ship.stats.maxSpeed));
-  const steerAuthority = 0.65 + 0.35 * speedNorm;
+  const airSteerMult = ship.airborne ? 0.24 : 1.0;
+  const steerAuthority = (0.65 + 0.35 * speedNorm) * airSteerMult;
   const reverseFlip = fwdSpeed < -1.2 ? -1 : 1;
   const targetAngVel = ship.inputSteer * ship.stats.turnSpeed * steerAuthority * reverseFlip;
   ship.angularVel += (targetAngVel - ship.angularVel) * (1 - Math.exp(-dt * 8.0));
@@ -262,31 +284,58 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
   const nrx = Math.cos(ship.yaw);
   const nrz = -Math.sin(ship.yaw);
 
-  // Forward / reverse propulsion: larger ships accelerate slowly and carry heavier water momentum
-  const sizeRatio = Math.max(1, ship.stats.effectiveLength / 3.7);
-  if (ship.inputThrottle > 0.01) {
-    fwdSpeed += ship.inputThrottle * ship.stats.acceleration * dt;
-  } else if (ship.inputThrottle < -0.01) {
-    fwdSpeed += ship.inputThrottle * ship.stats.acceleration * 0.72 * dt;
+  // Forward / reverse propulsion (only bites in water; airborne ships glide freely across troughs!)
+  if (!ship.airborne) {
+    if (ship.inputThrottle > 0.01) {
+      fwdSpeed += ship.inputThrottle * ship.stats.acceleration * dt;
+    } else if (ship.inputThrottle < -0.01) {
+      fwdSpeed += ship.inputThrottle * ship.stats.acceleration * 0.72 * dt;
+    }
   }
 
-  // Water drag decreases slightly for larger hulls so once they build speed they glide with heavy weight
-  const forwardDrag = Math.max(0.38, 1.18 / Math.pow(sizeRatio, 0.42));
+  // Water drag vs low midair aerodynamic drag
+  const forwardDrag = ship.airborne
+    ? 0.14
+    : Math.max(0.38, 1.18 / Math.pow(sizeRatio, 0.42));
+  const lateralDrag = ship.airborne ? 0.25 : 4.2;
   fwdSpeed *= Math.exp(-dt * forwardDrag);
-  latSpeed *= Math.exp(-dt * 4.5);
+  latSpeed *= Math.exp(-dt * lateralDrag);
 
-  // Clamp top speeds (Phantom Mist gives an ethereal speed boost)
+  // Clamp top speeds (allow slight surfing overspeed down steep wave faces!)
   const effectiveMaxSpeed = ship.isGhostMistActive
     ? ship.stats.maxSpeed * GHOST_MIST_CONFIG.speedMultiplier
     : ship.stats.maxSpeed;
-  if (fwdSpeed > effectiveMaxSpeed) {
-    fwdSpeed += (effectiveMaxSpeed - fwdSpeed) * (1 - Math.exp(-dt * 6));
+  const surfCap = effectiveMaxSpeed * 1.24;
+  if (fwdSpeed > surfCap) {
+    fwdSpeed += (surfCap - fwdSpeed) * (1 - Math.exp(-dt * 5));
+  } else if (!ship.airborne && fwdSpeed > effectiveMaxSpeed) {
+    fwdSpeed += (effectiveMaxSpeed - fwdSpeed) * (1 - Math.exp(-dt * 3.2));
   } else if (fwdSpeed < -ship.stats.reverseSpeed) {
     fwdSpeed += (-ship.stats.reverseSpeed - fwdSpeed) * (1 - Math.exp(-dt * 6));
   }
 
   ship.vx = nfx * fwdSpeed + nrx * latSpeed;
   ship.vz = nfz * fwdSpeed + nrz * latSpeed;
+
+  // Sample sheltered Gerstner wave field at ship position
+  const wave = sampleWave(ship.x, ship.z, time, colliders);
+
+  // Dead-in-the-Water Physical Wave Push & Downhill Surfing!
+  // Steep open-ocean swells physically slide & shove boats down wave faces (calmer near sheltered islands!)
+  if (!ship.airborne && !ship.isGhostMistActive) {
+    const massMobility = 1 / Math.pow(Math.max(0.75, ship.stats.mass), 0.28);
+    const wavePush = 16.5 * massMobility * wave.shelter;
+    // Gravity slides the hull down the tilted water surface (-slope)
+    ship.vx -= wave.slopeX * wavePush * dt;
+    ship.vz -= wave.slopeZ * wavePush * dt;
+    // Subtle orbital crest surge in the primary swell direction when riding near wave peaks
+    if (wave.height > 0.35) {
+      const surge = Math.min(1.5, wave.height) * 1.35 * massMobility * wave.shelter * dt;
+      ship.vx += 0.857 * surge;
+      ship.vz += 0.515 * surge;
+    }
+  }
+
   ship.x += ship.vx * dt;
   ship.z += ship.vz * dt;
 
@@ -303,25 +352,119 @@ export function updateShipMovement(ship: ShipEntity, dt: number, time: number): 
     ship.vx += inX * pushAccel;
     ship.vz += inZ * pushAccel;
     if (distFromCenter > arenaHard) {
-      ship.x = (ship.x * invD) * arenaHard;
-      ship.z = (ship.z * invD) * arenaHard;
+      ship.x = ship.x * invD * arenaHard;
+      ship.z = ship.z * invD * arenaHard;
     }
   }
 
-  // Analytic wave buoyancy + turning bank angle
-  const wave = sampleWave(ship.x, ship.z, time);
-  const hullDraft = ship.stats.modelType === 'Rowboat' ? 0.22 * ship.renderedScale : 0.42 * ship.renderedScale;
-  ship.y = wave.height - hullDraft;
+  // Dead-in-the-Water Jet-Ski Wave-Crest Launch, Airborne Hangtime & Splashdown!
+  const speed = Math.hypot(ship.vx, ship.vz);
+  const splash = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
+  if (splash > 0) out.splashImpact = splash;
 
+  // Dynamic pitch & roll: aggressive swell tilting in water, heroic nose-up jet-ski arc in midair!
   const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
   const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
-  const accelPitch = -ship.inputThrottle * 0.055;
-  const turnBank = -ship.angularVel * 0.095 * (0.4 + 0.6 * speedNorm);
+  const accelPitch = !ship.airborne ? -ship.inputThrottle * 0.065 : 0;
+  const turnBank = -ship.angularVel * 0.11 * (0.4 + 0.6 * speedNorm);
 
-  const targetPitch = -Math.atan(waveFwdSlope) * 0.65 + accelPitch;
-  const targetRoll = Math.atan(waveSideSlope) * 0.65 + turnBank;
-  ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * 7));
-  ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7));
+  const targetPitch = ship.airborne
+    ? clamp(-ship.vy * 0.056, -0.34, 0.46)
+    : clamp(-Math.atan(waveFwdSlope) * 0.82 + accelPitch, -0.44, 0.44);
+  const targetRoll = clamp(
+    (ship.airborne ? ship.roll * 0.94 : Math.atan(waveSideSlope) * 0.82) + turnBank,
+    -0.5,
+    0.5
+  );
+
+  ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * (ship.airborne ? 6.5 : 8.5)));
+  ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7.5));
 
   return out;
+}
+
+/**
+ * Simulates spring-buoyancy + Dead-in-the-Water jet-ski crest launches & splashdowns.
+ * Returns splash impact intensity (> 0) on landing from a jump.
+ */
+function stepVerticalWaveJump(
+  ship: ShipEntity,
+  wave: { height: number; slopeX: number; slopeZ: number; velY: number; shelter: number },
+  hullDraft: number,
+  sizeRatio: number,
+  speed: number,
+  speedNorm: number,
+  dt: number
+): number {
+  const waterlineY = wave.height - hullDraft;
+  // Exact kinematic vertical velocity of the wave surface underneath the moving hull: dh/dt + v . grad(h)
+  const rampVelY = wave.velY + ship.vx * wave.slopeX + ship.vz * wave.slopeZ;
+
+  // First frame initialization guard
+  if (!ship.airborne && Math.abs(ship.y - waterlineY) > 7.5) {
+    ship.y = waterlineY;
+    ship.vy = 0;
+    return 0;
+  }
+
+  if (ship.airborne) {
+    ship.airTime += dt;
+    ship.vy -= AIR_GRAVITY * dt;
+    ship.y += ship.vy * dt;
+
+    // Splashdown back into the ocean!
+    if (ship.y <= waterlineY && ship.vy < 0) {
+      const impact = Math.abs(ship.vy - rampVelY);
+      const hadRealAir = ship.airTime > 0.15;
+      ship.airborne = false;
+      ship.airTime = 0;
+      ship.jumpCooldown = 0.52;
+      // Plunge slightly below waterline then bounce smoothly via spring buoyancy
+      ship.y = waterlineY - Math.min(0.45, impact * 0.04);
+      ship.vy = -Math.min(3.2, impact * 0.24);
+      if (hadRealAir && impact > 3.5) {
+        return clamp(impact * 0.21, 0.7, 2.0);
+      }
+    }
+    return 0;
+  }
+
+  // In water: buoyant spring-damper follows rolling swells tightly while preserving upward climb momentum
+  const dy = waterlineY - ship.y;
+  const accelY = dy * 46.0 + (rampVelY - ship.vy) * 7.8;
+  ship.vy += accelY * dt;
+  ship.y += ship.vy * dt;
+
+  // Jet-ski crest launch check!
+  // Fires when moving briskly across a tall open-ocean crest and the wave drops away under the hull
+  if (
+    ship.jumpCooldown <= 0 &&
+    wave.shelter > 0.38 &&
+    speed > 4.8 &&
+    wave.height > 0.34 &&
+    ship.vy > 1.8 &&
+    ship.vy > rampVelY + 1.15
+  ) {
+    // Nimble Rowboats & Sloops catch lively jet-ski air; colossal Man-o'-Wars make heavy dramatic hops!
+    const agility = clamp(1.32 / Math.pow(sizeRatio, 0.38), 0.52, 1.38);
+    const launchVy = clamp(
+      (ship.vy * 1.12 + (2.3 + speedNorm * 3.9) * wave.shelter) * agility,
+      4.2,
+      10.8
+    );
+    ship.airborne = true;
+    ship.airTime = 0;
+    ship.vy = launchVy;
+    ship.y = Math.max(ship.y, waterlineY + 0.08);
+    // Subtle forward jet-ski lip kick on takeoff!
+    if (!ship.isRemoteControlled) {
+      const fx = Math.sin(ship.yaw);
+      const fz = Math.cos(ship.yaw);
+      const hopBoost = 1.45 * agility * wave.shelter;
+      ship.vx += fx * hopBoost;
+      ship.vz += fz * hopBoost;
+    }
+  }
+
+  return 0;
 }

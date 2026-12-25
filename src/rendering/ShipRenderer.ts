@@ -4,6 +4,7 @@ import type { AssetManager } from '../core/AssetManager';
 import { drawFlagOnCanvas } from '../core/FlagGenerator';
 import { shipStyleSignature } from '../core/ShipStyle';
 import type { ShipEntity } from '../simulation/ShipEntity';
+import type { IslandCollider } from '../world/ChunkGenerator';
 import { getWaveHeight } from '../world/OceanWaveField';
 import { buildShipCrew, type ShipCrewResult } from './ShipCrewBuilder';
 import { buildShipSailRig, type SailRigResult } from './ShipSailBuilder';
@@ -70,7 +71,8 @@ export class ShipRenderer {
     playerShip: ShipEntity | null,
     camera: THREE.Camera,
     time: number,
-    hideAimIndicator = false
+    hideAimIndicator = false,
+    colliders?: readonly IslandCollider[]
   ): void {
     this.aliveIds.clear();
     const refX = playerShip ? playerShip.x : camera.position.x;
@@ -100,7 +102,7 @@ export class ShipRenderer {
       const dx = ship.x - refX;
       const dz = ship.z - refZ;
       const distSq = dx * dx + dz * dz;
-      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator, distSq);
+      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator, distSq, colliders);
     }
 
     // Remove visuals for despawned ships
@@ -420,7 +422,8 @@ export class ShipRenderer {
     camera: THREE.Camera,
     time: number,
     hideAimIndicator: boolean,
-    distSq: number
+    distSq: number,
+    colliders?: readonly IslandCollider[]
   ): void {
     // Distance frustum/fog culling: completely hide & skip work for ships hidden past horizon fog!
     if (!ship.isPlayer && distSq > this.shipCullDistSq) {
@@ -532,9 +535,9 @@ export class ShipRenderer {
     // Hide hull while deep underwater during dash; keep ghostly surface ring tracking its position
     vis.hullPivot.visible = ship.dutchmanPhase !== 'dashing';
 
-    // Scale waterline ring to hull footprint (stays on ocean surface even when submerged!)
+    // Scale waterline ring to hull footprint (stays on ocean surface even when airborne or submerged!)
     const ringRadius = Math.max(ship.stats.effectiveWidth, ship.stats.effectiveLength) * 0.56;
-    const waveSurfaceY = getWaveHeight(ship.x, ship.z, time);
+    const waveSurfaceY = getWaveHeight(ship.x, ship.z, time, colliders);
     vis.ringMesh.position.y = waveSurfaceY - ship.y + 0.18;
     const ringMat = vis.ringMesh.material as THREE.MeshBasicMaterial;
     if (ship.isGhostMistActive) {
@@ -570,15 +573,29 @@ export class ShipRenderer {
       }
     }
 
-    // Position player broadside aim indicator on active lateral side (cached materials, zero traverse!)
+    // Position player cannon aim indicator (follows nearest enemy on mobile, lateral broadside on desktop!)
     if (vis.aimIndicator) {
       vis.aimIndicator.visible = !hideAimIndicator && ship.alive && !ship.isDutchmanActive && !ship.isGhostMistActive;
-      const xOff = ship.stats.effectiveWidth * 0.55 * ship.aimSide;
-      vis.aimIndicator.position.set(xOff, 0.2, 0);
       const aimScale = 0.82 + ship.stats.effectiveLength * 0.065;
-      vis.aimIndicator.scale.set(aimScale * ship.aimSide, aimScale, aimScale);
-      const aimHex = ship.isReloading ? 0xff8a65 : 0xfff59d;
-      const aimOp = ship.isReloading ? 0.3 : 0.75;
+      if (ship.aimOverrideYaw !== null) {
+        // Local +X points along world (yaw + PI/2); rotate smoothly so chevron points straight at locked enemy!
+        const relAngle = ship.aimOverrideYaw - ship.yaw - Math.PI * 0.5;
+        const offsetDist = ship.stats.effectiveWidth * 0.52;
+        vis.aimIndicator.position.set(
+          Math.cos(relAngle) * offsetDist,
+          waveSurfaceY - ship.y + 0.24,
+          -Math.sin(relAngle) * offsetDist
+        );
+        vis.aimIndicator.rotation.set(0, relAngle, 0);
+        vis.aimIndicator.scale.set(aimScale, aimScale, aimScale);
+      } else {
+        const xOff = ship.stats.effectiveWidth * 0.55 * ship.aimSide;
+        vis.aimIndicator.position.set(xOff, waveSurfaceY - ship.y + 0.24, 0);
+        vis.aimIndicator.rotation.set(0, 0, 0);
+        vis.aimIndicator.scale.set(aimScale * ship.aimSide, aimScale, aimScale);
+      }
+      const aimHex = ship.isReloading ? 0xff8a65 : ship.aimOverrideYaw !== null ? 0x64ffda : 0xfff59d;
+      const aimOp = ship.isReloading ? 0.3 : 0.78;
       for (let i = 0; i < vis.aimMaterials.length; i++) {
         vis.aimMaterials[i].color.setHex(aimHex);
         vis.aimMaterials[i].opacity = aimOp;

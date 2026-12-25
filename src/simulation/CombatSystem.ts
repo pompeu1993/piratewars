@@ -111,10 +111,11 @@ export class CombatSystem {
   }
 
   /** Replays a remote captain's or remote bot's broadside with half-RTT lag compensation! */
-  spawnRemoteBroadside(ship: ShipEntity, side: -1 | 1, lagCompSec = 0): void {
+  spawnRemoteBroadside(ship: ShipEntity, side: -1 | 1, lagCompSec = 0, overrideYaw?: number): void {
     if (!ship.alive) return;
     ship.aimSide = side;
     const broadside = ship.getBroadsideDir(side);
+    const baseYaw = typeof overrideYaw === 'number' && Number.isFinite(overrideYaw) ? overrideYaw : broadside.yaw;
     const fx = Math.sin(ship.yaw);
     const fz = Math.cos(ship.yaw);
 
@@ -136,7 +137,7 @@ export class CombatSystem {
       const barrelFrac = barrels === 1 ? 0 : b / (barrels - 1) - 0.5;
       const alongHull = barrelFrac * 0.36 * ship.stats.effectiveLength;
       const spreadYaw = barrels === 1 ? 0 : barrelFrac * 0.075;
-      const shotYaw = broadside.yaw + spreadYaw;
+      const shotYaw = baseYaw + spreadYaw;
       const dirX = Math.sin(shotYaw);
       const dirZ = Math.cos(shotYaw);
 
@@ -192,9 +193,10 @@ export class CombatSystem {
   }
 
   private fireCannon(ship: ShipEntity): void {
-    // Broadside-only firing: shots exit perpendicularly from Port (+1) or Starboard (-1) gunwale
+    // Broadside gunwale launch; on mobile aimOverrideYaw aims cannons directly at the nearest enemy ship!
     const side = ship.aimSide;
     const broadside = ship.getBroadsideDir(side);
+    const baseShotYaw = ship.aimOverrideYaw ?? broadside.yaw;
     const fx = Math.sin(ship.yaw);
     const fz = Math.cos(ship.yaw);
 
@@ -223,7 +225,7 @@ export class CombatSystem {
 
       // Tiny authentic spread on multi-barrel broadsides so multiple balls are visibly distinct
       const spreadYaw = barrels === 1 ? 0 : (b / (barrels - 1) - 0.5) * 0.075 + (Math.random() - 0.5) * 0.025;
-      const shotYaw = broadside.yaw + spreadYaw;
+      const shotYaw = baseShotYaw + spreadYaw;
       const dirX = Math.sin(shotYaw);
       const dirZ = Math.cos(shotYaw);
 

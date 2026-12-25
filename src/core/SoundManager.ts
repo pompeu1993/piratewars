@@ -65,6 +65,7 @@ export class SoundManager {
   private lastPlayerCannonTime = 0;
   private lastBotCannonTime = 0;
   private lastExplosionTime = 0;
+  private lastSplashTime = 0;
   private heavyShotCounter = 0;
   public muted = false;
 
@@ -187,6 +188,12 @@ export class SoundManager {
       const dist = this.distanceTo(e.x, e.z);
       const gain = 0.42 * Math.max(e.isPlayer ? 0.55 : 0, this.distanceGainFromDist(dist, 180));
       if (gain > 0.015) this.playGreekFireBurst(gain, e.x, e.z);
+    });
+
+    events.on('water:splash', (e) => {
+      const dist = this.distanceTo(e.x, e.z);
+      const gain = 0.24 * Math.min(1.4, Math.max(0.5, e.scale)) * this.distanceGainFromDist(dist, 95);
+      if (gain > 0.025) this.playWaterSplash(gain, e.x, e.z, e.scale);
     });
   }
 
@@ -761,6 +768,16 @@ export class SoundManager {
     osc.start(now);
     osc.stop(now + 0.5);
     this.playNoiseBurst(0.5, volume * 0.75, 1150, this.computePan(x, z));
+  }
+
+  private playWaterSplash(volume: number, x: number, z: number, scale: number): void {
+    if (this.muted || !this.ctx || !this.sfxBus || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSplashTime < 0.14) return;
+    this.lastSplashTime = now;
+    const dur = Math.min(0.45, 0.22 + scale * 0.1);
+    const cutoff = Math.min(1400, 680 + scale * 320);
+    this.playNoiseBurst(dur, Math.min(0.32, volume), cutoff, this.computePan(x, z));
   }
 
   private playNoiseBurst(duration: number, volume: number, cutoffHz: number, pan = 0): void {

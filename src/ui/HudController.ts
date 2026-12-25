@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
+import type { AimableSkillId } from '../rendering/SkillAimPreview';
 
 function escapeHtml(text: string): string {
   return text
@@ -32,6 +33,15 @@ export interface HudCallbacks {
   onUseGhostMist: () => void;
   onBuyGreekFire: () => boolean;
   onUseGreekFire: () => void;
+  onSkillDragStart: (skill: AimableSkillId, clientX: number, clientY: number) => void;
+  onSkillDragMove: (skill: AimableSkillId, clientX: number, clientY: number, cancelled: boolean) => void;
+  onSkillDragEnd: (
+    skill: AimableSkillId,
+    clientX: number,
+    clientY: number,
+    dragged: boolean,
+    cancelled: boolean
+  ) => void;
   onTouchJoystick: (active: boolean, x: number, y: number) => void;
   onTouchFire: (held: boolean) => void;
   onTouchFlipSide: () => void;
@@ -109,6 +119,8 @@ export class HudController {
   private readonly leaderDist: HTMLSpanElement;
   private readonly humanTrackers: HumanTrackerSlot[] = [];
   private readonly toastEl: HTMLDivElement;
+  private readonly skillCancelZone: HTMLDivElement;
+  private readonly skillDragGhost: HTMLDivElement;
   private readonly touchFireBtn: HTMLButtonElement;
   private readonly touchSideBtn: HTMLButtonElement;
   private readonly mobileMuteBtn: HTMLButtonElement;
@@ -125,6 +137,15 @@ export class HudController {
   private rankingCollapsed = false;
   private joyTouchId: number | null = null;
   private fireTouchId: number | null = null;
+  private activeSkillDrag: {
+    skill: AimableSkillId;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragged: boolean;
+    cancelled: boolean;
+    btn: HTMLButtonElement;
+  } | null = null;
   private toastTimeout: number | null = null;
   private lastRankingSignature = '';
   private wasPlayerLeader = false;
@@ -418,6 +439,9 @@ export class HudController {
 
       <div class="hud-toast" data-el="toast"></div>
 
+      <div class="skill-cancel-zone" data-el="skillCancelZone">✕ Solte aqui para cancelar</div>
+      <div class="skill-drag-ghost" data-el="skillDragGhost"></div>
+
       <div class="overlay-screen" data-el="loadingScreen">
         <div class="overlay-card">
           <div class="overlay-title">PIRATES WARS</div>
@@ -519,6 +543,8 @@ export class HudController {
       });
     }
     this.toastEl = q('toast');
+    this.skillCancelZone = q('skillCancelZone');
+    this.skillDragGhost = q('skillDragGhost');
     this.touchFireBtn = q('touchFireBtn');
     this.touchSideBtn = q('touchSideBtn');
     this.mobileMuteBtn = q('mobileMuteBtn');
@@ -580,26 +606,11 @@ export class HudController {
       if (callbacks.onBuyGreekFire()) this.setGrimoireOpen(false);
     });
 
-    this.dutchmanSkillBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      callbacks.onUseDutchman();
-    });
-    this.barrelSkillBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      callbacks.onUseBarrel();
-    });
-    this.mortarSkillBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      callbacks.onUseMortar();
-    });
-    this.ghostSkillBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      callbacks.onUseGhostMist();
-    });
-    this.greekSkillBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      callbacks.onUseGreekFire();
-    });
+    this.bindDraggableSkill(this.dutchmanSkillBtn, 'dutchman', '🌊', callbacks);
+    this.bindDraggableSkill(this.barrelSkillBtn, 'barrel', '💣', callbacks);
+    this.bindDraggableSkill(this.mortarSkillBtn, 'mortar', '🎯', callbacks);
+    this.bindDraggableSkill(this.ghostSkillBtn, 'ghost', '👻', callbacks);
+    this.bindDraggableSkill(this.greekSkillBtn, 'greek', '🔥', callbacks);
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Escape' && this.grimoireOpen) {
@@ -645,11 +656,117 @@ export class HudController {
     if (!visible) {
       this.setGrimoireOpen(false);
       this.hideGameOver();
+      this.cancelActiveSkillDrag();
       this.leaderTracker.classList.remove('visible');
       for (let i = 0; i < this.humanTrackers.length; i++) {
         this.humanTrackers[i].el.classList.remove('visible');
       }
     }
+  }
+
+  private cancelActiveSkillDrag(): void {
+    if (!this.activeSkillDrag) return;
+    this.activeSkillDrag.btn.classList.remove('dragging');
+    this.activeSkillDrag = null;
+    this.skillCancelZone.classList.remove('visible', 'hovered');
+    this.skillDragGhost.classList.remove('visible', 'cancelled');
+  }
+
+  /** Unified drag-and-drop skill aiming (touch + mouse): drag onto sea to move 3D prediction shadow, release to cast! */
+  private bindDraggableSkill(
+    btn: HTMLButtonElement,
+    skill: AimableSkillId,
+    iconText: string,
+    callbacks: HudCallbacks
+  ): void {
+    const isInsideCancel = (cx: number, cy: number): boolean => {
+      const r = this.skillCancelZone.getBoundingClientRect();
+      return cx >= r.left - 18 && cx <= r.right + 18 && cy >= r.top - 18 && cy <= r.bottom + 18;
+    };
+
+    const updateGhost = (cx: number, cy: number, cancelled: boolean) => {
+      const yOff = this.isCompactTouch ? -34 : 0;
+      this.skillDragGhost.style.transform = `translate3d(${cx.toFixed(1)}px, ${(cy + yOff).toFixed(1)}px, 0) translate(-50%, -50%)`;
+      this.skillDragGhost.classList.toggle('cancelled', cancelled);
+      this.skillCancelZone.classList.toggle('hovered', cancelled);
+    };
+
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.classList.contains('cooldown') || btn.classList.contains('active')) return;
+      if (this.activeSkillDrag) return;
+
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic pointers
+      }
+
+      btn.classList.add('dragging');
+      this.activeSkillDrag = {
+        skill,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        dragged: false,
+        cancelled: false,
+        btn,
+      };
+
+      this.skillCancelZone.classList.add('visible');
+      this.skillCancelZone.classList.remove('hovered');
+      this.skillDragGhost.textContent = iconText;
+      this.skillDragGhost.className = `skill-drag-ghost visible skill-${skill}`;
+      updateGhost(e.clientX, e.clientY, false);
+      callbacks.onSkillDragStart(skill, e.clientX, e.clientY);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      const drag = this.activeSkillDrag;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!drag.dragged && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) >= 14) {
+        drag.dragged = true;
+      }
+      const cancelled = isInsideCancel(e.clientX, e.clientY);
+      drag.cancelled = cancelled;
+      updateGhost(e.clientX, e.clientY, cancelled);
+      callbacks.onSkillDragMove(drag.skill, e.clientX, e.clientY, cancelled);
+    });
+
+    const finishDrag = (e: PointerEvent, forceCancel: boolean) => {
+      const drag = this.activeSkillDrag;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      try {
+        if (btn.hasPointerCapture(e.pointerId)) {
+          btn.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+
+      const cancelled = forceCancel || drag.cancelled || isInsideCancel(e.clientX, e.clientY);
+      const dragged = drag.dragged;
+      const skillId = drag.skill;
+
+      btn.classList.remove('dragging');
+      this.activeSkillDrag = null;
+      this.skillCancelZone.classList.remove('visible', 'hovered');
+      this.skillDragGhost.classList.remove('visible', 'cancelled');
+
+      callbacks.onSkillDragEnd(skillId, e.clientX, e.clientY, dragged, cancelled);
+    };
+
+    btn.addEventListener('pointerup', (e) => finishDrag(e, false));
+    btn.addEventListener('pointercancel', (e) => finishDrag(e, true));
+    // Prevent native click from falling through to canvas after pointer release
+    btn.addEventListener('click', (e) => e.stopPropagation());
   }
 
   setMutedIcon(muted: boolean): void {

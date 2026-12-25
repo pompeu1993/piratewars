@@ -105,8 +105,12 @@ export class ShipEntity {
   public yaw: number;
   public angularVel = 0;
 
-  // Derived visual orientation (updated from waves + movement)
+  // Derived visual orientation & Dead-in-the-Water vertical jet-ski jump physics
   public y = 0;
+  public vy = 0;
+  public airborne = false;
+  public airTime = 0;
+  public jumpCooldown = 0;
   public pitch = 0;
   public roll = 0;
 
@@ -154,6 +158,8 @@ export class ShipEntity {
   // Weapon state (broadside-only cadence + reload)
   /** Active lateral firing side: +1 = Port (left / +X local), -1 = Starboard (right / -X local) */
   public aimSide: -1 | 1 = -1;
+  /** Mobile auto-aim cannon yaw pointing directly at nearest enemy ship (null on desktop broadsides) */
+  public aimOverrideYaw: number | null = null;
   public ammoInSalvo: number;
   public shotCooldown = 0; // Time until next cadence shot
   public reloadTimer = 0; // > 0 means currently reloading

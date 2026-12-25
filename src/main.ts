@@ -12,6 +12,7 @@ import { OceanRenderer } from './rendering/OceanRenderer';
 import { SceneManager } from './rendering/SceneManager';
 import { OverboardCrewManager } from './rendering/ShipCrewBuilder';
 import { ShipRenderer } from './rendering/ShipRenderer';
+import { SkillAimPreview, type AimableSkillId, type SkillAimState } from './rendering/SkillAimPreview';
 import { VfxManager } from './rendering/VfxManager';
 import { AISystem } from './simulation/AISystem';
 import { CollisionSystem } from './simulation/CollisionSystem';
@@ -32,7 +33,12 @@ import { HudController } from './ui/HudController';
 import { ShipyardScreen } from './ui/ShipyardScreen';
 import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
-import { wrapOceanTime } from './world/OceanWaveField';
+import {
+  clearOceanShockwaves,
+  triggerOceanShockwave,
+  updateOceanShockwaves,
+  wrapOceanTime,
+} from './world/OceanWaveField';
 import { WhirlpoolSystem } from './world/WhirlpoolSystem';
 import { WorldChunkManager } from './world/WorldChunkManager';
 
@@ -71,6 +77,8 @@ async function bootstrap(): Promise<void> {
   let spawnOriginZ = 0;
   let hasAutoRelocatedNearHumans = false;
   let lastTouchAimHeld = false;
+  let activeSkillAim: SkillAimState | null = null;
+  let skillAimPreview: SkillAimPreview | null = null;
 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
@@ -98,7 +106,7 @@ async function bootstrap(): Promise<void> {
       if (!shooter || !shooter.alive) return;
       const side: -1 | 1 = pkt.subKind === 1 ? 1 : -1;
       const halfRttSec = mp.rttMs > 0 ? (mp.rttMs * 0.5) / 1000 : 0.03;
-      combat.spawnRemoteBroadside(shooter, side, halfRttSec);
+      combat.spawnRemoteBroadside(shooter, side, halfRttSec, pkt.a1);
     },
     onRemoteDamageReq: (pkt: CombatPacket) => {
       if (gameMode !== 'playing') return;
@@ -158,7 +166,13 @@ async function bootstrap(): Promise<void> {
           isPlayer: false,
         });
       } else if (pkt.subKind === NetSkillId.BARRELS) {
-        skills.triggerBombBarrels(caster, true);
+        const hasDropPos = Math.abs(pkt.x) > 0.01 || Math.abs(pkt.z) > 0.01;
+        skills.triggerBombBarrels(
+          caster,
+          true,
+          hasDropPos ? pkt.x : undefined,
+          hasDropPos ? pkt.z : undefined
+        );
       } else if (pkt.subKind === NetSkillId.MORTAR) {
         skills.triggerMortarBarrage(caster, pkt.x, pkt.z, true);
       } else if (pkt.subKind === NetSkillId.GHOST_MIST) {
@@ -275,16 +289,57 @@ async function bootstrap(): Promise<void> {
     return null;
   }
 
-  function triggerPlayerDutchman(): void {
+  function screenToOceanWorld(clientX: number, clientY: number): { x: number; z: number } | null {
+    const rect = sceneManager.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    // Slight upward finger offset on touch devices so the thumb never blocks the 3D prediction shadow!
+    const effY = sceneManager.isTouchDevice ? clientY - 34 : clientY;
+    pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((effY - rect.top) / rect.height) * 2 + 1
+    );
+    raycaster.setFromCamera(pointerNdc, sceneManager.camera);
+    if (raycaster.ray.intersectPlane(oceanPlane, cursorWorld)) {
+      return { x: cursorWorld.x, z: cursorWorld.z };
+    }
+    return null;
+  }
+
+  /** Finds the nearest alive targetable enemy ship (used for mobile auto-aim cannons & quick-tap skills) */
+  function findNearestEnemyShip(origin: ShipEntity, maxDist = 260): ShipEntity | null {
+    let best: ShipEntity | null = null;
+    let bestDistSq = maxDist * maxDist;
+    for (let i = 0; i < ships.length; i++) {
+      const s = ships[i];
+      if (!s.alive || s.id === origin.id || s.isUntouchable) continue;
+      const dx = s.x - origin.x;
+      const dz = s.z - origin.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  function triggerPlayerDutchman(overrideYaw?: number): void {
     if (gameMode !== 'playing' || !playerShip || !playerShip.dutchmanReady) return;
 
-    let dirYaw = playerShip.yaw;
-    const aim = sampleCursorOnOcean();
-    if (aim) {
-      const dx = aim.x - playerShip.x;
-      const dz = aim.z - playerShip.z;
-      if (dx * dx + dz * dz > 2.0) {
-        dirYaw = Math.atan2(dx, dz);
+    let dirYaw = typeof overrideYaw === 'number' ? overrideYaw : playerShip.yaw;
+    if (typeof overrideYaw !== 'number') {
+      const nearest = sceneManager.isTouchDevice ? findNearestEnemyShip(playerShip, 160) : null;
+      if (nearest) {
+        dirYaw = Math.atan2(nearest.x - playerShip.x, nearest.z - playerShip.z);
+      } else {
+        const aim = sampleCursorOnOcean();
+        if (aim) {
+          const dx = aim.x - playerShip.x;
+          const dz = aim.z - playerShip.z;
+          if (dx * dx + dz * dz > 2.0) {
+            dirYaw = Math.atan2(dx, dz);
+          }
+        }
       }
     }
 
@@ -300,18 +355,33 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function triggerPlayerBarrels(): void {
+  function triggerPlayerBarrels(targetX?: number, targetZ?: number): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
-    if (skills.triggerBombBarrels(playerShip)) {
-      mp.broadcastSkillCast(NetSkillId.BARRELS, playerShip.x, playerShip.z, playerShip.yaw);
+    if (skills.triggerBombBarrels(playerShip, false, targetX, targetZ)) {
+      const sendX = typeof targetX === 'number' ? targetX : 0;
+      const sendZ = typeof targetZ === 'number' ? targetZ : 0;
+      mp.broadcastSkillCast(NetSkillId.BARRELS, sendX, sendZ, playerShip.yaw);
     }
   }
 
-  function triggerPlayerMortars(): void {
+  function triggerPlayerMortars(overrideX?: number, overrideZ?: number): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
-    const aim = sampleCursorOnOcean();
-    const tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 46;
-    const tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 46;
+    let tx: number;
+    let tz: number;
+    if (typeof overrideX === 'number' && typeof overrideZ === 'number') {
+      tx = overrideX;
+      tz = overrideZ;
+    } else {
+      const nearest = sceneManager.isTouchDevice ? findNearestEnemyShip(playerShip, 130) : null;
+      if (nearest) {
+        tx = nearest.x + nearest.vx * 0.9;
+        tz = nearest.z + nearest.vz * 0.9;
+      } else {
+        const aim = sampleCursorOnOcean();
+        tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 46;
+        tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 46;
+      }
+    }
     if (skills.triggerMortarBarrage(playerShip, tx, tz)) {
       mp.broadcastSkillCast(NetSkillId.MORTAR, tx, tz, playerShip.yaw);
     }
@@ -330,13 +400,89 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function triggerPlayerGreekFire(): void {
+  function triggerPlayerGreekFire(overrideX?: number, overrideZ?: number): void {
     if (gameMode !== 'playing' || !playerShip || !skills) return;
-    const aim = sampleCursorOnOcean();
-    const tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 38;
-    const tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 38;
+    let tx: number;
+    let tz: number;
+    if (typeof overrideX === 'number' && typeof overrideZ === 'number') {
+      tx = overrideX;
+      tz = overrideZ;
+    } else {
+      const nearest = sceneManager.isTouchDevice ? findNearestEnemyShip(playerShip, 115) : null;
+      if (nearest) {
+        tx = nearest.x + nearest.vx * 0.5;
+        tz = nearest.z + nearest.vz * 0.5;
+      } else {
+        const aim = sampleCursorOnOcean();
+        tx = aim ? aim.x : playerShip.x + playerShip.getBroadsideDir(playerShip.aimSide).x * 38;
+        tz = aim ? aim.z : playerShip.z + playerShip.getBroadsideDir(playerShip.aimSide).z * 38;
+      }
+    }
     if (skills.triggerGreekFireBarrel(playerShip, tx, tz)) {
       mp.broadcastSkillCast(NetSkillId.GREEK_FIRE, tx, tz, playerShip.yaw);
+    }
+  }
+
+  function updateDraggedSkillPreview(
+    skill: AimableSkillId,
+    clientX: number,
+    clientY: number,
+    cancelled: boolean
+  ): void {
+    if (gameMode !== 'playing' || !playerShip || !playerShip.alive) {
+      activeSkillAim = null;
+      skillAimPreview?.hide();
+      return;
+    }
+    const hit = screenToOceanWorld(clientX, clientY);
+    const rawX = hit ? hit.x : playerShip.x + Math.sin(playerShip.yaw) * 32;
+    const rawZ = hit ? hit.z : playerShip.z + Math.cos(playerShip.yaw) * 32;
+    const resolved = SkillAimPreview.resolveTarget(skill, playerShip, rawX, rawZ);
+    activeSkillAim = {
+      skill,
+      targetX: resolved.targetX,
+      targetZ: resolved.targetZ,
+      dirYaw: resolved.dirYaw,
+      cancelled,
+    };
+  }
+
+  function commitDraggedSkill(
+    skill: AimableSkillId,
+    clientX: number,
+    clientY: number,
+    dragged: boolean,
+    cancelled: boolean
+  ): void {
+    activeSkillAim = null;
+    skillAimPreview?.hide();
+    if (cancelled || gameMode !== 'playing' || !playerShip || !playerShip.alive) return;
+
+    if (!dragged) {
+      // Quick-tap fallback: auto-cast at nearest enemy / default spot
+      if (skill === 'dutchman') triggerPlayerDutchman();
+      else if (skill === 'barrel') triggerPlayerBarrels();
+      else if (skill === 'mortar') triggerPlayerMortars();
+      else if (skill === 'ghost') triggerPlayerGhostMist();
+      else if (skill === 'greek') triggerPlayerGreekFire();
+      return;
+    }
+
+    const hit = screenToOceanWorld(clientX, clientY);
+    const rawX = hit ? hit.x : playerShip.x + Math.sin(playerShip.yaw) * 32;
+    const rawZ = hit ? hit.z : playerShip.z + Math.cos(playerShip.yaw) * 32;
+    const resolved = SkillAimPreview.resolveTarget(skill, playerShip, rawX, rawZ);
+
+    if (skill === 'dutchman') {
+      triggerPlayerDutchman(resolved.dirYaw);
+    } else if (skill === 'barrel') {
+      triggerPlayerBarrels(resolved.targetX, resolved.targetZ);
+    } else if (skill === 'mortar') {
+      triggerPlayerMortars(resolved.targetX, resolved.targetZ);
+    } else if (skill === 'ghost') {
+      triggerPlayerGhostMist();
+    } else if (skill === 'greek') {
+      triggerPlayerGreekFire(resolved.targetX, resolved.targetZ);
     }
   }
 
@@ -414,6 +560,10 @@ async function bootstrap(): Promise<void> {
       return true;
     },
     onUseGreekFire: () => triggerPlayerGreekFire(),
+    onSkillDragStart: (skill, cx, cy) => updateDraggedSkillPreview(skill, cx, cy, false),
+    onSkillDragMove: (skill, cx, cy, cancelled) => updateDraggedSkillPreview(skill, cx, cy, cancelled),
+    onSkillDragEnd: (skill, cx, cy, dragged, cancelled) =>
+      commitDraggedSkill(skill, cx, cy, dragged, cancelled),
     onTouchJoystick: (active, x, y) => input.setVirtualJoystick(active, x, y),
     onTouchFire: (held) => input.setTouchFire(held),
     onTouchFlipSide: () => input.queueSideFlip(),
@@ -511,6 +661,7 @@ async function bootstrap(): Promise<void> {
   const worldChunks = new WorldChunkManager(sceneManager.scene, assets, sceneManager.isTouchDevice);
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
   const shipRenderer = new ShipRenderer(sceneManager.scene, assets, sceneManager.isTouchDevice);
+  skillAimPreview = new SkillAimPreview(sceneManager.scene);
   overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
   combat = new CombatSystem(sceneManager.scene, events);
   skills = new SkillSystem(sceneManager.scene, events);
@@ -519,14 +670,33 @@ async function bootstrap(): Promise<void> {
   ai = new AISystem();
   const vfx = new VfxManager(sceneManager.scene, events, sceneManager.isTouchDevice);
 
-  // Camera shake & UI toasts bound to gameplay events
+  // Camera shake, UI toasts & AGGRESSIVE OCEAN SHOCKWAVES triggered by explosions & skills!
   events.on('cannon:fired', (e) => {
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.18);
   });
   events.on('ship:ram', (e) => {
+    if (e.intensity > 0.35) {
+      triggerOceanShockwave({
+        x: e.x,
+        z: e.z,
+        amplitude: 1.45 * Math.min(1.4, e.intensity),
+        speed: 24,
+        wavelength: 11,
+        maxRadius: 48,
+      });
+    }
     if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.32 + e.intensity * 0.35);
   });
   events.on('ship:sunk', (e) => {
+    // Colossal exploding ship tsunami shockwave!
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: Math.min(4.2, 2.8 + e.scale * 0.65),
+      speed: 30,
+      wavelength: 17,
+      maxRadius: 105,
+    });
     if (gameMode === 'attract') {
       const dist = Math.hypot(e.x - attractFocusX, e.z - attractFocusZ);
       if (dist < 100) cameraCtrl.addTrauma(0.32 * (1 - dist / 100));
@@ -557,24 +727,84 @@ async function bootstrap(): Promise<void> {
     }
   });
   events.on('dutchman:submerge', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 2.2,
+      speed: 24,
+      wavelength: 14,
+      maxRadius: 68,
+    });
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.32);
   });
   events.on('dutchman:emerge', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 3.5,
+      speed: 32,
+      wavelength: 16,
+      maxRadius: 98,
+    });
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.75);
   });
+  events.on('barrel:dropped', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 1.1,
+      speed: 22,
+      wavelength: 10,
+      maxRadius: 38,
+    });
+  });
   events.on('barrel:exploded', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 3.1,
+      speed: 32,
+      wavelength: 14,
+      maxRadius: 88,
+    });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 110) cameraCtrl.addTrauma(0.55 * (1 - dist / 110));
     }
   });
   events.on('mortar:impact', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 2.5,
+      speed: 28,
+      wavelength: 13,
+      maxRadius: 74,
+    });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 130) cameraCtrl.addTrauma(0.42 * (1 - dist / 130));
     }
   });
+  events.on('ghost:activated', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 1.65,
+      speed: 28,
+      wavelength: 12,
+      maxRadius: 58,
+    });
+  });
   events.on('greekfire:burst', (e) => {
+    triggerOceanShockwave({
+      x: e.x,
+      z: e.z,
+      amplitude: 2.15,
+      speed: 26,
+      wavelength: 13,
+      maxRadius: 66,
+    });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 120) cameraCtrl.addTrauma(0.38 * (1 - dist / 120));
@@ -789,6 +1019,9 @@ async function bootstrap(): Promise<void> {
 
   function clearArenaState(): void {
     sound.stopReloadLoop();
+    clearOceanShockwaves();
+    activeSkillAim = null;
+    skillAimPreview?.hide();
     combat?.clearAll();
     skills?.clearAll();
     loot?.clearAll();
@@ -986,6 +1219,7 @@ async function bootstrap(): Promise<void> {
 
   function tickAttractSimulation(dt: number): void {
     simTime = wrapOceanTime(simTime + dt);
+    updateOceanShockwaves(dt);
 
     worldChunks.update(attractFocusX, attractFocusZ);
 
@@ -1020,7 +1254,15 @@ async function bootstrap(): Promise<void> {
     }
 
     for (let i = 0; i < ships.length; i++) {
-      updateShipMovement(ships[i], dt, simTime);
+      const s = ships[i];
+      const ev = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
+      if (ev.splashImpact && ev.splashImpact > 0) {
+        events.emit('water:splash', {
+          x: s.x,
+          z: s.z,
+          scale: ev.splashImpact * (0.75 + s.renderedScale * 0.25),
+        });
+      }
     }
 
     whirlpools.update(
@@ -1050,17 +1292,18 @@ async function bootstrap(): Promise<void> {
 
   function tickCustomizeSimulation(dt: number): void {
     simTime = wrapOceanTime(simTime + dt);
+    updateOceanShockwaves(dt);
     if (!showcaseShip) return;
-    // Gentle moored ocean buoyancy & crisp sails filling in the breeze
     showcaseShip.vx = 0;
     showcaseShip.vz = 0;
     showcaseShip.yaw = 0.35 + Math.sin(simTime * 0.45) * 0.08;
-    updateShipMovement(showcaseShip, dt, simTime);
+    updateShipMovement(showcaseShip, dt, simTime, worldChunks.activeColliders);
   }
 
   function tickGameplaySimulation(dt: number): void {
     if (!playerShip) return;
     simTime = mp.getSyncedWaveTime();
+    updateOceanShockwaves(dt);
 
     const sampled = input.sample();
     if (sampled.cameraToggleJustPressed) {
@@ -1126,21 +1369,43 @@ async function bootstrap(): Promise<void> {
       if (sampled.skill4JustPressed) triggerPlayerGhostMist();
       if (sampled.skill5JustPressed) triggerPlayerGreekFire();
 
-      if (sampled.sideFlipJustPressed) {
-        playerShip.aimSide = playerShip.aimSide === 1 ? -1 : 1;
-        hasCursorAim = false;
-      } else if (sampled.sideOverride !== 0) {
-        playerShip.aimSide = sampled.sideOverride;
-        hasCursorAim = false;
-      } else if (sampled.usePointerSide) {
-        pointerNdc.set(sampled.pointerNdcX, sampled.pointerNdcY);
-        raycaster.setFromCamera(pointerNdc, sceneManager.camera);
-        if (raycaster.ray.intersectPlane(oceanPlane, cursorWorld)) {
-          const dx = cursorWorld.x - playerShip.x;
-          const dz = cursorWorld.z - playerShip.z;
+      if (sceneManager.isTouchDevice) {
+        // Mobile Auto-Aim: cannons ALWAYS lock onto the nearest enemy ship!
+        const nearestEnemy = findNearestEnemyShip(playerShip, 240);
+        if (nearestEnemy) {
+          // Subtle 0.20s lead so moving enemy boats get hit smoothly across aggressive waves
+          const leadX = nearestEnemy.x + nearestEnemy.vx * 0.2;
+          const leadZ = nearestEnemy.z + nearestEnemy.vz * 0.2;
+          const dx = leadX - playerShip.x;
+          const dz = leadZ - playerShip.z;
+          playerShip.aimOverrideYaw = Math.atan2(dx, dz);
           const portX = Math.cos(playerShip.yaw);
           const portZ = -Math.sin(playerShip.yaw);
           playerShip.aimSide = dx * portX + dz * portZ >= 0 ? 1 : -1;
+        } else {
+          playerShip.aimOverrideYaw = null;
+          if (sampled.sideFlipJustPressed) {
+            playerShip.aimSide = playerShip.aimSide === 1 ? -1 : 1;
+          }
+        }
+      } else {
+        playerShip.aimOverrideYaw = null;
+        if (sampled.sideFlipJustPressed) {
+          playerShip.aimSide = playerShip.aimSide === 1 ? -1 : 1;
+          hasCursorAim = false;
+        } else if (sampled.sideOverride !== 0) {
+          playerShip.aimSide = sampled.sideOverride;
+          hasCursorAim = false;
+        } else if (sampled.usePointerSide) {
+          pointerNdc.set(sampled.pointerNdcX, sampled.pointerNdcY);
+          raycaster.setFromCamera(pointerNdc, sceneManager.camera);
+          if (raycaster.ray.intersectPlane(oceanPlane, cursorWorld)) {
+            const dx = cursorWorld.x - playerShip.x;
+            const dz = cursorWorld.z - playerShip.z;
+            const portX = Math.cos(playerShip.yaw);
+            const portZ = -Math.sin(playerShip.yaw);
+            playerShip.aimSide = dx * portX + dz * portZ >= 0 ? 1 : -1;
+          }
         }
       }
     } else {
@@ -1190,7 +1455,7 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      const moveEvents = updateShipMovement(s, dt, simTime);
+      const moveEvents = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
       if (moveEvents.dutchmanSubmerged) {
         events.emit('dutchman:submerge', {
           shipId: s.id,
@@ -1202,6 +1467,16 @@ async function bootstrap(): Promise<void> {
       }
       if (moveEvents.dutchmanEmerged) {
         applyDutchmanEmergeImpact(s);
+      }
+      if (moveEvents.splashImpact && moveEvents.splashImpact > 0) {
+        events.emit('water:splash', {
+          x: s.x,
+          z: s.z,
+          scale: moveEvents.splashImpact * (0.75 + s.renderedScale * 0.25),
+        });
+        if (s.isPlayer) {
+          cameraCtrl.addTrauma(Math.min(0.22, moveEvents.splashImpact * 0.11));
+        }
       }
     }
 
@@ -1304,7 +1579,7 @@ async function bootstrap(): Promise<void> {
       attractFocusZ = focus.focusZ;
 
       ocean.update(renderTime, attractFocusX, attractFocusZ, worldChunks.activeColliders, ships);
-      shipRenderer.sync(ships, null, sceneManager.camera, renderTime, true);
+      shipRenderer.sync(ships, null, sceneManager.camera, renderTime, true, worldChunks.activeColliders);
       overboardCrew?.update(frameDt, renderTime);
       vfx.update(
         frameDt,
@@ -1333,7 +1608,7 @@ async function bootstrap(): Promise<void> {
         showcaseOrbitOffset
       );
       ocean.update(renderTime, showcaseShip.x, showcaseShip.z, worldChunks.activeColliders, ships);
-      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, renderTime, true);
+      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, renderTime, true, worldChunks.activeColliders);
       sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
       sceneManager.render();
       return;
@@ -1344,7 +1619,8 @@ async function bootstrap(): Promise<void> {
     // Smooth sub-millisecond synchronized global wave clock (zero 60Hz stutter on 120/144Hz monitors!)
     const renderWaveTime = mp.getSyncedWaveTime();
     ocean.update(renderWaveTime, playerShip.x, playerShip.z, worldChunks.activeColliders, ships);
-    shipRenderer.sync(ships, playerShip, sceneManager.camera, renderWaveTime, false);
+    shipRenderer.sync(ships, playerShip, sceneManager.camera, renderWaveTime, false, worldChunks.activeColliders);
+    skillAimPreview?.update(activeSkillAim, playerShip, renderWaveTime, worldChunks.activeColliders);
     overboardCrew?.update(frameDt, renderWaveTime);
     vfx.update(
       frameDt,

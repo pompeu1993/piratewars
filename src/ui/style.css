@@ -222,6 +222,15 @@ canvas {
   border: none;
   background: transparent;
   color: #64ffda;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.skill-btn.dragging {
+  transform: scale(1.18);
+  box-shadow: 0 0 18px rgba(255, 224, 130, 0.78);
+  background: rgba(255, 213, 79, 0.22);
 }
 
 .skill-btn.barrel-skill {
@@ -732,6 +741,91 @@ canvas {
 .hud-toast.visible {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+/* Drag-and-Drop Skill Cancel Drop Zone & Floating Reticle */
+.skill-cancel-zone {
+  position: absolute;
+  left: 50%;
+  bottom: max(104px, calc(env(safe-area-inset-bottom) + 92px));
+  transform: translateX(-50%) scale(0.92);
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(34, 12, 18, 0.84);
+  border: 1.5px solid rgba(255, 92, 92, 0.65);
+  color: #ffcdd2;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease, background 0.12s ease, border-color 0.12s ease;
+  z-index: 26;
+  white-space: nowrap;
+}
+
+.skill-cancel-zone.visible {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+}
+
+.skill-cancel-zone.hovered {
+  background: rgba(211, 47, 47, 0.94);
+  border-color: #ffffff;
+  color: #ffffff;
+  transform: translateX(-50%) scale(1.08);
+  box-shadow: 0 0 22px rgba(255, 61, 87, 0.68);
+}
+
+.skill-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(6, 20, 34, 0.84);
+  border: 2px solid #64ffda;
+  box-shadow: 0 0 18px rgba(100, 255, 218, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 28;
+  will-change: transform;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+
+.skill-drag-ghost.visible {
+  opacity: 0.95;
+}
+
+.skill-drag-ghost.skill-barrel {
+  border-color: #ffb74d;
+  box-shadow: 0 0 18px rgba(255, 183, 77, 0.55);
+}
+
+.skill-drag-ghost.skill-mortar {
+  border-color: #ff5252;
+  box-shadow: 0 0 18px rgba(255, 82, 82, 0.58);
+}
+
+.skill-drag-ghost.skill-ghost {
+  border-color: #b2f5ff;
+  box-shadow: 0 0 18px rgba(178, 245, 255, 0.55);
+}
+
+.skill-drag-ghost.skill-greek {
+  border-color: #00e676;
+  box-shadow: 0 0 18px rgba(0, 230, 118, 0.55);
+}
+
+.skill-drag-ghost.cancelled {
+  border-color: #ff3d57;
+  background: rgba(120, 18, 28, 0.9);
+  box-shadow: 0 0 22px rgba(255, 61, 87, 0.72);
 }
 
 /* Loading & Game Over overlays */

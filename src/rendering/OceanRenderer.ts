@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { IslandCollider } from '../world/ChunkGenerator';
-import { getOceanGerstnerGlsl, wrapOceanTime } from '../world/OceanWaveField';
+import {
+  getActiveOceanShockwaves,
+  getOceanGerstnerGlsl,
+  MAX_OCEAN_SHOCKWAVES,
+  wrapOceanTime,
+} from '../world/OceanWaveField';
 import { createOceanDetailTexture } from './OceanTextureGenerator';
 
 export interface OceanShipWakeInput {
@@ -91,9 +96,12 @@ export class OceanRenderer {
   private readonly coreStep: number;
   private readonly maxIslands: number;
   private readonly maxShips: number;
+  private readonly maxShockwaves: number;
 
   private readonly islandUniforms: THREE.Vector4[] = [];
   private readonly shipUniforms: THREE.Vector4[] = [];
+  private readonly shockPosUniforms: THREE.Vector4[] = [];
+  private readonly shockCfgUniforms: THREE.Vector4[] = [];
 
   // Cache island selection so we don't resort colliders on every animation frame
   private lastCollidersRef: readonly IslandCollider[] | null = null;
@@ -122,6 +130,7 @@ export class OceanRenderer {
 
     this.maxIslands = isTouchDevice ? 12 : 24;
     this.maxShips = isTouchDevice ? 4 : 8;
+    this.maxShockwaves = isTouchDevice ? 4 : MAX_OCEAN_SHOCKWAVES;
 
     const geometry = buildRadialLodOceanGeometry(coreHalf, this.coreStep, outerRings, outerGrowth);
     this.detailTex = createOceanDetailTexture(isTouchDevice ? 1 : maxAnisotropy);
@@ -131,6 +140,10 @@ export class OceanRenderer {
     }
     for (let i = 0; i < this.maxShips; i++) {
       this.shipUniforms.push(new THREE.Vector4(0, 0, 0, 0));
+    }
+    for (let i = 0; i < this.maxShockwaves; i++) {
+      this.shockPosUniforms.push(new THREE.Vector4(0, 0, 0, 1));
+      this.shockCfgUniforms.push(new THREE.Vector4(0, 0.4, 15, 80));
     }
 
     const mobileDefine = isTouchDevice ? '#define MOBILE_OCEAN 1' : '';
@@ -159,14 +172,21 @@ export class OceanRenderer {
         uIslandCount: { value: 0 },
         uShips: { value: this.shipUniforms },
         uShipCount: { value: 0 },
+        uShockPos: { value: this.shockPosUniforms }, // (x, z, frontDist, timeFadeSq)
+        uShockCfg: { value: this.shockCfgUniforms }, // (amplitude, k, ringSigma, maxRadius)
+        uShockCount: { value: 0 },
       },
       vertexShader: /* glsl */ `
         #define MAX_ISLANDS ${this.maxIslands}
+        #define MAX_SHOCKWAVES ${this.maxShockwaves}
 
         uniform float uTime;
         uniform vec2 uFocusPos;
         uniform vec4 uIslands[MAX_ISLANDS];
         uniform int uIslandCount;
+        uniform vec4 uShockPos[MAX_SHOCKWAVES];
+        uniform vec4 uShockCfg[MAX_SHOCKWAVES];
+        uniform int uShockCount;
 
         varying vec3 vWorldPos;
         varying vec3 vNormal;
@@ -193,16 +213,53 @@ export class OceanRenderer {
             minShore = min(minShore, d);
           }
 
-          // Gently calm swell height right against beaches so water laps naturally without swamping sand
-          float shoreCalm = mix(0.42, 1.0, smoothstep(-0.5, 11.0, minShore));
+          // Calm ocean swells smoothly into sheltered tropical coves around islands (18% at shore -> 100% open sea at 34m!)
+          // Matches computeIslandWaveShelter() on CPU 1:1 so ships ride exact wave ramps!
+          float shoreCalm = mix(0.18, 1.0, smoothstep(0.0, 34.0, minShore));
 
           GerstnerSample gw = evalGerstnerOcean(baseXZ, uTime, shoreCalm, shortFade);
           vec3 displaced = vec3(baseXZ.x + gw.disp.x, gw.disp.y, baseXZ.y + gw.disp.z);
+          vec3 surfNormal = gw.normal;
+          float crestFold = gw.crestFold;
+
+          // Add dynamic aggressive radial blast waves from explosions & skills (100% synced with CPU!)
+          if (uShockCount > 0) {
+            float sx = 0.0;
+            float sz = 0.0;
+            float shockFoam = 0.0;
+            for (int i = 0; i < MAX_SHOCKWAVES; i++) {
+              if (i >= uShockCount) break;
+              vec4 sp = uShockPos[i];
+              vec4 sc = uShockCfg[i];
+              vec2 diff = baseXZ - sp.xy;
+              float dist = length(diff);
+              if (dist < sc.w) {
+                float delta = dist - sp.z;
+                float normD = delta / sc.z;
+                if (abs(normD) < 2.6) {
+                  float ringEnv = exp(-normD * normD);
+                  float radialFade = max(0.0, 1.0 - dist / sc.w);
+                  float ampEnv = sc.x * ringEnv * sp.w * radialFade;
+                  float phase = delta * sc.y;
+                  float cosP = cos(phase);
+                  float sinP = sin(phase);
+                  displaced.y += cosP * ampEnv;
+                  float dHdR = ampEnv * (-sc.y * sinP - (2.0 * normD / sc.z) * cosP);
+                  vec2 rDir = diff / max(dist, 0.25);
+                  sx += dHdR * rDir.x;
+                  sz += dHdR * rDir.y;
+                  shockFoam = max(shockFoam, clamp(abs(cosP) * ampEnv * 0.55 + ringEnv * sp.w * radialFade * 0.55, 0.0, 1.0));
+                }
+              }
+            }
+            surfNormal = normalize(surfNormal + vec3(-sx, 0.0, -sz));
+            crestFold = clamp(crestFold + shockFoam, 0.0, 1.0);
+          }
 
           vWorldPos = displaced;
-          vNormal = gw.normal;
-          vWaveHeight = gw.disp.y;
-          vCrestFold = gw.crestFold;
+          vNormal = surfNormal;
+          vWaveHeight = displaced.y;
+          vCrestFold = crestFold;
           vShoreDist = minShore;
 
           gl_Position = projectionMatrix * viewMatrix * vec4(displaced, 1.0);
@@ -279,11 +336,11 @@ export class OceanRenderer {
           #endif
           vec3 N = normalize(vNormal + vec3(rippleSlope.x, 0.0, rippleSlope.y));
 
-          // 1. Natural optical depth & swell color gradient (trough -> mid swell -> sunlit shoulder)
-          float heightNorm = smoothstep(-0.92, 0.96, vWaveHeight + (macroPatch - 0.5) * 0.28);
-          vec3 waterCol = mix(uDeepColor, uMidColor, smoothstep(0.0, 0.62, heightNorm));
-          waterCol = mix(waterCol, uCrestColor, smoothstep(0.46, 0.96, heightNorm) * 0.72);
-          waterCol *= (0.86 + 0.26 * macroPatch);
+          // 1. Natural optical depth & swell color gradient (tuned for towering ~2.7m aggressive open-sea swells!)
+          float heightNorm = smoothstep(-1.75, 1.85, vWaveHeight + (macroPatch - 0.5) * 0.45);
+          vec3 waterCol = mix(uDeepColor, uMidColor, smoothstep(0.0, 0.58, heightNorm));
+          waterCol = mix(waterCol, uCrestColor, smoothstep(0.45, 0.96, heightNorm) * 0.78);
+          waterCol *= (0.84 + 0.28 * macroPatch);
 
           // 2. Crystal-clear tropical shallow lagoon water around islands & sea rocks
           float shoreOrganic = vShoreDist + (texMid.a - 0.5) * 1.9 + (texCross.a - 0.5) * 0.9;
@@ -296,27 +353,27 @@ export class OceanRenderer {
           float ndl = clamp((dot(N, L) + 0.36) / 1.36, 0.0, 1.0);
           waterCol *= (0.64 + 0.48 * ndl);
 
-          // 4. Subsurface Scattering (SSS): natural internal emerald-turquoise translucency through thin wave ridges
+          // 4. Subsurface Scattering (SSS): lush internal emerald-turquoise translucency through tall backlit wave ridges!
           vec3 sssLightDir = normalize(-L + N * 0.58);
           float backLitRaw = clamp(dot(V, sssLightDir), 0.0, 1.0);
           float backLit = backLitRaw * backLitRaw;
-          float ridgeThinness = smoothstep(0.06, 0.90, vWaveHeight + vCrestFold * 0.45);
-          float sssStrength = ridgeThinness * (0.28 + 0.72 * backLit) * (1.0 - shallowMask * 0.45);
-          waterCol = mix(waterCol, uSssColor, clamp(sssStrength * 0.42, 0.0, 0.46));
+          float ridgeThinness = smoothstep(0.18, 1.75, vWaveHeight + vCrestFold * 0.75);
+          float sssStrength = ridgeThinness * (0.32 + 0.68 * backLit) * (1.0 - shallowMask * 0.45);
+          waterCol = mix(waterCol, uSssColor, clamp(sssStrength * 0.50, 0.0, 0.54));
 
           // 5. Delicate sunlit underwater caustics in shallow lagoons & sunlit close-up swells
           float causticBase = texCross.b * 0.55 + texFine.b * 0.45;
           float causticWeb = causticBase * causticBase;
-          float causticAmt = shallowMask * 0.28 + closeFade * smoothstep(-0.15, 0.75, vWaveHeight) * 0.08 * ndl;
+          float causticAmt = shallowMask * 0.28 + closeFade * smoothstep(-0.2, 1.4, vWaveHeight) * 0.08 * ndl;
           waterCol += uCausticColor * causticWeb * causticAmt;
 
           // 6. Organic Multi-Source Sea Foam (Voronoi cellular lace — never solid painted blobs!)
           float foamLace = clamp(texCross.b * 0.58 + texFine.b * 0.42, 0.0, 1.0);
           float foamBreak = clamp(texMid.a * 0.62 + texCross.a * 0.38, 0.0, 1.0);
 
-          // 6a. Breaking Gerstner whitecaps driven by physical crest compression (Jacobian fold)
-          float crestDrive = vCrestFold * 0.74 + smoothstep(0.30, 0.95, vWaveHeight) * 0.54 + (foamBreak - 0.5) * 0.32;
-          float whitecapMask = smoothstep(0.56, 0.94, crestDrive) * smoothstep(0.22, 0.78, foamLace + crestDrive * 0.28);
+          // 6a. Roaring breaking Gerstner whitecaps on towering open-sea crests (calmer near sheltered islands!)
+          float crestDrive = vCrestFold * 0.68 + smoothstep(0.65, 1.95, vWaveHeight) * 0.58 + (foamBreak - 0.5) * 0.30;
+          float whitecapMask = smoothstep(0.54, 0.92, crestDrive) * smoothstep(0.20, 0.76, foamLace + crestDrive * 0.28);
 
           // 6b. Subtle wind-aligned foam streaks (desktop only to keep mobile shader blazing fast)
           #ifdef MOBILE_OCEAN
@@ -401,6 +458,17 @@ export class OceanRenderer {
       frac((t * 3) / 600),
       frac((t * 2) / 600)
     );
+
+    // Upload active dynamic explosion/skill shockwaves (zero GC allocations!)
+    const shockwaves = getActiveOceanShockwaves();
+    const swCount = Math.min(this.maxShockwaves, shockwaves.length);
+    for (let i = 0; i < swCount; i++) {
+      const sw = shockwaves[i];
+      const timeFade = Math.max(0, 1 - sw.age / sw.duration);
+      this.shockPosUniforms[i].set(sw.x, sw.z, sw.age * sw.speed, timeFade * timeFade);
+      this.shockCfgUniforms[i].set(sw.amplitude, sw.k, sw.ringSigma, sw.maxRadius);
+    }
+    u.uShockCount.value = swCount;
 
     const snapX = Math.round(focusX / this.coreStep) * this.coreStep;
     const snapZ = Math.round(focusZ / this.coreStep) * this.coreStep;

@@ -1115,6 +1115,7 @@ export class MultiplayerManager {
 
   broadcastCannonFire(ship: ShipEntity): void {
     if (!this.connected || !this.channel || this.peersBySession.size === 0) return;
+    const shotYaw = ship.aimOverrideYaw ?? ship.getBroadsideDir(ship.aimSide).yaw;
     this.sendCombatPacket({
       kind: CombatPacketKind.CANNON_FIRE,
       subKind: ship.aimSide > 0 ? 1 : 0,
@@ -1124,7 +1125,7 @@ export class MultiplayerManager {
       valueA: ship.stats.barrelsPerShot,
       x: ship.x,
       z: ship.z,
-      a1: ship.yaw,
+      a1: shotYaw,
       a2: ship.stats.level,
     });
   }

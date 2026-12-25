@@ -1,15 +1,106 @@
-// Physically-dispersed 6-component Gerstner (trochoidal) ocean wave field.
-// Synchronized 100% between CPU ship buoyancy and GPU vertex shader.
-// Every wave angular frequency is an exact integer multiple of 2*PI / 600s so the global
-// multiplayer UTC clock wraps seamlessly at 600s with zero visual jump and full float32 precision.
+// Physically-dispersed 6-component AGGRESSIVE Gerstner (trochoidal) ocean wave field
+// inspired by Dead in the Water (PS1): towering open-ocean swells that physically shove & launch boats,
+// while calming smoothly into serene sheltered water around islands and reefs — PLUS dynamic radial
+// shockwave swells triggered by ship explosions, mortars, bomb barrels, Greek fire, and Dutchman breaches!
+// Synchronized 100% between CPU ship buoyancy/physics and GPU vertex shader.
+
+import type { IslandCollider } from './ChunkGenerator';
 
 export const OCEAN_WAVE_CYCLE_SEC = 600;
 const BASE_OMEGA = (Math.PI * 2) / OCEAN_WAVE_CYCLE_SEC;
+
+/** Distance (m) from any island shore over which ocean swells ramp from calm cove (18%) to full open sea (100%) */
+export const ISLAND_SHELTER_DIST = 34.0;
+export const ISLAND_MIN_WAVE_SCALE = 0.18;
+
+export const MAX_OCEAN_SHOCKWAVES = 8;
+
+export interface OceanShockwave {
+  x: number;
+  z: number;
+  age: number;
+  duration: number;
+  speed: number;
+  amplitude: number;
+  k: number; // Radial wavenumber (2*PI / ringWavelength)
+  ringSigma: number; // Spatial envelope width around expanding wavefront
+  maxRadius: number;
+}
+
+const activeShockwaves: OceanShockwave[] = [];
+
+/** Spawns a physical + visual expanding aggressive ocean shockwave ring from an explosion or skill! */
+export function triggerOceanShockwave(opts: {
+  x: number;
+  z: number;
+  amplitude: number;
+  speed?: number;
+  wavelength?: number;
+  maxRadius?: number;
+  duration?: number;
+}): void {
+  const wavelength = opts.wavelength ?? 15;
+  const speed = opts.speed ?? 28;
+  const maxRadius = opts.maxRadius ?? 85;
+  const duration = opts.duration ?? Math.max(2.2, maxRadius / speed + 0.65);
+
+  const entry: OceanShockwave = {
+    x: opts.x,
+    z: opts.z,
+    age: 0,
+    duration,
+    speed,
+    amplitude: opts.amplitude,
+    k: (Math.PI * 2) / wavelength,
+    ringSigma: wavelength * 0.92,
+    maxRadius,
+  };
+
+  if (activeShockwaves.length >= MAX_OCEAN_SHOCKWAVES) {
+    // Replace the oldest/weakest shockwave cleanly
+    let replaceIdx = 0;
+    let lowestEnergy = Infinity;
+    for (let i = 0; i < activeShockwaves.length; i++) {
+      const s = activeShockwaves[i];
+      const energy = s.amplitude * (1 - s.age / s.duration);
+      if (energy < lowestEnergy) {
+        lowestEnergy = energy;
+        replaceIdx = i;
+      }
+    }
+    activeShockwaves[replaceIdx] = entry;
+  } else {
+    activeShockwaves.push(entry);
+  }
+}
+
+/** Advances and prunes active explosion/skill shockwaves (call once per fixed simulation tick) */
+export function updateOceanShockwaves(dt: number): void {
+  for (let i = activeShockwaves.length - 1; i >= 0; i--) {
+    const s = activeShockwaves[i];
+    s.age += dt;
+    if (s.age >= s.duration) {
+      activeShockwaves.splice(i, 1);
+    }
+  }
+}
+
+export function clearOceanShockwaves(): void {
+  activeShockwaves.length = 0;
+}
+
+export function getActiveOceanShockwaves(): readonly OceanShockwave[] {
+  return activeShockwaves;
+}
 
 export interface WaveSample {
   height: number;
   slopeX: number;
   slopeZ: number;
+  /** Vertical rise/fall velocity of the ocean surface (dH/dt in m/s) — drives realistic jet-ski wave launches! */
+  velY: number;
+  /** 0.18 right next to an island beach -> 1.0 in wild open ocean */
+  shelter: number;
 }
 
 export interface GerstnerWaveSpec {
@@ -18,7 +109,7 @@ export interface GerstnerWaveSpec {
   k: number; // Spatial wavenumber (2*PI / wavelength)
   amp: number; // Vertical amplitude (m)
   horiz: number; // Horizontal orbital displacement radius (m)
-  steepness: number; // Dimensionless steepness s = k * horiz (sum < 0.40 prevents folding)
+  steepness: number; // Dimensionless steepness s = k * horiz
   speed: number; // Angular speed (rad/s), obeys deep-water dispersion omega ~ sqrt(g * k)
   farFade: boolean; // Attenuate short chop far from camera to prevent horizon aliasing
 }
@@ -48,23 +139,46 @@ function makeWave(
   };
 }
 
-// 6 physically-dispersed directional ocean bands:
-// Longer wavelengths travel faster (real deep-water dispersion), creating majestic rolling swells
-// crossed by lively wind waves and fine close-up chop.
+// 6 aggressive physically-dispersed directional ocean bands (up to ~5m crest-to-trough in open sea!):
 export const GERSTNER_WAVES: readonly GerstnerWaveSpec[] = [
-  // 0. Primary trade-wind swell (84m wavelength, phase speed ~13.7 m/s)
-  makeWave(0.857, 0.515, 84, 0.46, 0.98, 98, false),
-  // 1. Secondary cross-swell (56m wavelength, phase speed ~11.2 m/s)
-  makeWave(-0.424, 0.906, 56, 0.30, 0.64, 120, false),
-  // 2. Deep ocean groundswell (132m wavelength, phase speed ~17.2 m/s)
-  makeWave(-0.883, -0.469, 132, 0.32, 0.58, 78, false),
-  // 3. Mid wind wave A (34m wavelength, phase speed ~8.7 m/s)
-  makeWave(0.638, -0.770, 34, 0.16, 0.34, 154, false),
-  // 4. Mid wind wave B (22m wavelength, phase speed ~7.0 m/s, fades smoothly near horizon)
-  makeWave(0.951, -0.309, 22, 0.09, 0.19, 191, true),
-  // 5. Crisp surface chop (14m wavelength, phase speed ~5.6 m/s, fades smoothly near horizon)
-  makeWave(-0.259, -0.966, 14, 0.052, 0.095, 239, true),
+  // 0. Primary monster trade-wind swell (76m wavelength, phase speed ~15.4 m/s)
+  makeWave(0.857, 0.515, 76, 0.92, 1.85, 122, false),
+  // 1. Secondary cross-swell (50m wavelength, phase speed ~12.4 m/s -> steep pyramid peaks!)
+  makeWave(-0.424, 0.906, 50, 0.62, 1.25, 149, false),
+  // 2. Deep ocean groundswell (122m wavelength, phase speed ~19.5 m/s -> rolling sea valleys)
+  makeWave(-0.883, -0.469, 122, 0.56, 1.05, 96, false),
+  // 3. Aggressive ramp wave A (31m wavelength, phase speed ~9.8 m/s -> snappy jet-ski ramps!)
+  makeWave(0.638, -0.770, 31, 0.34, 0.68, 190, false),
+  // 4. Aggressive wind chop B (20m wavelength, phase speed ~8.0 m/s, fades smoothly near horizon)
+  makeWave(0.951, -0.309, 20, 0.19, 0.36, 239, true),
+  // 5. Crisp surface bite (13m wavelength, phase speed ~6.4 m/s, fades smoothly near horizon)
+  makeWave(-0.259, -0.966, 13, 0.11, 0.19, 294, true),
 ];
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes exact island wave-sheltering multiplier at world (x, z), matching the GPU OceanRenderer shader 1:1.
+ * Returns 0.18 right against beaches/rocks (calm sheltered cove) -> 1.0 beyond 34m in open ocean!
+ */
+export function computeIslandWaveShelter(
+  x: number,
+  z: number,
+  colliders?: readonly IslandCollider[]
+): number {
+  if (!colliders || colliders.length === 0) return 1.0;
+  let minShore = 120;
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    const d = Math.hypot(x - c.x, z - c.z) - c.radius;
+    if (d < minShore) minShore = d;
+  }
+  const t = smoothstep(0.0, ISLAND_SHELTER_DIST, minShore);
+  return ISLAND_MIN_WAVE_SCALE + (1.0 - ISLAND_MIN_WAVE_SCALE) * t;
+}
 
 /** Wraps any simulation or UTC time safely into [0, 600) */
 export function wrapOceanTime(time: number): number {
@@ -72,53 +186,88 @@ export function wrapOceanTime(time: number): number {
   return m < 0 ? m + OCEAN_WAVE_CYCLE_SEC : m;
 }
 
-/**
- * Evaluates exact Gerstner wave height at world position (x, z) using a fast 1-step
- * horizontal inverse correction so ships, crates, and splashes sit on the pinched crests.
- */
-export function getWaveHeight(x: number, z: number, time: number): number {
-  const t = wrapOceanTime(time);
-
-  // Step 1: estimate rest-grid origin (x0, z0) by undoing horizontal trochoid shift
-  let x0 = x;
-  let z0 = z;
-  for (let i = 0; i < 4; i++) {
-    const w = GERSTNER_WAVES[i];
-    const theta = (x * w.dx + z * w.dz) * w.k - t * w.speed;
-    const s = Math.sin(theta) * w.horiz;
-    x0 += s * w.dx;
-    z0 += s * w.dz;
-  }
-
-  // Step 2: evaluate vertical elevation at corrected rest coordinate
+/** Evaluates dynamic explosion/skill radial shockwaves at world (x, z) matching OceanRenderer vertex shader 1:1 */
+function evalShockwavesHeightOnly(x: number, z: number): number {
+  if (activeShockwaves.length === 0) return 0;
   let h = 0;
-  for (let i = 0; i < GERSTNER_WAVES.length; i++) {
-    const w = GERSTNER_WAVES[i];
-    const theta = (x0 * w.dx + z0 * w.dz) * w.k - t * w.speed;
-    h += Math.cos(theta) * w.amp;
+  for (let i = 0; i < activeShockwaves.length; i++) {
+    const sw = activeShockwaves[i];
+    const dx = x - sw.x;
+    const dz = z - sw.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > sw.maxRadius) continue;
+
+    const front = sw.age * sw.speed;
+    const delta = dist - front;
+    const normDelta = delta / sw.ringSigma;
+    if (Math.abs(normDelta) > 2.6) continue;
+
+    const ringEnv = Math.exp(-normDelta * normDelta);
+    const timeFade = Math.max(0, 1 - sw.age / sw.duration);
+    const radialFade = Math.max(0, 1 - dist / sw.maxRadius);
+    const env = ringEnv * timeFade * timeFade * radialFade;
+    h += Math.cos(delta * sw.k) * sw.amplitude * env;
   }
   return h;
 }
 
 /**
- * Evaluates Gerstner wave elevation and exact analytical surface slopes (dY/dx, dY/dz)
- * for natural ship pitching and rolling across ocean swells.
+ * Evaluates exact Gerstner wave height + dynamic explosion/skill shockwaves at world position (x, z).
  */
-export function sampleWave(x: number, z: number, time: number): WaveSample {
+export function getWaveHeight(
+  x: number,
+  z: number,
+  time: number,
+  colliders?: readonly IslandCollider[]
+): number {
   const t = wrapOceanTime(time);
+  const shelter = computeIslandWaveShelter(x, z, colliders);
 
-  // Inverse horizontal Gerstner correction (primary 4 swells)
   let x0 = x;
   let z0 = z;
   for (let i = 0; i < 4; i++) {
     const w = GERSTNER_WAVES[i];
     const theta = (x * w.dx + z * w.dz) * w.k - t * w.speed;
-    const s = Math.sin(theta) * w.horiz;
+    const s = Math.sin(theta) * w.horiz * shelter;
     x0 += s * w.dx;
     z0 += s * w.dz;
   }
 
   let h = 0;
+  for (let i = 0; i < GERSTNER_WAVES.length; i++) {
+    const w = GERSTNER_WAVES[i];
+    const theta = (x0 * w.dx + z0 * w.dz) * w.k - t * w.speed;
+    h += Math.cos(theta) * w.amp * shelter;
+  }
+
+  return h + evalShockwavesHeightOnly(x, z);
+}
+
+/**
+ * Evaluates sheltered Gerstner swells + active explosion/skill shockwaves:
+ * returns elevation, exact analytical slopes (dY/dx, dY/dz), and vertical surface velocity (dY/dt).
+ */
+export function sampleWave(
+  x: number,
+  z: number,
+  time: number,
+  colliders?: readonly IslandCollider[]
+): WaveSample {
+  const t = wrapOceanTime(time);
+  const shelter = computeIslandWaveShelter(x, z, colliders);
+
+  let x0 = x;
+  let z0 = z;
+  for (let i = 0; i < 4; i++) {
+    const w = GERSTNER_WAVES[i];
+    const theta = (x * w.dx + z * w.dz) * w.k - t * w.speed;
+    const s = Math.sin(theta) * w.horiz * shelter;
+    x0 += s * w.dx;
+    z0 += s * w.dz;
+  }
+
+  let h = 0;
+  let velY = 0;
   let tx = 1;
   let ty = 0;
   let tz = 0;
@@ -132,10 +281,11 @@ export function sampleWave(x: number, z: number, time: number): WaveSample {
     const c = Math.cos(theta);
     const s = Math.sin(theta);
 
-    h += c * w.amp;
+    const amp = w.amp * shelter;
+    h += c * amp;
+    velY += amp * w.speed * s;
 
-    // Gentle slope weight on shortest chop so big ships ride swells smoothly without micro-jitter
-    const slopeWeight = i === 5 ? 0.55 : 1.0;
+    const slopeWeight = (i === 5 ? 0.55 : 1.0) * shelter;
     const sc = w.steepness * c * slopeWeight;
     const ka = w.k * w.amp * s * slopeWeight;
 
@@ -148,16 +298,58 @@ export function sampleWave(x: number, z: number, time: number): WaveSample {
     bz -= w.dz * w.dz * sc;
   }
 
-  // Analytical surface normal N = B x T (points upward +Y)
   const nx = by * tz - bz * ty;
   const ny = bz * tx - bx * tz;
   const nz = bx * ty - by * tx;
   const invNy = ny > 0.001 ? 1 / ny : 1;
 
+  let slopeX = -nx * invNy;
+  let slopeZ = -nz * invNy;
+
+  // Add physical aggressive radial shockwaves from nearby explosions & skills!
+  for (let i = 0; i < activeShockwaves.length; i++) {
+    const sw = activeShockwaves[i];
+    const dx = x - sw.x;
+    const dz = z - sw.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > sw.maxRadius) continue;
+
+    const front = sw.age * sw.speed;
+    const delta = dist - front;
+    const normDelta = delta / sw.ringSigma;
+    if (Math.abs(normDelta) > 2.6) continue;
+
+    const ringEnv = Math.exp(-normDelta * normDelta);
+    const timeFade = Math.max(0, 1 - sw.age / sw.duration);
+    const radialFade = Math.max(0, 1 - dist / sw.maxRadius);
+    const env = ringEnv * timeFade * timeFade * radialFade;
+
+    const phase = delta * sw.k;
+    const cosP = Math.cos(phase);
+    const sinP = Math.sin(phase);
+    const ampEnv = sw.amplitude * env;
+
+    h += cosP * ampEnv;
+
+    // Exact radial derivative dh/dr -> physically pushes & tilts boats outward from blast!
+    const dHdR =
+      ampEnv * (-sw.k * sinP - (2 * normDelta / sw.ringSigma) * cosP);
+    if (dist > 0.25) {
+      const invD = 1 / dist;
+      slopeX += dHdR * (dx * invD);
+      slopeZ += dHdR * (dz * invD);
+    }
+
+    // Outward moving wavefront vertical velocity dh/dt = -speed * dh/dr -> launches boats airborne!
+    velY += -dHdR * sw.speed;
+  }
+
   return {
     height: h,
-    slopeX: -nx * invNy,
-    slopeZ: -nz * invNy,
+    slopeX,
+    slopeZ,
+    velY,
+    shelter,
   };
 }
 
@@ -250,12 +442,12 @@ export function getOceanGerstnerGlsl(): string {
 
       ${waveBlocks}
 
-      // Exact Jacobian determinant of horizontal compression -> predicts breaking crests!
+      // Exact Jacobian determinant of horizontal compression -> predicts breaking whitecaps!
       float jacobian = T.x * B.z - T.z * B.x;
       GerstnerSample res;
       res.disp = disp;
       res.normal = normalize(cross(B, T));
-      res.crestFold = clamp((1.0 - jacobian) * 2.75, 0.0, 1.0);
+      res.crestFold = clamp((1.0 - jacobian) * 1.85, 0.0, 1.0);
       return res;
     }
   `;
