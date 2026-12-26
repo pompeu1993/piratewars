@@ -29,6 +29,9 @@ export class CameraController {
   private attractFocusZ = 0;
   private zoomFactor = 1.0;
   private trauma = 0;
+  private shakeClock = 0;
+  private baseFov = 50;
+  private currentFov = 50;
 
   setTouchMode(isTouch: boolean): void {
     this.isTouchDevice = isTouch;
@@ -92,11 +95,12 @@ export class CameraController {
     this.currentPos.lerp(this.targetPos, camSmooth);
     this.currentLook.lerp(this.targetLook, camSmooth);
 
+    this.shakeClock += dt;
     this.trauma = Math.max(0, this.trauma - dt * 2.1);
     const shake = this.trauma * this.trauma * 0.85;
-    const ox = shake > 0.001 ? (Math.random() * 2 - 1) * shake : 0;
-    const oy = shake > 0.001 ? (Math.random() * 2 - 1) * shake * 0.6 : 0;
-    const oz = shake > 0.001 ? (Math.random() * 2 - 1) * shake : 0;
+    const ox = shake > 0.001 ? (Math.sin(this.shakeClock * 31.7) * 0.65 + Math.sin(this.shakeClock * 53.1) * 0.35) * shake : 0;
+    const oy = shake > 0.001 ? (Math.cos(this.shakeClock * 27.3) * 0.65 + Math.sin(this.shakeClock * 47.9) * 0.35) * shake * 0.6 : 0;
+    const oz = shake > 0.001 ? (Math.sin(this.shakeClock * 37.9 + 1.4) * 0.65 + Math.cos(this.shakeClock * 59.3) * 0.35) * shake : 0;
 
     camera.position.set(this.currentPos.x + ox, this.currentPos.y + oy, this.currentPos.z + oz);
     camera.lookAt(this.currentLook.x, this.currentLook.y, this.currentLook.z);
@@ -343,21 +347,35 @@ export class CameraController {
 
     const minFar = this.isTouchDevice ? 360 : 650;
     const neededFar = Math.max(minFar, this.targetPos.y * (this.isTouchDevice ? 9 : 12) + 220);
+    // AAA subtle dynamic FOV breathing at high sail speed (zero disorientation, rich speed sensation!)
+    const speedMag = Math.hypot(vx, vz);
+    const desiredFov = this.baseFov + THREE.MathUtils.clamp((speedMag - 8) * 0.24, 0, this.isTouchDevice ? 3.5 : 5.5);
+    this.currentFov += (desiredFov - this.currentFov) * (1 - Math.exp(-dt * 3.8));
+    let projDirty = false;
     if (Math.abs(camera.far - neededFar) > 40) {
       camera.far = neededFar;
+      projDirty = true;
+    }
+    if (Math.abs(camera.fov - this.currentFov) > 0.08) {
+      camera.fov = this.currentFov;
+      projDirty = true;
+    }
+    if (projDirty) {
       camera.updateProjectionMatrix();
     }
 
-    const posRate = this.mode === 'chase' ? 5.0 : this.isTouchDevice ? 8.5 : 6.0;
-    const lookRate = this.isTouchDevice ? 10.5 : 8.5;
+    const posRate = this.mode === 'chase' ? 5.2 : this.isTouchDevice ? 8.8 : 6.2;
+    const lookRate = this.isTouchDevice ? 10.8 : 8.8;
     this.currentPos.lerp(this.targetPos, 1 - Math.exp(-dt * posRate));
     this.currentLook.lerp(this.targetLook, 1 - Math.exp(-dt * lookRate));
 
+    // AAA multi-frequency smooth harmonic trauma shake (punchy & clean, zero harsh white-noise jitter!)
+    this.shakeClock += dt;
     this.trauma = Math.max(0, this.trauma - dt * 1.9);
     const shake = this.trauma * this.trauma * (this.isTouchDevice ? 0.95 : 1.4);
-    const ox = shake > 0.001 ? (Math.random() * 2 - 1) * shake : 0;
-    const oy = shake > 0.001 ? (Math.random() * 2 - 1) * shake * 0.7 : 0;
-    const oz = shake > 0.001 ? (Math.random() * 2 - 1) * shake : 0;
+    const ox = shake > 0.001 ? (Math.sin(this.shakeClock * 34.3) * 0.65 + Math.cos(this.shakeClock * 57.1) * 0.35) * shake : 0;
+    const oy = shake > 0.001 ? (Math.cos(this.shakeClock * 29.7) * 0.65 + Math.sin(this.shakeClock * 51.3) * 0.35) * shake * 0.7 : 0;
+    const oz = shake > 0.001 ? (Math.sin(this.shakeClock * 41.1 + 1.2) * 0.65 + Math.cos(this.shakeClock * 63.7) * 0.35) * shake : 0;
 
     camera.position.set(this.currentPos.x + ox, this.currentPos.y + oy, this.currentPos.z + oz);
     camera.lookAt(this.currentLook.x, this.currentLook.y, this.currentLook.z);

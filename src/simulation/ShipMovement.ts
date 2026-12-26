@@ -1,6 +1,6 @@
 import { WORLD_CONFIG } from '../config/worldConfig';
 import type { IslandCollider } from '../world/ChunkGenerator';
-import { sampleWakeTrail, sampleWave } from '../world/OceanWaveField';
+import { getWaveHeight, sampleWakeTrail, sampleWave } from '../world/OceanWaveField';
 import { DUTCHMAN_CONFIG, GHOST_MIST_CONFIG, type ShipEntity } from './ShipEntity';
 
 export interface LandingImpact {
@@ -17,7 +17,7 @@ export interface MovementEvents {
 }
 
 const TWO_PI = Math.PI * 2;
-const AIR_GRAVITY = 14.5;
+const AIR_GRAVITY = 15.2;
 
 function normalizeAngle(a: number): number {
   if (!Number.isFinite(a)) return 0;
@@ -28,6 +28,61 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+/** AAA semi-implicit second-order spring integrator (smooth inertial nautical feel with natural settle!) */
+function stepSecondOrderSpring(
+  val: number,
+  vel: number,
+  target: number,
+  omega: number,
+  zeta: number,
+  dt: number
+): [number, number] {
+  const f = 1 + 2 * dt * zeta * omega;
+  const oo = omega * omega;
+  const hoo = dt * oo;
+  const hhoo = dt * hoo;
+  const detInv = 1 / (f + hhoo);
+  const nextVal = (f * val + dt * vel + hhoo * target) * detInv;
+  const nextVel = (vel + hoo * (target - val)) * detInv;
+  return [nextVal, nextVel];
+}
+
+/**
+ * AAA 4-point hull buoyancy wave sampler (Bow, Stern, Port, Starboard):
+ * Tiny boats bob nimbly on short chop while colossal warships bridge across chop and pitch majestically over swells!
+ */
+function sampleFourPointHullAngles(
+  ship: ShipEntity,
+  fx: number,
+  fz: number,
+  rx: number,
+  rz: number,
+  time: number,
+  colliders?: readonly IslandCollider[]
+): { pitchAngle: number; rollAngle: number } {
+  const halfL = Math.max(1.4, ship.stats.effectiveLength * 0.42);
+  const halfW = Math.max(0.85, ship.stats.effectiveWidth * 0.46);
+
+  const bowX = ship.x + fx * halfL;
+  const bowZ = ship.z + fz * halfL;
+  const sternX = ship.x - fx * halfL;
+  const sternZ = ship.z - fz * halfL;
+  const portX = ship.x + rx * halfW;
+  const portZ = ship.z + rz * halfW;
+  const stbdX = ship.x - rx * halfW;
+  const stbdZ = ship.z - rz * halfW;
+
+  const hBow = getWaveHeight(bowX, bowZ, time, colliders) + sampleWakeTrail(bowX, bowZ, ship.id).height;
+  const hStern = getWaveHeight(sternX, sternZ, time, colliders) + sampleWakeTrail(sternX, sternZ, ship.id).height;
+  const hPort = getWaveHeight(portX, portZ, time, colliders) + sampleWakeTrail(portX, portZ, ship.id).height;
+  const hStbd = getWaveHeight(stbdX, stbdZ, time, colliders) + sampleWakeTrail(stbdX, stbdZ, ship.id).height;
+
+  // Bow higher than stern -> negative X rotation tilts the bow upward (+Z forward)
+  const pitchAngle = -Math.atan2(hBow - hStern, halfL * 2);
+  const rollAngle = Math.atan2(hPort - hStbd, halfW * 2);
+  return { pitchAngle, rollAngle };
+}
+
 export function updateShipMovement(
   ship: ShipEntity,
   dt: number,
@@ -36,14 +91,36 @@ export function updateShipMovement(
 ): MovementEvents {
   const out: MovementEvents = {};
 
+  // Self-healing NaN / Infinity safety guard so physics can NEVER freeze a ship!
+  if (!Number.isFinite(ship.x) || !Number.isFinite(ship.z)) {
+    ship.x = 0;
+    ship.z = 0;
+  }
+  if (!Number.isFinite(ship.vx)) ship.vx = 0;
+  if (!Number.isFinite(ship.vz)) ship.vz = 0;
+  if (!Number.isFinite(ship.y)) ship.y = 0;
+  if (!Number.isFinite(ship.vy)) ship.vy = 0;
+  if (!Number.isFinite(ship.yaw)) ship.yaw = 0;
+  if (!Number.isFinite(ship.angularVel)) ship.angularVel = 0;
+  if (!Number.isFinite(ship.pitch)) ship.pitch = 0;
+  if (!Number.isFinite(ship.roll)) ship.roll = 0;
+  if (!Number.isFinite(ship.pitchVel)) ship.pitchVel = 0;
+  if (!Number.isFinite(ship.rollVel)) ship.rollVel = 0;
+  if (!Number.isFinite(ship.dutchmanPhaseTimer)) ship.dutchmanPhaseTimer = 0;
+
   // Reset single-tick landing crush window before stepping physics
   ship.lastFallHeight = 0;
   ship.lastFallSpeed = 0;
 
-  // Visual timers decay even while sinking
+  // Visual timers & AAA second-order spring recovery for recoil + waterline heave dip
   ship.hitFlash = Math.max(0, ship.hitFlash - dt * 4.5);
-  ship.growthBounce = Math.max(0, ship.growthBounce - dt * 3.2);
-  ship.recoilOffset = Math.max(0, ship.recoilOffset - dt * 4.0);
+  ship.growthBounce = Math.max(0, ship.growthBounce - dt * 2.8);
+  [ship.recoilOffset, ship.recoilVel] = stepSecondOrderSpring(ship.recoilOffset, ship.recoilVel, 0, 11.5, 0.72, dt);
+  if (Math.abs(ship.recoilOffset) < 0.002 && Math.abs(ship.recoilVel) < 0.01) {
+    ship.recoilOffset = 0;
+    ship.recoilVel = 0;
+  }
+  [ship.heaveDip, ship.heaveDipVel] = stepSecondOrderSpring(ship.heaveDip, ship.heaveDipVel, 0, 7.2, 0.62, dt);
   if (ship.jumpCooldown > 0) ship.jumpCooldown = Math.max(0, ship.jumpCooldown - dt);
 
   if (ship.dutchmanCooldown > 0 && ship.dutchmanPhase === 'none') {
@@ -155,19 +232,19 @@ export function updateShipMovement(
     const landing = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
     if (landing) out.landing = landing;
 
-    const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
-    const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
-    const turnBank = -ship.angularVel * 0.105 * (0.4 + 0.6 * speedNorm);
+    const hullAngles = sampleFourPointHullAngles(ship, nfx, nfz, nrx, nrz, time, colliders);
+    const turnBank = -ship.angularVel * 0.115 * (0.4 + 0.6 * speedNorm);
     const targetPitch = ship.airborne
-      ? clamp(-ship.vy * 0.062, -0.38, 0.52)
-      : clamp(-Math.atan(waveFwdSlope) * 0.82, -0.44, 0.44);
+      ? clamp(-ship.vy * 0.056, -0.36, 0.48)
+      : clamp(hullAngles.pitchAngle * 0.92, -0.44, 0.44);
     const targetRoll = clamp(
-      (ship.airborne ? ship.roll * 0.92 : Math.atan(waveSideSlope) * 0.78) + turnBank,
+      (ship.airborne ? ship.roll * 0.92 : hullAngles.rollAngle * 0.92) + turnBank,
       -0.48,
       0.48
     );
-    ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * 8));
-    ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7.5));
+    const springOmega = clamp(7.2 / Math.pow(sizeRatio, 0.24), 4.0, 7.6);
+    [ship.pitch, ship.pitchVel] = stepSecondOrderSpring(ship.pitch, ship.pitchVel, targetPitch, springOmega, 0.72, dt);
+    [ship.roll, ship.rollVel] = stepSecondOrderSpring(ship.roll, ship.rollVel, targetRoll, springOmega * 0.88, 0.68, dt);
     return out;
   }
 
@@ -285,13 +362,13 @@ export function updateShipMovement(
   let fwdSpeed = ship.vx * fx + ship.vz * fz;
   let latSpeed = ship.vx * rx + ship.vz * rz;
 
-  // Steering: crisp in water, reduced rudder authority while flying airborne off a wave crest!
+  // Steering: crisp in water, responsive partial rudder authority even during brief crest hops (never feels locked!)
   const speedNorm = Math.min(1, Math.abs(fwdSpeed) / Math.max(1, ship.stats.maxSpeed));
-  const airSteerMult = ship.airborne ? 0.24 : 1.0;
-  const steerAuthority = (0.65 + 0.35 * speedNorm) * airSteerMult;
+  const airSteerMult = ship.airborne ? 0.56 : 1.0;
+  const steerAuthority = (0.68 + 0.32 * speedNorm) * airSteerMult;
   const reverseFlip = fwdSpeed < -1.2 ? -1 : 1;
   const targetAngVel = ship.inputSteer * ship.stats.turnSpeed * steerAuthority * reverseFlip;
-  ship.angularVel += (targetAngVel - ship.angularVel) * (1 - Math.exp(-dt * 8.0));
+  ship.angularVel += (targetAngVel - ship.angularVel) * (1 - Math.exp(-dt * 8.5));
   ship.yaw += ship.angularVel * dt;
 
   // Recompute basis after yaw update
@@ -324,7 +401,12 @@ export function updateShipMovement(
     }
     latSpeed *= Math.exp(-dt * 4.2);
   } else {
-    // Low midair aerodynamic drag so boats soar cleanly from crest to crest over troughs!
+    // Keep subtle sail wind push responsive while gliding airborne so throttle NEVER feels dead!
+    if (ship.inputThrottle > 0.01) {
+      fwdSpeed += ship.inputThrottle * ship.stats.acceleration * 0.28 * dt;
+    } else if (ship.inputThrottle < -0.01) {
+      fwdSpeed += ship.inputThrottle * ship.stats.acceleration * 0.18 * dt;
+    }
     fwdSpeed *= Math.exp(-dt * 0.09);
     latSpeed *= Math.exp(-dt * 0.22);
   }
@@ -392,23 +474,25 @@ export function updateShipMovement(
   const landing = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
   if (landing) out.landing = landing;
 
-  // Dynamic pitch & roll: aggressive swell tilting in water, heroic nose-up jet-ski arc in midair!
-  const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
-  const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
-  const accelPitch = !ship.airborne ? -ship.inputThrottle * 0.065 : 0;
-  const turnBank = -ship.angularVel * 0.11 * (0.4 + 0.6 * speedNorm);
+  // AAA 4-point hull pitch & roll driven by critically-damped harmonic springs (heavy cinematic sway on big ships!)
+  const hullAngles = sampleFourPointHullAngles(ship, nfx, nfz, nrx, nrz, time, colliders);
+  const accelPitch = !ship.airborne ? -ship.inputThrottle * 0.068 : 0;
+  const turnBank = -ship.angularVel * 0.135 * (0.35 + 0.65 * speedNorm);
 
   const targetPitch = ship.airborne
-    ? clamp(-ship.vy * 0.062, -0.38, 0.52)
-    : clamp(-Math.atan(waveFwdSlope) * 0.86 + accelPitch, -0.46, 0.46);
+    ? clamp(-ship.vy * 0.058, -0.36, 0.5)
+    : clamp(hullAngles.pitchAngle * 0.94 + accelPitch, -0.45, 0.45);
   const targetRoll = clamp(
-    (ship.airborne ? ship.roll * 0.94 : Math.atan(waveSideSlope) * 0.84) + turnBank,
+    (ship.airborne ? ship.roll * 0.94 : hullAngles.rollAngle * 0.92) + turnBank,
     -0.52,
     0.52
   );
 
-  ship.pitch += (targetPitch - ship.pitch) * (1 - Math.exp(-dt * (ship.airborne ? 6.5 : 8.5)));
-  ship.roll += (targetRoll - ship.roll) * (1 - Math.exp(-dt * 7.5));
+  // Larger hulls have deeper, slower nautical rocking frequencies; rowboats stay nimble and snappy
+  const springOmega = clamp(7.4 / Math.pow(sizeRatio, 0.24), 4.1, 7.8);
+  const pitchOmega = ship.airborne ? springOmega * 0.85 : springOmega;
+  [ship.pitch, ship.pitchVel] = stepSecondOrderSpring(ship.pitch, ship.pitchVel, targetPitch, pitchOmega, 0.72, dt);
+  [ship.roll, ship.rollVel] = stepSecondOrderSpring(ship.roll, ship.rollVel, targetRoll, springOmega * 0.86, 0.66, dt);
 
   return out;
 }
@@ -448,21 +532,24 @@ function stepVerticalWaveJump(
       ship.peakAirClearance = clearance;
     }
 
-    // Splashdown back into the next ocean wave!
-    if (ship.y <= waterlineY && ship.vy < 0) {
+    // Splashdown back into the next ocean wave (with failsafe so a ship can NEVER get stuck airborne!)
+    const hitWater = ship.y <= waterlineY && (ship.vy <= 0.85 || ship.airTime > 0.25);
+    if (hitWater || ship.airTime > 2.8) {
       const impactSpeed = Math.abs(ship.vy - rampVelY);
       const fallHeight = Math.max(0, ship.peakAirClearance);
       const hadRealAir = ship.airTime > 0.14;
       ship.airborne = false;
       ship.airTime = 0;
       ship.peakAirClearance = 0;
-      ship.jumpCooldown = 0.26;
+      ship.jumpCooldown = 0.44;
       // Preserve landing stats for CollisionSystem's aerial crush check on this tick!
       ship.lastFallHeight = hadRealAir ? fallHeight : 0;
       ship.lastFallSpeed = hadRealAir ? impactSpeed : 0;
-      // Plunge briefly into the trough scaled by drop energy then spring back up cleanly
-      ship.y = waterlineY - Math.min(1.35, 0.12 + fallHeight * 0.08 + impactSpeed * 0.035);
-      ship.vy = -Math.min(5.5, impactSpeed * 0.24);
+      // AAA spring waterline plunge & buoyant rebound on splashdown!
+      ship.y = waterlineY - Math.min(1.15, 0.1 + fallHeight * 0.07 + impactSpeed * 0.03);
+      ship.vy = -Math.min(4.8, impactSpeed * 0.22);
+      ship.heaveDipVel -= Math.min(4.2, 0.9 + fallHeight * 0.45);
+      ship.pitchVel += Math.min(2.4, 0.4 + impactSpeed * 0.12);
       if (hadRealAir && (fallHeight > 0.3 || impactSpeed > 2.5)) {
         const splashIntensity = clamp(0.6 + fallHeight * 0.26 + impactSpeed * 0.11, 0.7, 3.6);
         return { fallHeight, impactSpeed, splashIntensity };

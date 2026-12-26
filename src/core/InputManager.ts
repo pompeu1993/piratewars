@@ -57,10 +57,12 @@ export class InputManager {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.domElement.addEventListener('mousedown', this.onMouseDown);
+    this.domElement.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('mouseup', this.onMouseUp);
     this.domElement.addEventListener('mousemove', this.onMouseMove);
-    this.domElement.addEventListener('wheel', this.onWheel, { passive: true });
+    window.addEventListener('wheel', this.onWheel, { passive: true });
     this.domElement.addEventListener('touchstart', this.onCanvasTouchStart, { passive: false });
     this.domElement.addEventListener('touchmove', this.onCanvasTouchMove, { passive: false });
     this.domElement.addEventListener('touchend', this.onCanvasTouchEnd, { passive: true });
@@ -123,7 +125,7 @@ export class InputManager {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (!this.enabled || this.isTypingTarget(e.target)) return;
-    const code = e.code;
+    const code = this.normalizeMoveCode(e);
     if (
       code === 'Space' ||
       code === 'ArrowUp' ||
@@ -158,6 +160,28 @@ export class InputManager {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    this.keys.delete(this.normalizeMoveCode(e));
+  };
+
+  private normalizeMoveCode(e: KeyboardEvent): string {
+    if (e.code) return e.code;
+    const k = e.key?.toLowerCase();
+    if (k === 'w') return 'KeyW';
+    if (k === 's') return 'KeyS';
+    if (k === 'a') return 'KeyA';
+    if (k === 'd') return 'KeyD';
+    if (k === ' ') return 'Space';
+    return e.key || '';
+  }
+
+  private onContextMenu = (e: MouseEvent): void => {
+    if (this.enabled) e.preventDefault();
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.onBlur();
+    }
   };
 
   private onBlur = (): void => {
@@ -167,6 +191,8 @@ export class InputManager {
     this.joyActive = false;
     this.joyX = 0;
     this.joyY = 0;
+    this.canvasTouchId = null;
+    this.lastPinchDist = 0;
   };
 
   private onMouseDown = (e: MouseEvent): void => {
@@ -201,6 +227,17 @@ export class InputManager {
   private onCanvasTouchStart = (e: TouchEvent): void => {
     if (!this.enabled) return;
     e.preventDefault();
+    // Self-heal stale canvasTouchId if a previous touchend was dropped by the OS
+    if (this.canvasTouchId !== null) {
+      let stillActive = false;
+      for (let i = 0; i < e.touches.length; i++) {
+        if (e.touches[i].identifier === this.canvasTouchId) {
+          stillActive = true;
+          break;
+        }
+      }
+      if (!stillActive) this.canvasTouchId = null;
+    }
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -313,10 +350,12 @@ export class InputManager {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.domElement.removeEventListener('mousedown', this.onMouseDown);
+    this.domElement.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('mouseup', this.onMouseUp);
     this.domElement.removeEventListener('mousemove', this.onMouseMove);
-    this.domElement.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('wheel', this.onWheel);
     this.domElement.removeEventListener('touchstart', this.onCanvasTouchStart);
     this.domElement.removeEventListener('touchmove', this.onCanvasTouchMove);
     this.domElement.removeEventListener('touchend', this.onCanvasTouchEnd);

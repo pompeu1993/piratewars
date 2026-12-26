@@ -72,11 +72,13 @@ export class ShipRenderer {
     camera: THREE.Camera,
     time: number,
     hideAimIndicator = false,
-    colliders?: readonly IslandCollider[]
+    colliders?: readonly IslandCollider[],
+    renderAlpha = 1.0
   ): void {
     this.aliveIds.clear();
-    const refX = playerShip ? playerShip.x : camera.position.x;
-    const refZ = playerShip ? playerShip.z : camera.position.z;
+    const a = Math.max(0, Math.min(1, renderAlpha));
+    const refX = playerShip ? playerShip.prevX + (playerShip.x - playerShip.prevX) * a : camera.position.x;
+    const refZ = playerShip ? playerShip.prevZ + (playerShip.z - playerShip.prevZ) * a : camera.position.z;
 
     for (let i = 0; i < ships.length; i++) {
       const ship = ships[i];
@@ -102,7 +104,7 @@ export class ShipRenderer {
       const dx = ship.x - refX;
       const dz = ship.z - refZ;
       const distSq = dx * dx + dz * dz;
-      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator, distSq, colliders);
+      this.updateVisual(vis, ship, playerShip, camera, time, hideAimIndicator, distSq, colliders, a);
     }
 
     // Remove visuals for despawned ships
@@ -423,7 +425,8 @@ export class ShipRenderer {
     time: number,
     hideAimIndicator: boolean,
     distSq: number,
-    colliders?: readonly IslandCollider[]
+    colliders?: readonly IslandCollider[],
+    alpha = 1.0
   ): void {
     // Distance frustum/fog culling: completely hide & skip work for ships hidden past horizon fog!
     if (!ship.isPlayer && distSq > this.shipCullDistSq) {
@@ -433,28 +436,47 @@ export class ShipRenderer {
     vis.root.visible = true;
     const isNearDetail = ship.isPlayer || ship.isRemotePlayer || distSq < this.detailCullDistSq;
 
-    vis.root.position.set(ship.x, ship.y, ship.z);
-    vis.root.rotation.set(0, ship.yaw, 0);
+    // AAA Fixed-Timestep Render Interpolation -> zero micro-judder at 60/90/120/144Hz+ (snap on teleports!)
+    const dPrevX = ship.x - ship.prevX;
+    const dPrevZ = ship.z - ship.prevZ;
+    const a = dPrevX * dPrevX + dPrevZ * dPrevZ > 900 ? 1.0 : alpha;
+    const ix = ship.prevX + dPrevX * a;
+    const iy = ship.prevY + (ship.y - ship.prevY) * a;
+    const iz = ship.prevZ + dPrevZ * a;
+    const rawDyaw = ship.yaw - ship.prevYaw;
+    const shortDyaw = ((((rawDyaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+    const iyaw = ship.prevYaw + shortDyaw * a;
+    const ipitch = ship.prevPitch + (ship.pitch - ship.prevPitch) * a;
+    const iroll = ship.prevRoll + (ship.roll - ship.prevRoll) * a;
+    const iscale = ship.prevScale + (ship.renderedScale - ship.prevScale) * a;
 
-    // Squash & stretch bounce when collecting supplies / growing!
+    vis.root.position.set(ix, iy + ship.heaveDip * 0.35, iz);
+    vis.root.rotation.set(0, iyaw, 0);
+
+    // Elastic AAA growth squash-and-stretch + subtle waterline heave compression on splashdown!
     const bounce = Math.sin(ship.growthBounce * Math.PI) * 0.16;
-    const sx = ship.renderedScale * (1 + bounce);
-    const sy = ship.renderedScale * (1 + bounce * 1.35);
-    const sz = ship.renderedScale * (1 + bounce);
+    const heaveSquash = Math.max(-0.08, Math.min(0.08, ship.heaveDip * 0.065));
+    const sx = iscale * (1 + bounce - heaveSquash * 0.55);
+    const sy = iscale * (1 + bounce * 1.35 + heaveSquash);
+    const sz = iscale * (1 + bounce - heaveSquash * 0.45);
     vis.hullPivot.scale.set(sx, sy, sz);
 
-    // Pitch, roll, and lateral recoil kick + rock opposite to firing broadside
-    const recoilRoll = ship.recoilOffset * 0.12 * ship.recoilSide;
-    vis.hullPivot.rotation.set(ship.pitch, 0, ship.roll + recoilRoll);
-    vis.hullPivot.position.set(-ship.recoilOffset * 0.28 * ship.renderedScale * ship.recoilSide, 0, 0);
+    // Spring-driven pitch, roll, and lateral recoil kick + heel opposite to firing broadside
+    const recoilRoll = ship.recoilOffset * 0.1 * ship.recoilSide;
+    vis.hullPivot.rotation.set(ipitch, 0, iroll + recoilRoll);
+    vis.hullPivot.position.set(-ship.recoilOffset * 0.26 * iscale * ship.recoilSide, 0, 0);
 
-    // Animate paddles for Rowboats
+    // Animate feathered rowing oars for Rowboats in sync with forward speed
     const speed = Math.hypot(ship.vx, ship.vz);
-    const speedNorm = Math.min(1, speed / Math.max(1, ship.stats.maxSpeed));
+    const speedNorm = Math.min(1.25, speed / Math.max(1, ship.stats.maxSpeed));
     if (vis.paddleLeft && vis.paddleRight) {
-      const stroke = Math.sin(time * (4.5 + speed * 0.55)) * (0.25 + Math.min(0.45, speed * 0.04));
+      const oarPhase = time * (4.2 + speed * 0.48) + ship.id;
+      const stroke = Math.sin(oarPhase) * (0.22 + Math.min(0.46, speed * 0.04));
+      const dip = Math.cos(oarPhase) * (0.1 + Math.min(0.18, speed * 0.015));
       vis.paddleLeft.rotation.y = stroke;
+      vis.paddleLeft.rotation.z = dip;
       vis.paddleRight.rotation.y = -stroke;
+      vis.paddleRight.rotation.z = -dip;
     }
 
     // Scale sails visibly by sailScale (anchored at deck level) so larger sail area physically & visually powers higher top speed!
@@ -463,19 +485,25 @@ export class ShipRenderer {
     vis.sailRig.group.scale.set(sailScl, sailScl, 1 + (sailScl - 1) * 0.65);
     vis.sailRig.group.position.y = -(sailScl - 1) * deckAnchorY;
 
-    // Dynamic wind billowing on sails, slight yardarm brace while turning, and fluttering mast pennants
-    const windBreath = Math.sin(time * 3.1 + ship.id * 1.7) * 0.07;
-    const billowZ = 0.78 + speedNorm * 0.62 + windBreath;
+    // AAA multi-harmonic organic wind gusts, luffing sail flutter at low speed, and smooth yardarm turn trim!
+    const windGust =
+      Math.sin(time * 2.6 + ship.id * 1.7) * 0.055 +
+      Math.sin(time * 6.4 + ship.id * 2.9) * (0.045 * (1 - Math.min(1, speedNorm) * 0.55));
+    const targetBillow = 0.72 + Math.min(1.2, speedNorm) * 0.66 + windGust;
+    ship.smoothSailBillow += (targetBillow - ship.smoothSailBillow) * 0.16;
     for (let i = 0; i < vis.sailRig.sailBillows.length; i++) {
-      vis.sailRig.sailBillows[i].scale.z = billowZ;
+      vis.sailRig.sailBillows[i].scale.z = ship.smoothSailBillow;
     }
-    const yardBrace = -ship.angularVel * 0.13;
+    const targetBrace = -ship.angularVel * 0.16;
+    ship.smoothYardBrace += (targetBrace - ship.smoothYardBrace) * 0.14;
     for (let i = 0; i < vis.sailRig.yardPivots.length; i++) {
-      vis.sailRig.yardPivots[i].rotation.y = yardBrace;
+      vis.sailRig.yardPivots[i].rotation.y = ship.smoothYardBrace;
     }
+    const pennantFreq = 5.6 + speedNorm * 4.8;
     for (let i = 0; i < vis.sailRig.pennants.length; i++) {
+      const pPhase = time * pennantFreq + ship.id * 1.3 + i * 1.7;
       vis.sailRig.pennants[i].rotation.y =
-        Math.sin(time * (6.2 + speedNorm * 4.0) + ship.id + i * 1.3) * 0.28 - ship.angularVel * 0.18;
+        Math.sin(pPhase) * 0.24 + Math.sin(pPhase * 1.85) * 0.09 - ship.angularVel * 0.2;
     }
 
     // Animate mini crew on deck (hide when sinking or far away to save mobile draw calls!)
@@ -543,8 +571,8 @@ export class ShipRenderer {
 
     // Scale waterline ring to hull footprint (stays on ocean surface even when airborne or submerged!)
     const ringRadius = Math.max(ship.stats.effectiveWidth, ship.stats.effectiveLength) * 0.56;
-    const waveSurfaceY = getWaveHeight(ship.x, ship.z, time, colliders);
-    vis.ringMesh.position.y = waveSurfaceY - ship.y + 0.18;
+    const waveSurfaceY = getWaveHeight(ix, iz, time, colliders);
+    vis.ringMesh.position.y = waveSurfaceY - iy + 0.18;
     const ringMat = vis.ringMesh.material as THREE.MeshBasicMaterial;
     if (ship.isGhostMistActive) {
       const pulse = 1 + Math.sin(time * 8) * 0.14;

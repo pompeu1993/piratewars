@@ -151,11 +151,11 @@ export class CollisionSystem {
             ship.x += nx * pen;
             ship.z += nz * pen;
 
-            // Remove inward velocity component (smooth slide along shoreline)
+            // Remove inward velocity component cleanly (smooth non-sticking slide along island coastlines!)
             const vn = ship.vx * nx + ship.vz * nz;
             if (vn < 0) {
-              ship.vx -= nx * vn * 1.25;
-              ship.vz -= nz * vn * 1.25;
+              ship.vx -= nx * vn * 1.04;
+              ship.vz -= nz * vn * 1.04;
             }
           }
         }

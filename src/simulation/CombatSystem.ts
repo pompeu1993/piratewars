@@ -186,8 +186,10 @@ export class CombatSystem {
       });
     }
 
-    ship.recoilOffset = 0.95;
+    ship.recoilOffset = 0.85;
+    ship.recoilVel = 6.5;
     ship.recoilSide = side;
+    ship.rollVel += side * ((1.1 + barrels * 0.42) / Math.pow(Math.max(1, ship.stats.mass), 0.26));
   }
 
   private startReload(ship: ShipEntity): void {
@@ -277,8 +279,10 @@ export class CombatSystem {
 
     ship.ammoInSalvo--;
     ship.shotCooldown = ship.stats.fireInterval;
-    ship.recoilOffset = 1.0;
+    ship.recoilOffset = 0.92;
+    ship.recoilVel = 7.2;
     ship.recoilSide = side;
+    ship.rollVel += side * ((1.25 + barrels * 0.48) / Math.pow(Math.max(1, ship.stats.mass), 0.26));
 
     // Lateral recoil kickback opposite to the firing broadside
     const kick = (1.25 + (barrels - 1) * 0.45) / Math.max(1, ship.stats.mass * 0.45);

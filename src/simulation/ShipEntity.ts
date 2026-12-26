@@ -112,13 +112,29 @@ export class ShipEntity {
   public airTime = 0;
   /** Peak clearance (meters above water surface) reached during the current jump */
   public peakAirClearance = 0;
-  /** Non-zero on the tick a ship splashes down from a jump (used for fall-height waves & crush damage!) */
+  /** Non-zero on the tick a ship splashes down from a jump (used for crush damage & splash VFX!) */
   public lastFallHeight = 0;
   public lastFallSpeed = 0;
   public jumpId = 0;
   public jumpCooldown = 0;
   public pitch = 0;
   public roll = 0;
+  // AAA second-order spring velocities for organic nautical pitch, roll, heave & recoil animations
+  public pitchVel = 0;
+  public rollVel = 0;
+  public heaveDip = 0;
+  public heaveDipVel = 0;
+  public recoilVel = 0;
+  // Previous fixed-tick transform snapshot for glass-smooth AAA render interpolation (60/90/120/144Hz+)
+  public prevX: number;
+  public prevY = 0;
+  public prevZ: number;
+  public prevYaw: number;
+  public prevPitch = 0;
+  public prevRoll = 0;
+  public prevScale: number;
+  public smoothYardBrace = 0;
+  public smoothSailBillow = 0.85;
 
   // Progression, currency & Grimório skills
   public supplies: number;
@@ -200,11 +216,26 @@ export class ShipEntity {
     this.x = x;
     this.z = z;
     this.yaw = yaw;
+    this.prevX = x;
+    this.prevZ = z;
+    this.prevYaw = yaw;
     this.supplies = initialSupplies;
     this.stats = computeShipStats(initialSupplies);
     this.hp = this.stats.maxHp;
     this.renderedScale = this.stats.visualScale;
+    this.prevScale = this.renderedScale;
     this.ammoInSalvo = this.stats.shotsPerSalvo;
+  }
+
+  /** Snapshots current transform before a fixed simulation step so ShipRenderer & Camera interpolate at full Hz! */
+  snapshotPrevTransform(): void {
+    this.prevX = this.x;
+    this.prevY = this.y;
+    this.prevZ = this.z;
+    this.prevYaw = this.yaw;
+    this.prevPitch = this.pitch;
+    this.prevRoll = this.roll;
+    this.prevScale = this.renderedScale;
   }
 
   get isReloading(): boolean {

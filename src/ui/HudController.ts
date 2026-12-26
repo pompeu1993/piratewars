@@ -135,8 +135,10 @@ export class HudController {
   private lastTrackerUpdateMs = 0;
   private grimoireOpen = false;
   private rankingCollapsed = false;
-  private joyTouchId: number | null = null;
-  private fireTouchId: number | null = null;
+  private joyPointerId: number | null = null;
+  private firePointerId: number | null = null;
+  private resetJoystickFn: (() => void) | null = null;
+  private resetFireFn: (() => void) | null = null;
   private activeSkillDrag: {
     skill: AimableSkillId;
     pointerId: number;
@@ -585,6 +587,28 @@ export class HudController {
     this.bindTouchJoystick(q('joyBase'), q('joyKnob'), callbacks);
     this.bindTouchCombat(this.touchFireBtn, this.touchSideBtn, q('touchReloadBtn'), callbacks);
 
+    // Prevent any HUD button from holding DOM focus after click (so Space/Arrows NEVER trigger HUD buttons or steal ship controls!)
+    this.root.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement | null)?.closest('button');
+      if (btn instanceof HTMLButtonElement) {
+        btn.blur();
+      }
+    });
+
+    // Global safety reset whenever tab blurs or hides so virtual touch controls can NEVER lock up!
+    window.addEventListener('blur', () => {
+      this.resetJoystickFn?.();
+      this.resetFireFn?.();
+      this.cancelActiveSkillDrag();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.resetJoystickFn?.();
+        this.resetFireFn?.();
+        this.cancelActiveSkillDrag();
+      }
+    });
+
     this.buyDutchmanBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (callbacks.onBuyDutchman()) this.setGrimoireOpen(false);
@@ -657,6 +681,8 @@ export class HudController {
       this.setGrimoireOpen(false);
       this.hideGameOver();
       this.cancelActiveSkillDrag();
+      this.resetJoystickFn?.();
+      this.resetFireFn?.();
       this.leaderTracker.classList.remove('visible');
       for (let i = 0; i < this.humanTrackers.length; i++) {
         this.humanTrackers[i].el.classList.remove('visible');
@@ -765,6 +791,7 @@ export class HudController {
 
     btn.addEventListener('pointerup', (e) => finishDrag(e, false));
     btn.addEventListener('pointercancel', (e) => finishDrag(e, true));
+    btn.addEventListener('lostpointercapture', (e) => finishDrag(e, true));
     // Prevent native click from falling through to canvas after pointer release
     btn.addEventListener('click', (e) => e.stopPropagation());
   }
@@ -807,9 +834,9 @@ export class HudController {
   ): void {
     const updateFromPoint = (clientX: number, clientY: number) => {
       const rect = base.getBoundingClientRect();
+      const maxR = Math.max(20, rect.width * 0.38);
       const cx = rect.left + rect.width * 0.5;
       const cy = rect.top + rect.height * 0.5;
-      const maxR = rect.width * 0.38;
       let dx = clientX - cx;
       let dy = clientY - cy;
       const dist = Math.hypot(dx, dy);
@@ -817,59 +844,70 @@ export class HudController {
         dx = (dx / dist) * maxR;
         dy = (dy / dist) * maxR;
       }
-      knob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+      knob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
       // Normalize to screen axes: x (-1 left..+1 right), y (+1 up..-1 down)
       callbacks.onTouchJoystick(true, dx / maxR, -dy / maxR);
     };
 
     const reset = () => {
-      this.joyTouchId = null;
+      this.joyPointerId = null;
       base.classList.remove('active');
-      knob.style.transform = 'translate(0px, 0px)';
+      knob.style.transform = 'translate3d(0px, 0px, 0)';
       callbacks.onTouchJoystick(false, 0, 0);
     };
+    this.resetJoystickFn = reset;
 
-    base.addEventListener(
-      'touchstart',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (this.joyTouchId !== null || e.changedTouches.length === 0) return;
-        const t = e.changedTouches[0];
-        this.joyTouchId = t.identifier;
-        base.classList.add('active');
-        updateFromPoint(t.clientX, t.clientY);
-      },
-      { passive: false }
-    );
-
-    base.addEventListener(
-      'touchmove',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (this.joyTouchId === null) return;
-        for (let i = 0; i < e.touches.length; i++) {
-          const t = e.touches[i];
-          if (t.identifier === this.joyTouchId) {
-            updateFromPoint(t.clientX, t.clientY);
-            break;
+    // Unified Pointer Events + pointer capture + window-level release guarantee the joystick NEVER locks up!
+    base.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // Always accept a fresh press on the joystick (self-heals any dropped previous pointer!)
+      if (this.joyPointerId !== null && this.joyPointerId !== e.pointerId) {
+        try {
+          if (base.hasPointerCapture(this.joyPointerId)) {
+            base.releasePointerCapture(this.joyPointerId);
           }
-        }
-      },
-      { passive: false }
-    );
-
-    const onEnd = (e: TouchEvent) => {
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        if (e.changedTouches[i].identifier === this.joyTouchId) {
-          reset();
-          break;
+        } catch {
+          // Ignore
         }
       }
+      this.joyPointerId = e.pointerId;
+      try {
+        base.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      base.classList.add('active');
+      updateFromPoint(e.clientX, e.clientY);
+    });
+
+    const onMove = (e: PointerEvent) => {
+      if (this.joyPointerId !== e.pointerId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      updateFromPoint(e.clientX, e.clientY);
     };
-    base.addEventListener('touchend', onEnd, { passive: true });
-    base.addEventListener('touchcancel', onEnd, { passive: true });
+
+    const onEnd = (e: PointerEvent) => {
+      if (this.joyPointerId !== e.pointerId) return;
+      try {
+        if (base.hasPointerCapture(e.pointerId)) {
+          base.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      reset();
+    };
+
+    base.addEventListener('pointermove', onMove);
+    base.addEventListener('pointerup', onEnd);
+    base.addEventListener('pointercancel', onEnd);
+    base.addEventListener('lostpointercapture', onEnd);
+    // Window-level fallback in case capture is lost or unsupported
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onEnd, { passive: true });
+    window.addEventListener('pointercancel', onEnd, { passive: true });
   }
 
   private bindTouchCombat(
@@ -878,57 +916,51 @@ export class HudController {
     reloadBtn: HTMLButtonElement,
     callbacks: HudCallbacks
   ): void {
-    fireBtn.addEventListener(
-      'touchstart',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.changedTouches.length > 0) {
-          this.fireTouchId = e.changedTouches[0].identifier;
-        }
-        fireBtn.classList.add('firing');
-        callbacks.onTouchFire(true);
-      },
-      { passive: false }
-    );
-
-    const endFire = (e: TouchEvent) => {
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        if (this.fireTouchId === null || e.changedTouches[i].identifier === this.fireTouchId) {
-          this.fireTouchId = null;
-          fireBtn.classList.remove('firing');
-          callbacks.onTouchFire(false);
-          break;
-        }
-      }
+    const resetFire = () => {
+      this.firePointerId = null;
+      fireBtn.classList.remove('firing');
+      callbacks.onTouchFire(false);
     };
-    fireBtn.addEventListener('touchend', endFire, { passive: true });
-    fireBtn.addEventListener('touchcancel', endFire, { passive: true });
+    this.resetFireFn = resetFire;
 
-    sideBtn.addEventListener(
-      'touchstart',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        callbacks.onTouchFlipSide();
-      },
-      { passive: false }
-    );
-    sideBtn.addEventListener('click', (e) => {
+    fireBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.firePointerId = e.pointerId;
+      try {
+        fireBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      fireBtn.classList.add('firing');
+      callbacks.onTouchFire(true);
+    });
+
+    const endFire = (e: PointerEvent) => {
+      if (this.firePointerId !== null && this.firePointerId !== e.pointerId) return;
+      try {
+        if (fireBtn.hasPointerCapture(e.pointerId)) {
+          fireBtn.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      resetFire();
+    };
+    fireBtn.addEventListener('pointerup', endFire);
+    fireBtn.addEventListener('pointercancel', endFire);
+    fireBtn.addEventListener('lostpointercapture', endFire);
+    window.addEventListener('pointerup', endFire, { passive: true });
+    window.addEventListener('pointercancel', endFire, { passive: true });
+
+    sideBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       callbacks.onTouchFlipSide();
     });
 
-    reloadBtn.addEventListener(
-      'touchstart',
-      (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        callbacks.onTouchReload();
-      },
-      { passive: false }
-    );
-    reloadBtn.addEventListener('click', (e) => {
+    reloadBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       e.stopPropagation();
       callbacks.onTouchReload();
     });

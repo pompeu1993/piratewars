@@ -36,7 +36,6 @@ import { generateChunk } from './world/ChunkGenerator';
 import {
   clearOceanShockwaves,
   clearWakeTrails,
-  triggerCannonImpactWave,
   triggerLandingWave,
   triggerOceanShockwave,
   triggerSkillWave,
@@ -260,6 +259,7 @@ async function bootstrap(): Promise<void> {
         playerShip.x = spot.x;
         playerShip.z = spot.z;
         playerShip.yaw = Math.atan2(remoteShip.x - spot.x, remoteShip.z - spot.z);
+        playerShip.snapshotPrevTransform();
         worldChunks.update(playerShip.x, playerShip.z);
         cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
         hud.showToast(`⛵ Capitão ${remoteShip.name} avistado nas proximidades!`);
@@ -680,27 +680,13 @@ async function bootstrap(): Promise<void> {
   ai = new AISystem();
   const vfx = new VfxManager(sceneManager.scene, events, sceneManager.isTouchDevice);
 
-  // Camera shake, UI toasts & UNBOUNDED EXTRAVAGANT OCEAN SHOCKWAVES triggered by shots, explosions & skills!
+  // Camera shake, UI toasts & OCEAN SHOCKWAVES strictly for BIG IMPACTS & EXPLOSIONS!
+  // (No shockwaves from regular cannonball splashes/hits or normal boat landings!)
   events.on('cannon:fired', (e) => {
-    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.18);
-  });
-  events.on('water:splash', (e) => {
-    if (e.source === 'cannon' && typeof e.projectileRadius === 'number') {
-      triggerCannonImpactWave(e.x, e.z, e.projectileRadius, e.level ?? 1, e.damage ?? 0, false);
-    } else if (e.source === 'jump') {
-      // Water collision wave scaled directly by the exact height the boat dropped from + its mass/level!
-      triggerLandingWave({
-        x: e.x,
-        z: e.z,
-        fallHeight: e.fallHeight ?? Math.max(0.4, e.scale * 0.9),
-        impactSpeed: e.impactSpeed ?? Math.max(3.5, e.scale * 5.2),
-        shipMass: e.shipMass ?? 1,
-        shipLevel: e.level ?? 1,
-      });
-    }
+    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.16);
   });
   events.on('ship:crush', (e) => {
-    // Devastating aerial crush slams a colossal splash shockwave outward across the ocean!
+    // Devastating aerial crush onto another ship triggers a big impact shockwave!
     triggerLandingWave({
       x: e.x,
       z: e.z,
@@ -724,21 +710,16 @@ async function bootstrap(): Promise<void> {
       }
     }
   });
-  events.on('ship:hit', (e) => {
-    if (e.damage > 0 && typeof e.projectileRadius === 'number') {
-      // Direct cannon hits on hulls also radiate unbounded impact waves scaled by caliber, level & damage!
-      triggerCannonImpactWave(e.x, e.z, e.projectileRadius, e.level ?? 1, e.damage, true);
-    }
-  });
   events.on('ship:ram', (e) => {
-    if (e.intensity > 0.3) {
+    // Only heavy high-speed ship-to-ship collisions generate a big ocean impact wave!
+    if (e.intensity > 0.55) {
       triggerOceanShockwave({
         x: e.x,
         z: e.z,
-        amplitude: 1.65 * e.intensity,
-        speed: 24 + e.intensity * 4,
-        wavelength: 12,
-        maxRadius: 50 + e.intensity * 18,
+        amplitude: 1.75 * e.intensity,
+        speed: 25 + e.intensity * 4,
+        wavelength: 13,
+        maxRadius: 56 + e.intensity * 18,
       });
     }
     if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.32 + e.intensity * 0.35);
@@ -811,18 +792,6 @@ async function bootstrap(): Promise<void> {
     });
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.75);
   });
-  events.on('barrel:dropped', (e) => {
-    triggerSkillWave({
-      x: e.x,
-      z: e.z,
-      baseAmplitude: 1.15,
-      level: e.level ?? 1,
-      scale: e.scale ?? 1,
-      speedBase: 22,
-      wavelengthBase: 10,
-      maxRadiusBase: 40,
-    });
-  });
   events.on('barrel:exploded', (e) => {
     triggerSkillWave({
       x: e.x,
@@ -854,18 +823,6 @@ async function bootstrap(): Promise<void> {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 130) cameraCtrl.addTrauma(0.42 * (1 - dist / 130));
     }
-  });
-  events.on('ghost:activated', (e) => {
-    triggerSkillWave({
-      x: e.x,
-      z: e.z,
-      baseAmplitude: 1.85,
-      level: e.level ?? 1,
-      scale: e.scale,
-      speedBase: 28,
-      wavelengthBase: 12,
-      maxRadiusBase: 64,
-    });
   });
   events.on('greekfire:burst', (e) => {
     triggerSkillWave({
@@ -1411,9 +1368,10 @@ async function bootstrap(): Promise<void> {
     }
 
     if (playerShip.alive) {
-      if (sampled.joyActive) {
+      const hasKbMove = sampled.throttle !== 0 || sampled.steer !== 0;
+      if (sampled.joyActive && !hasKbMove) {
         const joyMag = Math.hypot(sampled.joyX, sampled.joyY);
-        if (joyMag > 0.1) {
+        if (joyMag > 0.08) {
           if (cameraCtrl.mode === 'chase') {
             // Direct rudder + throttle in Chase mode -> eliminates spinning camera feedback loop!
             playerShip.inputSteer = Math.max(-1, Math.min(1, -sampled.joyX * 1.15));
@@ -1650,6 +1608,9 @@ async function bootstrap(): Promise<void> {
     accumulator = Math.min(accumulator + frameDt, FIXED_DT * 5);
     while (accumulator >= FIXED_DT) {
       accumulator -= FIXED_DT;
+      for (let i = 0; i < ships.length; i++) {
+        ships[i].snapshotPrevTransform();
+      }
       try {
         if (gameMode === 'attract') {
           tickAttractSimulation(FIXED_DT);
@@ -1663,6 +1624,8 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    const renderAlpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
+
     if (gameMode === 'attract') {
       const renderTime = wrapOceanTime(simTime + accumulator);
       const focus = cameraCtrl.updateAttractCamera(sceneManager.camera, frameDt, renderTime, ships);
@@ -1670,7 +1633,15 @@ async function bootstrap(): Promise<void> {
       attractFocusZ = focus.focusZ;
 
       ocean.update(renderTime, attractFocusX, attractFocusZ, worldChunks.activeColliders, ships);
-      shipRenderer.sync(ships, null, sceneManager.camera, renderTime, true, worldChunks.activeColliders);
+      shipRenderer.sync(
+        ships,
+        null,
+        sceneManager.camera,
+        renderTime,
+        true,
+        worldChunks.activeColliders,
+        renderAlpha
+      );
       overboardCrew?.update(frameDt, renderTime);
       vfx.update(
         frameDt,
@@ -1699,7 +1670,15 @@ async function bootstrap(): Promise<void> {
         showcaseOrbitOffset
       );
       ocean.update(renderTime, showcaseShip.x, showcaseShip.z, worldChunks.activeColliders, ships);
-      shipRenderer.sync(ships, showcaseShip, sceneManager.camera, renderTime, true, worldChunks.activeColliders);
+      shipRenderer.sync(
+        ships,
+        showcaseShip,
+        sceneManager.camera,
+        renderTime,
+        true,
+        worldChunks.activeColliders,
+        renderAlpha
+      );
       sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
       sceneManager.render();
       return;
@@ -1707,10 +1686,28 @@ async function bootstrap(): Promise<void> {
 
     if (!playerShip) return;
 
-    // Smooth sub-millisecond synchronized global wave clock (zero 60Hz stutter on 120/144Hz monitors!)
+    // Smooth sub-millisecond synchronized global wave clock + interpolated player transform (glass-smooth at 60/90/120/144Hz!)
     const renderWaveTime = mp.getSyncedWaveTime();
-    ocean.update(renderWaveTime, playerShip.x, playerShip.z, worldChunks.activeColliders, ships);
-    shipRenderer.sync(ships, playerShip, sceneManager.camera, renderWaveTime, false, worldChunks.activeColliders);
+    const pDx = playerShip.x - playerShip.prevX;
+    const pDz = playerShip.z - playerShip.prevZ;
+    const camAlpha = pDx * pDx + pDz * pDz > 900 ? 1 : renderAlpha;
+    const camShipX = playerShip.prevX + pDx * camAlpha;
+    const camShipZ = playerShip.prevZ + pDz * camAlpha;
+    const rawCamDyaw = playerShip.yaw - playerShip.prevYaw;
+    const shortCamDyaw =
+      ((((rawCamDyaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
+    const camShipYaw = playerShip.prevYaw + shortCamDyaw * camAlpha;
+
+    ocean.update(renderWaveTime, camShipX, camShipZ, worldChunks.activeColliders, ships);
+    shipRenderer.sync(
+      ships,
+      playerShip,
+      sceneManager.camera,
+      renderWaveTime,
+      false,
+      worldChunks.activeColliders,
+      renderAlpha
+    );
     skillAimPreview?.update(activeSkillAim, playerShip, renderWaveTime, worldChunks.activeColliders);
     overboardCrew?.update(frameDt, renderWaveTime);
     vfx.update(
@@ -1726,9 +1723,9 @@ async function bootstrap(): Promise<void> {
     cameraCtrl.update(
       sceneManager.camera,
       frameDt,
-      playerShip.x,
-      playerShip.z,
-      playerShip.yaw,
+      camShipX,
+      camShipZ,
+      camShipYaw,
       playerShip.vx,
       playerShip.vz,
       playerShip.stats.effectiveLength,
@@ -1741,7 +1738,7 @@ async function bootstrap(): Promise<void> {
         touchAimHeld: lastTouchAimHeld,
       }
     );
-    sceneManager.updateSunTarget(playerShip.x, playerShip.z, playerShip.stats.effectiveLength);
+    sceneManager.updateSunTarget(camShipX, camShipZ, playerShip.stats.effectiveLength);
     hud.update(playerShip, ships, sceneManager.camera);
     sceneManager.render();
   }
