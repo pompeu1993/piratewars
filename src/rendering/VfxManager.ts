@@ -265,6 +265,59 @@ export class VfxManager {
       });
     });
 
+    // 3b. Aerial Crush Slam (landing on top of another ship!): massive wood shatter + foaming water explosion!
+    events.on('ship:crush', (e) => {
+      const s = Math.min(2.8, 0.95 + e.fallHeight * 0.22);
+      this.burst(e.x, e.y + 0.5, e.z, Math.round(22 + s * 10), {
+        behavior: 'debris',
+        colors: [0x8d5a34, 0x5d4037, 0xffab40, 0xff5252],
+        speed: 12.5 * s,
+        upSpeed: 10.5 * s,
+        drag: 0.45,
+        gravity: 16,
+        size: 0.38 * Math.min(1.8, s),
+        maxAge: 0.95,
+      });
+      this.burst(e.x, 0.4, e.z, Math.round(18 + s * 8), {
+        behavior: 'debris',
+        colors: [0xffffff, 0xe0f7fa, 0x4dd0e1],
+        speed: 9.5 * s,
+        upSpeed: 12.5 * s,
+        drag: 0.4,
+        gravity: 16,
+        size: 0.36 * Math.min(1.8, s),
+        maxAge: 0.9,
+      });
+      this.spawnRing({
+        x: e.x,
+        y: 0.22,
+        z: e.z,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        startRadius: 1.2 * s,
+        endRadius: 9.5 * s,
+        maxAge: 1.15,
+        colorHex: 0xffd54f,
+        opacity: 0.9,
+        followWave: true,
+      });
+      this.spawnRing({
+        x: e.x,
+        y: 0.18,
+        z: e.z,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        startRadius: 0.7 * s,
+        endRadius: 7.2 * s,
+        maxAge: 0.92,
+        colorHex: 0xf4fdff,
+        opacity: 0.85,
+        followWave: true,
+      });
+    });
+
     // 4. Ship sunk: explosion fire/smoke plume + tall water fountain + double ocean shockwaves
     events.on('ship:sunk', (e) => {
       const s = Math.min(2.2, 0.8 + e.scale * 0.45);
@@ -965,79 +1018,77 @@ export class VfxManager {
     if (this.wakeAccumulator >= wakeStep) {
       this.wakeAccumulator = 0;
       for (const ship of ships) {
-        if (!ship.alive || ship.isUnderwater || ship.airborne) continue;
-        const spd = Math.hypot(ship.vx, ship.vz);
-        if (spd < 1.8) continue;
-
+        if (!ship.alive || ship.isUnderwater || ship.airborne || ship.isGhostMistActive) continue;
         const fx = Math.sin(ship.yaw);
         const fz = Math.cos(ship.yaw);
+        const fwdSpd = ship.vx * fx + ship.vz * fz;
+        if (fwdSpd < 1.8) continue;
+
         const rx = Math.cos(ship.yaw);
         const rz = -Math.sin(ship.yaw);
-        const speedNorm = Math.min(1.4, spd / Math.max(1, ship.stats.maxSpeed));
+        const speedNorm = Math.min(1.4, fwdSpd / Math.max(1, ship.stats.maxSpeed));
         const lvl = ship.stats.level;
         const lvlFactor = 1 + (lvl - 1) * 0.16;
 
-        // Dual V-wake foam fanning outward from stern quarters
-        const sternX = ship.x - fx * ship.stats.effectiveLength * 0.45;
-        const sternZ = ship.z - fz * ship.stats.effectiveLength * 0.45;
-        const halfW = ship.stats.effectiveWidth * 0.44;
+        // Aerated stern/keel churning foam trail + side quarter curl
+        const sternX = ship.x - fx * ship.stats.effectiveLength * 0.46;
+        const sternZ = ship.z - fz * ship.stats.effectiveLength * 0.46;
+        const halfW = ship.stats.effectiveWidth * 0.36;
+        const sternY = getWaveHeight(sternX, sternZ, time) + 0.08;
+        // Centerline propeller/rudder turbulent froth
+        this.burst(sternX, sternY, sternZ, 1, {
+          behavior: 'foam',
+          colors: [0xffffff, 0xe0f7fa, 0xb2ebf2],
+          speed: 0.7 + speedNorm * 0.6,
+          dirX: -fx * (1.2 + speedNorm * 1.4),
+          dirZ: -fz * (1.2 + speedNorm * 1.4),
+          upSpeed: 0.25,
+          drag: 2.3,
+          gravity: 0.7,
+          size: 0.22 + ship.stats.effectiveWidth * 0.095 + Math.min(0.4, (lvl - 1) * 0.025),
+          maxAge: 1.05 + Math.min(0.55, (lvl - 1) * 0.03),
+        });
         for (const side of [-1, 1]) {
           const wx = sternX + rx * halfW * side;
           const wz = sternZ + rz * halfW * side;
-          const wy = getWaveHeight(wx, wz, time) + 0.08;
-          this.burst(wx, wy, wz, 1, {
+          this.burst(wx, sternY, wz, 1, {
             behavior: 'foam',
             colors: [0xf2fcff, 0xb2ebf2, 0x80deea],
-            speed: 0.9 + lvlFactor * 0.25,
-            dirX: rx * side * (1.8 + speedNorm * 2.5 * Math.min(1.8, lvlFactor)) - fx * 1.2,
-            dirZ: rz * side * (1.8 + speedNorm * 2.5 * Math.min(1.8, lvlFactor)) - fz * 1.2,
-            upSpeed: 0.35 + Math.min(0.8, (lvl - 1) * 0.05),
-            drag: 2.0,
+            speed: 0.85 + lvlFactor * 0.22,
+            dirX: rx * side * (1.6 + speedNorm * 2.2 * Math.min(1.8, lvlFactor)) - fx * 1.5,
+            dirZ: rz * side * (1.6 + speedNorm * 2.2 * Math.min(1.8, lvlFactor)) - fz * 1.5,
+            upSpeed: 0.3 + Math.min(0.75, (lvl - 1) * 0.045),
+            drag: 2.1,
             gravity: 0.9,
-            size: 0.24 + ship.stats.effectiveWidth * 0.085 + Math.min(0.45, (lvl - 1) * 0.03),
-            maxAge: 0.95 + Math.min(0.45, (lvl - 1) * 0.03),
+            size: 0.22 + ship.stats.effectiveWidth * 0.08 + Math.min(0.42, (lvl - 1) * 0.028),
+            maxAge: 1.0 + Math.min(0.5, (lvl - 1) * 0.03),
           });
         }
 
-        // Bow-tip curling wave spray — dramatically evolves as ship level increases!
-        if (speedNorm > 0.24) {
-          const bowX = ship.x + fx * ship.stats.effectiveLength * 0.48;
-          const bowZ = ship.z + fz * ship.stats.effectiveLength * 0.48;
-          const bowY = getWaveHeight(bowX, bowZ, time) + 0.18;
+        // Realistic parabolic bow-sheet spray peeling outward & aft off the slicing cutwater!
+        if (speedNorm > 0.22) {
+          const bowX = ship.x + fx * ship.stats.effectiveLength * 0.44;
+          const bowZ = ship.z + fz * ship.stats.effectiveLength * 0.44;
+          const bowY = getWaveHeight(bowX, bowZ, time) + 0.16;
           const sides: Array<-1 | 1> =
-            lvl >= 4 && !this.isTouchDevice ? [-1, 1] : [Math.random() < 0.5 ? 1 : -1];
+            lvl >= 3 && !this.isTouchDevice ? [-1, 1] : [Math.random() < 0.5 ? 1 : -1];
           const plumeCount = lvl >= 8 && !this.isTouchDevice ? 2 : 1;
 
           for (const spraySide of sides) {
-            this.burst(bowX + rx * spraySide * (ship.stats.effectiveWidth * 0.14), bowY, bowZ + rz * spraySide * (ship.stats.effectiveWidth * 0.14), plumeCount, {
+            const shoulderX = bowX + rx * spraySide * (ship.stats.effectiveWidth * 0.18);
+            const shoulderZ = bowZ + rz * spraySide * (ship.stats.effectiveWidth * 0.18);
+            this.burst(shoulderX, bowY, shoulderZ, plumeCount, {
               behavior: 'debris',
-              colors: lvl >= 8 ? [0xffffff, 0xe0f7fa, 0xb2ebf2] : [0xffffff, 0xe0f7fa],
-              speed: 1.4 + Math.min(2.6, lvlFactor * 0.65),
-              dirX: rx * spraySide * (2.5 + speedNorm * 2.8 * Math.min(2.1, lvlFactor)) + fx * (1.4 + speedNorm * 1.2),
-              dirZ: rz * spraySide * (2.5 + speedNorm * 2.8 * Math.min(2.1, lvlFactor)) + fz * (1.4 + speedNorm * 1.2),
-              upSpeed: 2.0 + speedNorm * (2.2 + Math.min(3.8, (lvl - 1) * 0.28)),
-              drag: 0.78,
-              gravity: 11.2,
-              size: 0.18 + ship.stats.effectiveWidth * 0.048 + Math.min(0.32, (lvl - 1) * 0.02),
-              maxAge: 0.46 + Math.min(0.36, (lvl - 1) * 0.025),
-            });
-          }
-
-          // Higher-level ships periodically throw crisp white prow wave rings off the bow tip!
-          if (lvl >= 5 && speedNorm > 0.48 && Math.random() < (this.isTouchDevice ? 0.16 : 0.3)) {
-            this.spawnRing({
-              x: bowX,
-              y: bowY,
-              z: bowZ,
-              nx: 0,
-              ny: 1,
-              nz: 0,
-              startRadius: Math.max(0.5, ship.stats.effectiveWidth * 0.24),
-              endRadius: ship.stats.effectiveWidth * (1.1 + Math.min(1.4, (lvl - 4) * 0.12)),
-              maxAge: 0.65,
-              colorHex: 0xf0fcff,
-              opacity: Math.min(0.75, 0.38 + (lvl - 4) * 0.04),
-              followWave: true,
+              colors: lvl >= 6 ? [0xffffff, 0xe8fbff, 0xb2ebf2] : [0xffffff, 0xe0f7fa],
+              speed: 1.2 + Math.min(2.4, lvlFactor * 0.58),
+              // Water curls outward & slightly backward relative to the forward-slicing prow!
+              dirX: rx * spraySide * (2.6 + speedNorm * 3.1 * Math.min(2.1, lvlFactor)) - fx * (0.8 + speedNorm * 0.9),
+              dirZ: rz * spraySide * (2.6 + speedNorm * 3.1 * Math.min(2.1, lvlFactor)) - fz * (0.8 + speedNorm * 0.9),
+              upSpeed: 1.9 + speedNorm * (2.1 + Math.min(3.8, (lvl - 1) * 0.26)),
+              drag: 0.85,
+              gravity: 11.5,
+              size: 0.17 + ship.stats.effectiveWidth * 0.046 + Math.min(0.3, (lvl - 1) * 0.02),
+              maxAge: 0.44 + Math.min(0.34, (lvl - 1) * 0.024),
             });
           }
         }

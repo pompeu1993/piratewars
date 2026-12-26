@@ -35,10 +35,13 @@ import { setWorldSeed, WORLD_CONFIG } from './config/worldConfig';
 import { generateChunk } from './world/ChunkGenerator';
 import {
   clearOceanShockwaves,
+  clearWakeTrails,
   triggerCannonImpactWave,
+  triggerLandingWave,
   triggerOceanShockwave,
   triggerSkillWave,
   updateOceanShockwaves,
+  updateWakeTrails,
   wrapOceanTime,
 } from './world/OceanWaveField';
 import { WhirlpoolSystem } from './world/WhirlpoolSystem';
@@ -684,17 +687,41 @@ async function bootstrap(): Promise<void> {
   events.on('water:splash', (e) => {
     if (e.source === 'cannon' && typeof e.projectileRadius === 'number') {
       triggerCannonImpactWave(e.x, e.z, e.projectileRadius, e.level ?? 1, e.damage ?? 0, false);
-    } else if (e.source === 'jump' && e.scale >= 0.85) {
-      // Boat landing from wave jump slams a physical splash swell outward!
-      triggerOceanShockwave({
+    } else if (e.source === 'jump') {
+      // Water collision wave scaled directly by the exact height the boat dropped from + its mass/level!
+      triggerLandingWave({
         x: e.x,
         z: e.z,
-        amplitude: 0.48 + e.scale * 0.56,
-        speed: 20 + e.scale * 2.5,
-        wavelength: 9.5,
-        maxRadius: 38 + e.scale * 10,
-        coalesceRadius: 10,
+        fallHeight: e.fallHeight ?? Math.max(0.4, e.scale * 0.9),
+        impactSpeed: e.impactSpeed ?? Math.max(3.5, e.scale * 5.2),
+        shipMass: e.shipMass ?? 1,
+        shipLevel: e.level ?? 1,
       });
+    }
+  });
+  events.on('ship:crush', (e) => {
+    // Devastating aerial crush slams a colossal splash shockwave outward across the ocean!
+    triggerLandingWave({
+      x: e.x,
+      z: e.z,
+      fallHeight: e.fallHeight,
+      impactSpeed: e.impactSpeed,
+      shipMass: e.attackerMass,
+      shipLevel: e.attackerLevel,
+      crushBoost: 1.45,
+    });
+    if (gameMode === 'playing') {
+      if (e.involvesPlayer) {
+        cameraCtrl.addTrauma(Math.min(0.9, 0.45 + e.fallHeight * 0.09));
+      } else if (playerShip) {
+        const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
+        if (dist < 115) cameraCtrl.addTrauma(0.32 * (1 - dist / 115));
+      }
+      if (e.attackerIsPlayer && e.damage > 0) {
+        hud.showToast(`💥 ESMAGAMENTO! ${e.damage} de dano!`);
+      } else if (e.victimIsPlayer && e.damage > 0) {
+        hud.showToast(`⚠ ESMAGADO! -${e.damage} HP`);
+      }
     }
   });
   events.on('ship:hit', (e) => {
@@ -1069,6 +1096,7 @@ async function bootstrap(): Promise<void> {
   function clearArenaState(): void {
     sound.stopReloadLoop();
     clearOceanShockwaves();
+    clearWakeTrails();
     activeSkillAim = null;
     skillAimPreview?.hide();
     combat?.clearAll();
@@ -1304,16 +1332,21 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      const ev = updateShipMovement(s, dt, simTime, worldChunks.activeColliders, ships);
-      if (ev.splashImpact && ev.splashImpact > 0) {
+      const ev = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
+      if (ev.landing) {
         events.emit('water:splash', {
           x: s.x,
           z: s.z,
-          scale: ev.splashImpact * (0.75 + s.renderedScale * 0.25),
+          scale: ev.landing.splashIntensity * (0.75 + s.renderedScale * 0.25),
           source: 'jump',
+          fallHeight: ev.landing.fallHeight,
+          impactSpeed: ev.landing.impactSpeed,
+          shipMass: s.stats.mass,
+          level: s.stats.level,
         });
       }
     }
+    updateWakeTrails(dt, ships);
 
     whirlpools.update(
       dt,
@@ -1343,6 +1376,7 @@ async function bootstrap(): Promise<void> {
   function tickCustomizeSimulation(dt: number): void {
     simTime = wrapOceanTime(simTime + dt);
     updateOceanShockwaves(dt);
+    updateWakeTrails(dt, ships);
     if (!showcaseShip) return;
     showcaseShip.vx = 0;
     showcaseShip.vz = 0;
@@ -1505,7 +1539,7 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      const moveEvents = updateShipMovement(s, dt, simTime, worldChunks.activeColliders, ships);
+      const moveEvents = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
       if (moveEvents.dutchmanSubmerged) {
         events.emit('dutchman:submerge', {
           shipId: s.id,
@@ -1519,18 +1553,23 @@ async function bootstrap(): Promise<void> {
       if (moveEvents.dutchmanEmerged) {
         applyDutchmanEmergeImpact(s);
       }
-      if (moveEvents.splashImpact && moveEvents.splashImpact > 0) {
+      if (moveEvents.landing) {
         events.emit('water:splash', {
           x: s.x,
           z: s.z,
-          scale: moveEvents.splashImpact * (0.75 + s.renderedScale * 0.25),
+          scale: moveEvents.landing.splashIntensity * (0.75 + s.renderedScale * 0.25),
           source: 'jump',
+          fallHeight: moveEvents.landing.fallHeight,
+          impactSpeed: moveEvents.landing.impactSpeed,
+          shipMass: s.stats.mass,
+          level: s.stats.level,
         });
         if (s.isPlayer) {
-          cameraCtrl.addTrauma(Math.min(0.22, moveEvents.splashImpact * 0.11));
+          cameraCtrl.addTrauma(Math.min(0.45, 0.08 + moveEvents.landing.fallHeight * 0.055));
         }
       }
     }
+    updateWakeTrails(dt, ships);
 
     mp.tick(dt, playerShip, ships);
 

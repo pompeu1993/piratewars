@@ -110,6 +110,12 @@ export class ShipEntity {
   public vy = 0;
   public airborne = false;
   public airTime = 0;
+  /** Peak clearance (meters above water surface) reached during the current jump */
+  public peakAirClearance = 0;
+  /** Non-zero on the tick a ship splashes down from a jump (used for fall-height waves & crush damage!) */
+  public lastFallHeight = 0;
+  public lastFallSpeed = 0;
+  public jumpId = 0;
   public jumpCooldown = 0;
   public pitch = 0;
   public roll = 0;

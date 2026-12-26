@@ -6,8 +6,14 @@ import type { ShipEntity } from './ShipEntity';
 export class CollisionSystem {
   // Cooldown map per ship pair key to avoid continuous per-frame ram damage when scraping hulls
   private pairCooldowns = new Map<string, number>();
+  // Tracks per-jump aerial crush hits so one jump crushes a given target cleanly once
+  private crushCooldowns = new Map<string, number>();
 
   constructor(private events: EventBus) {}
+
+  private getDeckHeight(s: ShipEntity): number {
+    return (s.stats.modelType === 'Rowboat' ? 1.55 : 3.35) * s.renderedScale;
+  }
 
   update(
     dt: number,
@@ -16,12 +22,19 @@ export class CollisionSystem {
     onShipKilled: (victim: ShipEntity, killerId: number) => void,
     onRemoteRamDamage?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, attackerId: number) => void
   ): void {
-    // Decay ram pair cooldowns
+    // Decay ram & crush pair cooldowns
     for (const [key, t] of this.pairCooldowns) {
       if (t <= dt) {
         this.pairCooldowns.delete(key);
       } else {
         this.pairCooldowns.set(key, t - dt);
+      }
+    }
+    for (const [key, t] of this.crushCooldowns) {
+      if (t <= dt) {
+        this.crushCooldowns.delete(key);
+      } else {
+        this.crushCooldowns.set(key, t - dt);
       }
     }
 
@@ -71,6 +84,39 @@ export class CollisionSystem {
         }
 
         if (deepestPen > 0) {
+          // 1a. Allow high-flying jumping ships to soar cleanly OVER lower hulls so they can land on top & crush!
+          const deckA = this.getDeckHeight(a);
+          const deckB = this.getDeckHeight(b);
+
+          const aFallingOntoB =
+            (a.airborne && a.vy < -1.4 && a.peakAirClearance >= 0.55) ||
+            a.lastFallHeight >= 0.55;
+          const bFallingOntoA =
+            (b.airborne && b.vy < -1.4 && b.peakAirClearance >= 0.55) ||
+            b.lastFallHeight >= 0.55;
+
+          // Clear vertical flyover: skip lateral hull blocking while one ship is soaring above the other!
+          if (a.airborne && a.y > b.y + deckB * 1.02) {
+            continue;
+          }
+          if (b.airborne && b.y > a.y + deckA * 1.02) {
+            continue;
+          }
+
+          // 1b. Aerial Crush Slam ("dano de esmagamento"): plunging onto an enemy ship from above!
+          if (aFallingOntoB && a.y >= b.y - 0.55 && a.y <= b.y + deckB * 1.12) {
+            const fh = Math.max(a.peakAirClearance, a.lastFallHeight);
+            const fSpd = Math.max(Math.abs(a.vy), a.lastFallSpeed);
+            this.resolveAerialCrush(a, b, hitNx, hitNz, deepestPen, contactX, contactZ, fh, fSpd, onShipKilled, onRemoteRamDamage);
+            continue;
+          }
+          if (bFallingOntoA && b.y >= a.y - 0.55 && b.y <= a.y + deckA * 1.12) {
+            const fh = Math.max(b.peakAirClearance, b.lastFallHeight);
+            const fSpd = Math.max(Math.abs(b.vy), b.lastFallSpeed);
+            this.resolveAerialCrush(b, a, -hitNx, -hitNz, deepestPen, contactX, contactZ, fh, fSpd, onShipKilled, onRemoteRamDamage);
+            continue;
+          }
+
           this.resolveShipPair(a, b, hitNx, hitNz, deepestPen, contactX, contactZ, onShipKilled, onRemoteRamDamage);
         }
       }
@@ -114,6 +160,100 @@ export class CollisionSystem {
           }
         }
       }
+    }
+  }
+
+  private resolveAerialCrush(
+    attacker: ShipEntity,
+    victim: ShipEntity,
+    nx: number,
+    nz: number,
+    penetration: number,
+    contactX: number,
+    contactZ: number,
+    fallHeight: number,
+    impactSpeed: number,
+    onShipKilled: (victim: ShipEntity, killerId: number) => void,
+    onRemoteRamDamage?: (target: ShipEntity, damage: number, hitX: number, hitZ: number, attackerId: number) => void
+  ): void {
+    if (attacker.isRemoteControlled && victim.isRemoteControlled) return;
+
+    // Separate horizontally so ships bounce/slide off cleanly instead of stacking indefinitely
+    const sep = penetration * 1.08;
+    const invMassA = 1 / attacker.stats.mass;
+    const invMassV = 1 / victim.stats.mass;
+    const invSum = invMassA + invMassV;
+    if (!attacker.isRemoteControlled && victim.isRemoteControlled) {
+      attacker.x -= nx * sep;
+      attacker.z -= nz * sep;
+    } else if (attacker.isRemoteControlled && !victim.isRemoteControlled) {
+      victim.x += nx * sep;
+      victim.z += nz * sep;
+    } else {
+      attacker.x -= nx * sep * (invMassA / invSum);
+      attacker.z -= nz * sep * (invMassA / invSum);
+      victim.x += nx * sep * (invMassV / invSum);
+      victim.z += nz * sep * (invMassV / invSum);
+    }
+
+    const crushKey = `c:${attacker.id}:${attacker.jumpId}:${victim.id}`;
+    if (this.crushCooldowns.has(crushKey)) return;
+    this.crushCooldowns.set(crushKey, 0.85);
+
+    // Uncapped crush damage scaled by fall height, plunge speed, attacker level & mass ratio!
+    const fallMult = 0.55 + fallHeight * 0.44 + impactSpeed * 0.085;
+    const massRatio = Math.max(0.35, attacker.stats.mass / Math.max(0.5, victim.stats.mass));
+    const crushDamage = victim.isUntouchable
+      ? 0
+      : Math.round((34 + attacker.stats.level * 14) * fallMult * Math.pow(massRatio, 0.72));
+
+    // Slam the victim deep into the ocean with violent lateral shove & roll!
+    if (!victim.isRemoteControlled) {
+      const shove = Math.min(26, (7.5 + fallHeight * 1.8) * Math.pow(massRatio, 0.4));
+      victim.vx += nx * shove;
+      victim.vz += nz * shove;
+      victim.vy -= Math.min(18, 4.5 + fallHeight * 1.35);
+      victim.roll += (Math.random() < 0.5 ? 1 : -1) * Math.min(0.65, 0.28 + fallHeight * 0.06);
+    }
+
+    // Crisp deflection bounce off the crushed deck for the attacker
+    if (!attacker.isRemoteControlled) {
+      attacker.vx -= nx * Math.min(10, 3.2 + fallHeight * 0.45);
+      attacker.vz -= nz * Math.min(10, 3.2 + fallHeight * 0.45);
+      if (attacker.airborne) {
+        attacker.vy = Math.max(2.2, Math.min(7.5, impactSpeed * 0.25));
+      }
+      attacker.lastFallHeight = 0;
+    }
+
+    let killedVictim = false;
+    if (crushDamage > 0) {
+      if (victim.isRemoteControlled) {
+        victim.hitFlash = 1.0;
+        onRemoteRamDamage?.(victim, crushDamage, contactX, contactZ, attacker.id);
+      } else {
+        killedVictim = victim.applyDamage(crushDamage);
+      }
+    }
+
+    this.events.emit('ship:crush', {
+      attackerId: attacker.id,
+      victimId: victim.id,
+      x: contactX,
+      y: Math.max(attacker.y, victim.y) + 1.0,
+      z: contactZ,
+      damage: crushDamage,
+      fallHeight,
+      impactSpeed,
+      involvesPlayer: attacker.isPlayer || victim.isPlayer,
+      attackerIsPlayer: attacker.isPlayer,
+      victimIsPlayer: victim.isPlayer,
+      attackerMass: attacker.stats.mass,
+      attackerLevel: attacker.stats.level,
+    });
+
+    if (killedVictim) {
+      onShipKilled(victim, attacker.id);
     }
   }
 

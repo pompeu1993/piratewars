@@ -130,6 +130,16 @@ export class SoundManager {
       if (gain > 0.012) this.playWoodCrunch(gain, e.x, e.z, dist);
     });
 
+    events.on('ship:crush', (e) => {
+      const dist = this.distanceTo(e.x, e.z);
+      const scale = Math.min(2.4, 0.9 + e.fallHeight * 0.22);
+      const distAtten = this.distanceGainFromDist(dist, 165);
+      const crunchGain = e.involvesPlayer ? 0.56 : 0.38 * distAtten;
+      const splashGain = e.involvesPlayer ? 0.42 : 0.28 * distAtten;
+      if (crunchGain > 0.015) this.playWoodCrunch(crunchGain, e.x, e.z, dist);
+      if (splashGain > 0.015) this.playWaterSplash(splashGain, e.x, e.z, scale);
+    });
+
     events.on('ship:sunk', (e) => {
       const dist = this.distanceTo(e.x, e.z);
       const gain = e.isPlayer ? 0.84 : 0.72 * this.distanceGainFromDist(dist, 210);

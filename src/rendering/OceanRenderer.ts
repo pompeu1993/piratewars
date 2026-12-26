@@ -2,8 +2,13 @@ import * as THREE from 'three';
 import type { IslandCollider } from '../world/ChunkGenerator';
 import {
   getActiveOceanShockwaves,
+  getActiveWakeStamps,
   getOceanGerstnerGlsl,
   type OceanShockwave,
+  WAKE_CREST_K,
+  WAKE_ECHELON_K,
+  WAKE_TROUGH,
+  type WakeStamp,
   wrapOceanTime,
 } from '../world/OceanWaveField';
 import { createOceanDetailTexture } from './OceanTextureGenerator';
@@ -16,6 +21,7 @@ export interface OceanShipWakeInput {
   vz: number;
   alive: boolean;
   isUnderwater: boolean;
+  isGhostMistActive: boolean;
   airborne: boolean;
   stats: {
     level: number;
@@ -101,12 +107,15 @@ export class OceanRenderer {
   private readonly maxIslands: number;
   private readonly maxShips: number;
   private readonly maxShockwaves: number;
+  private readonly maxWakes: number;
 
   private readonly islandUniforms: THREE.Vector4[] = [];
   private readonly shipPosUniforms: THREE.Vector4[] = [];
   private readonly shipMetaUniforms: THREE.Vector4[] = [];
   private readonly shockPosUniforms: THREE.Vector4[] = [];
   private readonly shockCfgUniforms: THREE.Vector4[] = [];
+  private readonly wakePosUniforms: THREE.Vector4[] = [];
+  private readonly wakeCfgUniforms: THREE.Vector4[] = [];
 
   // Cache island selection so we don't resort colliders on every animation frame
   private lastCollidersRef: readonly IslandCollider[] | null = null;
@@ -114,7 +123,7 @@ export class OceanRenderer {
   private lastIslandFocusX = Number.NaN;
   private lastIslandFocusZ = Number.NaN;
 
-  // Reusable scratch buffers for sorting nearest islands/ships/shockwaves with zero GC allocations
+  // Reusable scratch buffers for sorting nearest islands/ships/shockwaves/wakes with zero GC allocations
   private readonly islandScratch: Array<{ distSq: number; x: number; z: number; r: number }> = [];
   private readonly shipScratch: Array<{
     distSq: number;
@@ -128,6 +137,7 @@ export class OceanRenderer {
     len: number;
   }> = [];
   private readonly shockScratch: Array<{ score: number; sw: OceanShockwave }> = [];
+  private readonly wakeScratch: WakeStamp[] = [];
 
   constructor(
     sunDirection: THREE.Vector3,
@@ -146,7 +156,8 @@ export class OceanRenderer {
 
     this.maxIslands = isTouchDevice ? 12 : 24;
     this.maxShips = isTouchDevice ? 4 : 8;
-    this.maxShockwaves = isTouchDevice ? 6 : 12;
+    this.maxShockwaves = isTouchDevice ? 8 : 16;
+    this.maxWakes = isTouchDevice ? 24 : 48;
 
     const geometry = buildRadialLodOceanGeometry(coreHalf, this.coreStep, outerRings, outerGrowth);
     this.detailTex = createOceanDetailTexture(isTouchDevice ? 1 : maxAnisotropy);
@@ -161,6 +172,10 @@ export class OceanRenderer {
     for (let i = 0; i < this.maxShockwaves; i++) {
       this.shockPosUniforms.push(new THREE.Vector4(0, 0, 0, 1));
       this.shockCfgUniforms.push(new THREE.Vector4(0, 0.4, 15, 80));
+    }
+    for (let i = 0; i < this.maxWakes; i++) {
+      this.wakePosUniforms.push(new THREE.Vector4(0, 0, 0, 0));
+      this.wakeCfgUniforms.push(new THREE.Vector4(1, 0, 2, 1));
     }
 
     const mobileDefine = isTouchDevice ? '#define MOBILE_OCEAN 1' : '';
@@ -193,11 +208,15 @@ export class OceanRenderer {
         uShockPos: { value: this.shockPosUniforms }, // (x, z, frontDist, timeFadeSq)
         uShockCfg: { value: this.shockCfgUniforms }, // (amplitude, k, ringSigma, maxRadius)
         uShockCount: { value: 0 },
+        uWakePos: { value: this.wakePosUniforms },   // (x, z, yaw, foam)
+        uWakeCfg: { value: this.wakeCfgUniforms },   // (spread, amp, sigma, armW)
+        uWakeCount: { value: 0 },
       },
       vertexShader: /* glsl */ `
         #define MAX_ISLANDS ${this.maxIslands}
         #define MAX_SHIPS ${this.maxShips}
         #define MAX_SHOCKWAVES ${this.maxShockwaves}
+        #define MAX_WAKES ${this.maxWakes}
 
         uniform float uTime;
         uniform vec2 uFocusPos;
@@ -209,6 +228,9 @@ export class OceanRenderer {
         uniform vec4 uShockPos[MAX_SHOCKWAVES];
         uniform vec4 uShockCfg[MAX_SHOCKWAVES];
         uniform int uShockCount;
+        uniform vec4 uWakePos[MAX_WAKES];
+        uniform vec4 uWakeCfg[MAX_WAKES];
+        uniform int uWakeCount;
 
         varying vec3 vWorldPos;
         varying vec3 vNormal;
@@ -279,7 +301,65 @@ export class OceanRenderer {
             crestFold = clamp(crestFold + shockFoam, 0.0, 1.0);
           }
 
-          // Add real 3D Kelvin bow waves curling off the front tip of moving ships, evolving with ship level!
+          // Persistent world-space curving Kelvin wake trail (matches sampleWakeTrail CPU physics 1:1!)
+          // Ships leave a genuine curving V-wake with twin spreading crests + depressed keel trough,
+          // and drop ZERO wake while airborne (creating a real gap in the trail during wave jumps!).
+          if (uWakeCount > 0) {
+            float wsx = 0.0;
+            float wsz = 0.0;
+            float wakeFoamV = 0.0;
+            for (int i = 0; i < MAX_WAKES; i++) {
+              if (i >= uWakeCount) break;
+              vec4 wp = uWakePos[i];
+              vec4 wc = uWakeCfg[i];
+              float reach = wc.x + wc.w * 2.6 + wc.z * 2.4;
+              vec2 rel = baseXZ - wp.xy;
+              if (dot(rel, rel) < reach * reach) {
+                float sY = sin(wp.z);
+                float cY = cos(wp.z);
+                float along = rel.x * sY + rel.y * cY;
+                float aN = along / wc.z;
+                if (abs(aN) < 2.6) {
+                  float rX = cY;
+                  float rZ = -sY;
+                  float acrossS = rel.x * rX + rel.y * rZ;
+                  float across = abs(acrossS);
+                  float sg = acrossS >= 0.0 ? 1.0 : -1.0;
+                  float alongEnv = exp(-aN * aN);
+
+                  float dAcross = 0.0;
+                  float nA = (across - wc.x) / wc.w;
+                  if (abs(nA) < 2.6) {
+                    float armEnv = exp(-nA * nA);
+                    // Feathered Kelvin echelon wavelets angled realistically along the V-wake arms!
+                    float phase = nA * ${WAKE_CREST_K.toFixed(2)} + aN * ${WAKE_ECHELON_K.toFixed(2)};
+                    float cr = cos(phase);
+                    float baseA = wc.y * alongEnv * armEnv;
+                    displaced.y += baseA * cr;
+                    dAcross += (baseA * (-${WAKE_CREST_K.toFixed(2)} * sin(phase) - 2.0 * nA * cr)) / wc.w;
+                    wakeFoamV = max(wakeFoamV, clamp(max(0.0, cr) * alongEnv * armEnv * wp.w * 0.92, 0.0, 1.0));
+                  }
+
+                  // Depressed keel trough + subtle transverse Kelvin swells across the wake interior
+                  float cW = wc.x * 0.55 + 0.55;
+                  float cN = across / cW;
+                  if (cN < 2.6) {
+                    float cEnv = exp(-cN * cN) * alongEnv;
+                    float transRip = 0.22 * cos(aN * 2.1);
+                    displaced.y += wc.y * (-${WAKE_TROUGH.toFixed(2)} + transRip) * cEnv;
+                    dAcross += (wc.y * (${WAKE_TROUGH.toFixed(2)} - transRip) * cEnv * (2.0 * cN)) / cW;
+                  }
+
+                  wsx += dAcross * rX * sg;
+                  wsz += dAcross * rZ * sg;
+                }
+              }
+            }
+            surfNormal = normalize(surfNormal + vec3(-wsx, 0.0, -wsz));
+            crestFold = clamp(crestFold + wakeFoamV, 0.0, 1.0);
+          }
+
+          // Realistic parabolic curling bow wave + bow-shoulder displacement for ships moving forward in water (ZERO while airborne!)
           if (uShipCount > 0) {
             float bsx = 0.0;
             float bsz = 0.0;
@@ -289,51 +369,44 @@ export class OceanRenderer {
               vec4 sp = uShipPos[i];
               vec4 sm = uShipMeta[i];
               float speedF = sm.y;
-              if (speedF > 0.08) {
+              if (speedF > 0.1) {
                 float lvlMinus = max(0.0, sm.z - 1.0);
-                float wakeLen = 14.0 + sm.w * 1.45 + lvlMinus * 2.4;
                 vec2 rel = baseXZ - sp.xy;
-                float maxD = wakeLen + 14.0;
-                if (dot(rel, rel) < maxD * maxD) {
+                float prowReach = sm.w * 1.15 + 7.5 + min(10.0, lvlMinus * 0.65);
+                if (dot(rel, rel) < prowReach * prowReach) {
                   vec2 fwd = vec2(sp.z, sp.w);
                   vec2 right = vec2(sp.w, -sp.z);
                   float along = dot(rel, fwd);
-                  if (along < 6.5 && along > -wakeLen) {
-                    float acrossSigned = dot(rel, right);
-                    float across = abs(acrossSigned);
-                    float sideSign = acrossSigned >= 0.0 ? 1.0 : -1.0;
+                  if (along < 6.5 && along > -sm.w * 1.05) {
+                    float acrossS = dot(rel, right);
+                    float across = abs(acrossS);
+                    float sg = acrossS >= 0.0 ? 1.0 : -1.0;
 
-                    float trailDist = max(0.0, -along);
-                    float vSlope = min(0.56, 0.36 + lvlMinus * 0.014);
-                    float armOffset = sm.x * 0.32 + trailDist * vSlope;
-                    float dArm = across - armOffset;
-                    float armWidth = 2.6 + min(4.8, lvlMinus * 0.32) + trailDist * 0.08;
-                    float normArm = dArm / armWidth;
-                    if (abs(normArm) < 2.5) {
-                      float backFade = max(0.0, 1.0 - trailDist / wakeLen);
-                      float frontRamp = along > 0.0 ? exp(-along * along * 0.22) : 1.0;
-                      float armEnv = exp(-normArm * normArm) * backFade * frontRamp;
+                    // Parabolic curling bow crest peeling backward & outward off the slicing cutwater!
+                    float bowCurv = 0.42 / max(1.1, sm.x * 0.85);
+                    float dBow = along + across * across * bowCurv;
+                    float bandW = max(1.35, sm.x * 0.62 + min(2.0, lvlMinus * 0.1));
+                    float bowN = dBow / bandW;
+                    float latFade = exp(-across * across / max(3.5, (sm.x * 2.1 + 2.5 + min(4.5, lvlMinus * 0.25)) * (sm.x * 2.1 + 2.5 + min(4.5, lvlMinus * 0.25))));
+                    if (abs(bowN) < 2.6) {
+                      // Asymmetric bow wave: sharp rising wall right at stem/shoulders + hollow trough behind!
+                      float frontEnv = exp(-bowN * bowN) * latFade;
+                      float bowPhase = bowN * 1.65;
+                      float cosB = cos(bowPhase);
+                      float sinB = sin(bowPhase);
+                      float bowAmp = (0.28 + sm.x * 0.12 + lvlMinus * 0.075) * speedF;
+                      // Gentle pressure swell just ahead of the cutwater stem
+                      float preSwell = dBow > 0.0 ? exp(-bowN * bowN * 0.55) * 0.22 * bowAmp * latFade : 0.0;
+                      displaced.y += bowAmp * frontEnv * cosB + preSwell;
 
-                      float levelPower = 1.0 + lvlMinus * 0.22;
-                      float bowAmp = (0.28 + pow(levelPower, 0.85) * 0.36) * speedF;
-                      float wakeK = max(0.32, 0.95 / (1.0 + lvlMinus * 0.06));
-                      float phase = dArm * wakeK - uTime * 2.8;
-                      float cosP = cos(phase);
-                      float sinP = sin(phase);
+                      float dHdBow = (bowAmp * frontEnv * (-1.65 * sinB - 2.0 * bowN * cosB)) / bandW;
+                      float dAlong = dHdBow;
+                      float dAcross = dHdBow * (2.0 * across * bowCurv);
+                      bsx += dAlong * fwd.x + dAcross * right.x * sg;
+                      bsz += dAlong * fwd.y + dAcross * right.y * sg;
 
-                      // Sculpted prow surge curling right around the tip of the bow!
-                      float prowEnv = exp(-(along * along * 0.14 + across * across / max(2.2, sm.x * sm.x * 1.6)));
-                      float prowSurge = bowAmp * 0.65 * prowEnv;
-
-                      float ampEnv = bowAmp * armEnv;
-                      displaced.y += cosP * ampEnv + prowSurge;
-
-                      float dHdArm = ampEnv * (-wakeK * sinP - (2.0 * normArm / armWidth) * cosP);
-                      bsx += dHdArm * right.x * sideSign;
-                      bsz += dHdArm * right.y * sideSign;
-
-                      float lvlFoamBoost = clamp(0.42 + lvlMinus * 0.07, 0.42, 1.0);
-                      bowFoam = max(bowFoam, clamp((max(0.0, cosP) * armEnv * 0.78 + prowEnv * 0.92) * speedF * lvlFoamBoost, 0.0, 1.0));
+                      float crestOnly = max(0.0, cosB) * frontEnv;
+                      bowFoam = max(bowFoam, clamp(crestOnly * speedF * (0.72 + min(0.45, lvlMinus * 0.045)), 0.0, 1.0));
                     }
                   }
                 }
@@ -355,6 +428,7 @@ export class OceanRenderer {
       fragmentShader: /* glsl */ `
         ${mobileDefine}
         #define MAX_SHIPS ${this.maxShips}
+        #define MAX_WAKES ${this.maxWakes}
 
         uniform float uTime;
         uniform vec4 uScrollA;
@@ -375,6 +449,9 @@ export class OceanRenderer {
         uniform vec4 uShipPos[MAX_SHIPS];
         uniform vec4 uShipMeta[MAX_SHIPS];
         uniform int uShipCount;
+        uniform vec4 uWakePos[MAX_WAKES];
+        uniform vec4 uWakeCfg[MAX_WAKES];
+        uniform int uWakeCount;
 
         varying vec3 vWorldPos;
         varying vec3 vNormal;
@@ -485,7 +562,7 @@ export class OceanRenderer {
           float beachCollar = 1.0 - smoothstep(-0.2, 1.65, shoreOrganic);
           float shoreFoam = clamp((surfBands * (0.45 + 0.75 * foamLace) + beachCollar * (0.68 + 0.45 * foamLace)), 0.0, 1.0);
 
-          // 6d. Organic hull waterline foam + level-evolving bow-tip surge & V-wake foam arms!
+          // 6d. Organic hull waterline foam + prow foam mustache (ONLY for ships currently in water — zero when airborne!)
           float shipFoam = 0.0;
           if (dist < 165.0 && uShipCount > 0) {
             for (int i = 0; i < MAX_SHIPS; i++) {
@@ -493,50 +570,75 @@ export class OceanRenderer {
               vec4 sp = uShipPos[i];
               vec4 sm = uShipMeta[i];
               vec2 fwd = vec2(sp.z, sp.w);
-              vec2 right = vec2(sp.w, -sp.z);
               float speedF = sm.y;
               float lvlMinus = max(0.0, sm.z - 1.0);
 
               // Hull waterline contact foam around ship body
               vec2 hullCenter = sp.xy - fwd * (sm.w * 0.48);
               float sd = length(vWorldPos.xz - hullCenter) - sm.x;
-              float ringWidth = 2.3 + min(2.6, speedF * 1.45) + min(2.0, lvlMinus * 0.14);
+              float ringWidth = 2.1 + min(2.4, speedF * 1.3) + min(1.8, lvlMinus * 0.12);
               float uHull = clamp(1.0 - max(sd, 0.0) / ringWidth, 0.0, 1.0);
               float hullBand = uHull * uHull * smoothstep(-sm.x * 0.65, 0.15, sd);
-              float hullInt = (0.34 + 0.44 * min(1.3, speedF)) * (0.48 + 0.68 * foamLace);
+              float hullInt = (0.32 + 0.42 * min(1.3, speedF)) * (0.46 + 0.68 * foamLace);
               shipFoam = max(shipFoam, hullBand * hullInt);
 
-              // Bow-tip curling foam + expanding Kelvin V-wake foam arms evolving with ship level!
+              // Realistic parabolic curling bow-sheet foam hugging the cutwater & sweeping back off the bow shoulders!
               if (speedF > 0.1) {
                 vec2 rel = vWorldPos.xz - sp.xy;
+                vec2 right = vec2(sp.w, -sp.z);
                 float along = dot(rel, fwd);
-                float wakeLen = 14.0 + sm.w * 1.45 + lvlMinus * 2.4;
-                if (along < 4.5 && along > -wakeLen) {
+                if (along < 3.5 && along > -sm.w * 0.95) {
                   float across = abs(dot(rel, right));
-                  float trail = max(0.0, -along);
-                  float vSlope = min(0.56, 0.36 + lvlMinus * 0.014);
-                  float armX = sm.x * 0.30 + trail * vSlope;
-                  float bandW = 1.65 + min(3.2, lvlMinus * 0.22) + trail * 0.065;
-                  float armU = clamp(1.0 - abs(across - armX) / bandW, 0.0, 1.0);
-                  float backFade = 1.0 - smoothstep(0.0, wakeLen, trail);
-                  float frontFade = along > 0.0 ? max(0.0, 1.0 - along / 3.2) : 1.0;
-
-                  // Secondary inner V-wake chevron unlocked on higher-level ships (Lv 5+)!
-                  float innerU = 0.0;
-                  if (lvlMinus >= 4.0) {
-                    float innerArm = sm.x * 0.14 + trail * (vSlope * 0.56);
-                    innerU = clamp(1.0 - abs(across - innerArm) / (bandW * 0.72), 0.0, 1.0) * min(1.0, (lvlMinus - 3.0) * 0.22);
-                  }
-
-                  // Bright foamy bow-tip mustache right at the prow!
-                  float prowR = 1.8 + sm.x * 0.55 + min(2.6, lvlMinus * 0.18);
-                  float prowU = clamp(1.0 - length(rel) / prowR, 0.0, 1.0);
-                  float wakeMask = max(max(armU * armU, innerU * innerU) * backFade * frontFade, prowU * prowU * 1.15);
-                  float wakeInt = clamp(0.45 + speedF * 0.42 + lvlMinus * 0.04, 0.0, 1.15) * (0.42 + 0.72 * foamLace);
-                  shipFoam = max(shipFoam, wakeMask * wakeInt);
+                  float bowCurv = 0.42 / max(1.1, sm.x * 0.85);
+                  float dBow = along + across * across * bowCurv + (foamBreak - 0.5) * 0.75;
+                  float sheetW = max(1.05, sm.x * 0.48 + min(1.5, lvlMinus * 0.08));
+                  float bowU = clamp(1.0 - abs(dBow) / sheetW, 0.0, 1.0);
+                  float spanW = sm.x * 1.9 + 2.2 + min(4.0, lvlMinus * 0.22);
+                  float latFade = clamp(1.0 - across / spanW, 0.0, 1.0);
+                  float prowSheet = bowU * bowU * latFade;
+                  float prowInt = clamp(0.55 + speedF * 0.48 + lvlMinus * 0.04, 0.0, 1.2) * (0.45 + 0.75 * foamLace);
+                  shipFoam = max(shipFoam, prowSheet * prowInt);
                 }
               }
             }
+          }
+
+          // 6e. Realistic curving Kelvin V-wake foam arms + churned turbulent centerline wash!
+          if (dist < 185.0 && uWakeCount > 0) {
+            float wakeFoam = 0.0;
+            float organicWarp = (foamBreak - 0.5) * 1.45;
+            for (int i = 0; i < MAX_WAKES; i++) {
+              if (i >= uWakeCount) break;
+              vec4 wp = uWakePos[i];
+              vec4 wc = uWakeCfg[i];
+              float reach = wc.x + wc.w * 2.1 + wc.z * 2.1;
+              vec2 rel = vWorldPos.xz - wp.xy;
+              if (dot(rel, rel) < reach * reach) {
+                float sY = sin(wp.z);
+                float cY = cos(wp.z);
+                float along = rel.x * sY + rel.y * cY;
+                float aN = along / (wc.z * 1.12);
+                if (abs(aN) < 2.2) {
+                  float across = abs(rel.x * cY - rel.y * sY);
+                  float alongEnv = exp(-aN * aN);
+
+                  // Twin frothy Kelvin V-wake crests (cellular Voronoi lace breaks up straight lines naturally!)
+                  float armBand = max(1.15, wc.w * 0.92);
+                  float nArm = (across - wc.x + organicWarp * 0.45) / armBand;
+                  float armF = abs(nArm) < 2.0 ? exp(-nArm * nArm) : 0.0;
+
+                  // Churned turbulent whitewater bubbles down the center keel trail (fades softer than outer arms)
+                  float keelW = max(0.95, wc.x * 0.48 + 0.45);
+                  float nKeel = (across + organicWarp * 0.35) / keelW;
+                  float keelF = nKeel < 2.0 ? exp(-nKeel * nKeel) * 0.52 * smoothstep(0.18, 0.78, foamLace + 0.12) : 0.0;
+
+                  float crestLace = smoothstep(0.12, 0.78, foamLace + armF * 0.34);
+                  float fVal = max(armF * (0.45 + 0.75 * crestLace), keelF) * alongEnv * wp.w;
+                  wakeFoam = max(wakeFoam, fVal);
+                }
+              }
+            }
+            shipFoam = max(shipFoam, clamp(wakeFoam, 0.0, 1.0));
           }
 
           float totalFoam = clamp(whitecapMask * 0.78 + streakMask + shoreFoam * 0.88 + shipFoam * 0.82, 0.0, 1.0);
@@ -610,6 +712,29 @@ export class OceanRenderer {
     }
     u.uShockCount.value = swCount;
 
+    // Upload top nearest & strongest persistent Kelvin wake stamps (zero GC allocations!)
+    const wakes = getActiveWakeStamps();
+    this.wakeScratch.length = 0;
+    for (let i = 0; i < wakes.length; i++) {
+      const w = wakes[i];
+      if (w.amp < 0.005 && w.foam < 0.02) continue;
+      const dist = Math.hypot(w.x - focusX, w.z - focusZ);
+      if (dist > 190) continue;
+      // Strongly favor fresh stamps near the active camera so the player's own wake trail stays silky smooth!
+      w.score = (w.amp * 1.4 + w.foam * 0.55) / (1 + dist * 0.032);
+      this.wakeScratch.push(w);
+    }
+    if (this.wakeScratch.length > this.maxWakes) {
+      this.wakeScratch.sort((a, b) => b.score - a.score);
+    }
+    const wCount = Math.min(this.maxWakes, this.wakeScratch.length);
+    for (let i = 0; i < wCount; i++) {
+      const w = this.wakeScratch[i];
+      this.wakePosUniforms[i].set(w.x, w.z, w.yaw, w.foam);
+      this.wakeCfgUniforms[i].set(w.spread, w.amp, w.sigma, w.armW);
+    }
+    u.uWakeCount.value = wCount;
+
     const snapX = Math.round(focusX / this.coreStep) * this.coreStep;
     const snapZ = Math.round(focusZ / this.coreStep) * this.coreStep;
     this.mesh.position.set(snapX, 0, snapZ);
@@ -654,7 +779,8 @@ export class OceanRenderer {
       this.shipScratch.length = 0;
       for (let i = 0; i < ships.length; i++) {
         const s = ships[i];
-        if (!s.alive || s.isUnderwater) continue;
+        // Airborne, submerged or ghost-mist ships do NOT displace water or create hull/bow waves!
+        if (!s.alive || s.isUnderwater || s.airborne || s.isGhostMistActive) continue;
         const dx = s.x - focusX;
         const dz = s.z - focusZ;
         const dSq = dx * dx + dz * dz;
@@ -663,9 +789,8 @@ export class OceanRenderer {
         const cosY = Math.cos(s.yaw);
         const bowX = s.x + sinY * (s.stats.effectiveLength * 0.48);
         const bowZ = s.z + cosY * (s.stats.effectiveLength * 0.48);
-        const spd = Math.hypot(s.vx, s.vz);
-        const airMult = s.airborne ? 0.18 : 1.0;
-        const spdF = Math.min(2.4, spd / 14.0) * airMult;
+        const fwdSpd = Math.max(0, s.vx * sinY + s.vz * cosY);
+        const spdF = Math.min(2.4, fwdSpd / 14.0);
         this.shipScratch.push({
           distSq: dSq,
           bowX,

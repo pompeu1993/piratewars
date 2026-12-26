@@ -1,17 +1,19 @@
 import { WORLD_CONFIG } from '../config/worldConfig';
 import type { IslandCollider } from '../world/ChunkGenerator';
-import {
-  type BowWaveSource,
-  sampleBowWaveContribution,
-  sampleWave,
-} from '../world/OceanWaveField';
+import { sampleWakeTrail, sampleWave } from '../world/OceanWaveField';
 import { DUTCHMAN_CONFIG, GHOST_MIST_CONFIG, type ShipEntity } from './ShipEntity';
+
+export interface LandingImpact {
+  fallHeight: number;
+  impactSpeed: number;
+  splashIntensity: number;
+}
 
 export interface MovementEvents {
   dutchmanSubmerged?: boolean;
   dutchmanEmerged?: boolean;
-  /** Non-zero intensity when a ship lands back into the ocean after jumping off a wave crest */
-  splashImpact?: number;
+  /** Detailed water landing data scaled by fall height when a ship plunges back into the sea */
+  landing?: LandingImpact;
 }
 
 const TWO_PI = Math.PI * 2;
@@ -30,10 +32,13 @@ export function updateShipMovement(
   ship: ShipEntity,
   dt: number,
   time: number,
-  colliders?: readonly IslandCollider[],
-  allShips?: readonly BowWaveSource[]
+  colliders?: readonly IslandCollider[]
 ): MovementEvents {
   const out: MovementEvents = {};
+
+  // Reset single-tick landing crush window before stepping physics
+  ship.lastFallHeight = 0;
+  ship.lastFallSpeed = 0;
 
   // Visual timers decay even while sinking
   ship.hitFlash = Math.max(0, ship.hitFlash - dt * 4.5);
@@ -139,16 +144,16 @@ export function updateShipMovement(
     }
 
     ship.dutchmanDepth = 0;
-    const bowContrib = sampleBowWaveContribution(ship.x, ship.z, time, ship.id, allShips);
-    wave.height += bowContrib.height;
-    wave.slopeX += bowContrib.slopeX;
-    wave.slopeZ += bowContrib.slopeZ;
-    wave.velY += bowContrib.velY;
+    const wakeContrib = sampleWakeTrail(ship.x, ship.z, ship.id);
+    wave.height += wakeContrib.height;
+    wave.slopeX += wakeContrib.slopeX;
+    wave.slopeZ += wakeContrib.slopeZ;
+    wave.velY += wakeContrib.velY;
 
     const speed = Math.hypot(ship.vx, ship.vz);
     const speedNorm = Math.min(1, speed / Math.max(1, ship.stats.maxSpeed));
-    const splash = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
-    if (splash > 0) out.splashImpact = splash;
+    const landing = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
+    if (landing) out.landing = landing;
 
     const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
     const waveSideSlope = wave.slopeX * nrx + wave.slopeZ * nrz;
@@ -337,19 +342,19 @@ export function updateShipMovement(
   ship.vx = nfx * fwdSpeed + nrx * latSpeed;
   ship.vz = nfz * fwdSpeed + nrz * latSpeed;
 
-  // Sample sheltered Gerstner wave field + shockwaves + other ships' 3D bow waves!
+  // Sample sheltered Gerstner wave field + shockwaves + other ships' persistent curving Kelvin wakes!
   const wave = sampleWave(ship.x, ship.z, time, colliders);
-  const bowContrib = sampleBowWaveContribution(ship.x, ship.z, time, ship.id, allShips);
-  wave.height += bowContrib.height;
-  wave.slopeX += bowContrib.slopeX;
-  wave.slopeZ += bowContrib.slopeZ;
-  wave.velY += bowContrib.velY;
+  const wakeContrib = sampleWakeTrail(ship.x, ship.z, ship.id);
+  wave.height += wakeContrib.height;
+  wave.slopeX += wakeContrib.slopeX;
+  wave.slopeZ += wakeContrib.slopeZ;
+  wave.velY += wakeContrib.velY;
 
   // Dead-in-the-Water Physical Wave Push & Downhill Surfing!
-  // Steep open-ocean swells, shockwaves & big ships' bow wakes physically slide & shove boats!
+  // Steep open-ocean swells, shockwaves & big ships' wakes physically slide & shove boats!
   if (!ship.airborne && !ship.isGhostMistActive) {
     const massMobility = 1 / Math.pow(Math.max(0.75, ship.stats.mass), 0.28);
-    const wavePush = 17.5 * massMobility * Math.max(wave.shelter, Math.abs(bowContrib.height) > 0.15 ? 0.85 : 0);
+    const wavePush = 17.5 * massMobility * Math.max(wave.shelter, Math.abs(wakeContrib.height) > 0.12 ? 0.85 : 0);
     // Gravity slides the hull down the tilted water surface (-slope)
     ship.vx -= wave.slopeX * wavePush * dt;
     ship.vz -= wave.slopeZ * wavePush * dt;
@@ -382,10 +387,10 @@ export function updateShipMovement(
     }
   }
 
-  // Dead-in-the-Water Wave-to-Wave Jet-Ski Launch, Airborne Hangtime & Splashdown!
+  // Dead-in-the-Water Wave-to-Wave Jet-Ski Launch, Airborne Hangtime & Fall-Height Splashdown!
   const speed = Math.hypot(ship.vx, ship.vz);
-  const splash = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
-  if (splash > 0) out.splashImpact = splash;
+  const landing = stepVerticalWaveJump(ship, wave, hullDraft, sizeRatio, speed, speedNorm, dt);
+  if (landing) out.landing = landing;
 
   // Dynamic pitch & roll: aggressive swell tilting in water, heroic nose-up jet-ski arc in midair!
   const waveFwdSlope = wave.slopeX * nfx + wave.slopeZ * nfz;
@@ -420,7 +425,7 @@ function stepVerticalWaveJump(
   speed: number,
   speedNorm: number,
   dt: number
-): number {
+): LandingImpact | null {
   const waterlineY = wave.height - hullDraft;
   // Exact kinematic vertical velocity of the wave surface underneath the moving hull: dh/dt + v . grad(h)
   const rampVelY = wave.velY + ship.vx * wave.slopeX + ship.vz * wave.slopeZ;
@@ -429,7 +434,7 @@ function stepVerticalWaveJump(
   if (!ship.airborne && Math.abs(ship.y - waterlineY) > 12.0) {
     ship.y = waterlineY;
     ship.vy = 0;
-    return 0;
+    return null;
   }
 
   if (ship.airborne) {
@@ -437,21 +442,33 @@ function stepVerticalWaveJump(
     ship.vy -= AIR_GRAVITY * dt;
     ship.y += ship.vy * dt;
 
+    // Record peak height above live ocean waterline so landing wave & crush damage scale with fall height!
+    const clearance = ship.y - waterlineY;
+    if (clearance > ship.peakAirClearance) {
+      ship.peakAirClearance = clearance;
+    }
+
     // Splashdown back into the next ocean wave!
     if (ship.y <= waterlineY && ship.vy < 0) {
-      const impact = Math.abs(ship.vy - rampVelY);
+      const impactSpeed = Math.abs(ship.vy - rampVelY);
+      const fallHeight = Math.max(0, ship.peakAirClearance);
       const hadRealAir = ship.airTime > 0.14;
       ship.airborne = false;
       ship.airTime = 0;
+      ship.peakAirClearance = 0;
       ship.jumpCooldown = 0.26;
-      // Plunge briefly into the trough then spring back up cleanly
-      ship.y = waterlineY - Math.min(0.55, impact * 0.042);
-      ship.vy = -Math.min(3.5, impact * 0.22);
-      if (hadRealAir && impact > 2.8) {
-        return clamp(impact * 0.22, 0.75, 2.4);
+      // Preserve landing stats for CollisionSystem's aerial crush check on this tick!
+      ship.lastFallHeight = hadRealAir ? fallHeight : 0;
+      ship.lastFallSpeed = hadRealAir ? impactSpeed : 0;
+      // Plunge briefly into the trough scaled by drop energy then spring back up cleanly
+      ship.y = waterlineY - Math.min(1.35, 0.12 + fallHeight * 0.08 + impactSpeed * 0.035);
+      ship.vy = -Math.min(5.5, impactSpeed * 0.24);
+      if (hadRealAir && (fallHeight > 0.3 || impactSpeed > 2.5)) {
+        const splashIntensity = clamp(0.6 + fallHeight * 0.26 + impactSpeed * 0.11, 0.7, 3.6);
+        return { fallHeight, impactSpeed, splashIntensity };
       }
     }
-    return 0;
+    return null;
   }
 
   // Asymmetric buoyant spring: grips tightly while climbing up a wave face so hull gains strong upward vy,
@@ -491,6 +508,8 @@ function stepVerticalWaveJump(
 
     ship.airborne = true;
     ship.airTime = 0;
+    ship.peakAirClearance = Math.max(0, ship.y - waterlineY);
+    ship.jumpId++;
     ship.vy = launchVy;
     ship.y = Math.max(ship.y, waterlineY + 0.1);
 
@@ -504,5 +523,5 @@ function stepVerticalWaveJump(
     }
   }
 
-  return 0;
+  return null;
 }
