@@ -468,6 +468,11 @@ export class ShipyardScreen {
     });
 
     this.factionPill.addEventListener('click', () => this.openFactionModal());
+    this.factionModal.addEventListener('click', (e) => {
+      if (e.target === this.factionModal && this.profile?.faction_selected) {
+        this.factionModal.classList.add('hidden');
+      }
+    });
 
     this.tabBuildBtn.addEventListener('click', () => this.setTab('build'));
     this.tabTechBtn.addEventListener('click', () => this.setTab('tech'));
@@ -574,6 +579,16 @@ export class ShipyardScreen {
     this.emitPreview();
     this.emitEditorState();
     this.showStatus('success', `Facção ${fDef.name} selecionada! Acesse a Tech Tree para desbloquear peças.`);
+
+    // Persist chosen faction immediately to Supabase so it survives refreshes even before sailing!
+    const snapshot = this.profile;
+    void this.auth
+      .saveCustomization(snapshot, this.captainName, this.flag, this.shipStyle, nextFaction, this.blueprint)
+      .then((res) => {
+        if (res.ok && this.profile && this.faction === nextFaction) {
+          this.profile = { ...this.profile, faction_id: nextFaction, faction_selected: true };
+        }
+      });
   }
 
   /** Called by main.ts when the 3D Editor successfully places or removes a block */

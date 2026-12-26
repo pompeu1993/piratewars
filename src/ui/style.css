@@ -2020,6 +2020,10 @@ canvas {
   pointer-events: none;
 }
 
+.shipyard-overlay.hidden * {
+  pointer-events: none !important;
+}
+
 .shipyard-drag-zone {
   position: relative;
   flex: 1;
@@ -2766,21 +2770,27 @@ canvas {
   padding: 20px;
   background: rgba(3, 12, 22, 0.78);
   backdrop-filter: blur(12px);
+  pointer-events: auto;
+  touch-action: auto;
 }
 
 .faction-select-modal.hidden {
   display: none;
+  pointer-events: none;
 }
 
 .faction-select-card {
   width: min(920px, 100%);
   max-height: 92vh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 24px;
   border-radius: 22px;
   background: linear-gradient(160deg, rgba(10, 29, 46, 0.96), rgba(5, 16, 28, 0.98));
   border: 1px solid rgba(100, 255, 218, 0.3);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+  pointer-events: auto;
+  touch-action: pan-y;
 }
 
 .faction-select-header {
@@ -2818,6 +2828,7 @@ canvas {
   color: #f1f7fb;
   text-align: left;
   cursor: pointer;
+  pointer-events: auto;
   transition: transform 0.16s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
