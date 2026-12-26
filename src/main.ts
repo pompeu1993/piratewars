@@ -1,7 +1,8 @@
 import './ui/style.css';
 import * as THREE from 'three';
+import { FACTIONS } from './config/factions';
 import { AssetManager } from './core/AssetManager';
-import { AuthService, type CaptainProfile } from './core/AuthService';
+import { AuthService, getActiveBlueprintForProfile, type CaptainProfile } from './core/AuthService';
 import { EventBus } from './core/EventBus';
 import { InputManager } from './core/InputManager';
 import { MultiplayerManager } from './core/MultiplayerManager';
@@ -10,6 +11,7 @@ import { SoundManager } from './core/SoundManager';
 import { CameraController } from './rendering/CameraController';
 import { OceanRenderer } from './rendering/OceanRenderer';
 import { SceneManager } from './rendering/SceneManager';
+import { ShipBuilderEditor } from './rendering/ShipBuilderEditor';
 import { OverboardCrewManager } from './rendering/ShipCrewBuilder';
 import { ShipRenderer } from './rendering/ShipRenderer';
 import { SkillAimPreview, type AimableSkillId, type SkillAimState } from './rendering/SkillAimPreview';
@@ -19,12 +21,9 @@ import { CollisionSystem } from './simulation/CollisionSystem';
 import { CombatSystem } from './simulation/CombatSystem';
 import { LootSystem } from './simulation/LootSystem';
 import {
-  BARREL_SKILL_CONFIG,
-  DUTCHMAN_CONFIG,
   GHOST_MIST_CONFIG,
-  GREEK_FIRE_CONFIG,
-  MORTAR_SKILL_CONFIG,
   ShipEntity,
+  type DestroyedBlockEvent,
 } from './simulation/ShipEntity';
 import { updateShipMovement } from './simulation/ShipMovement';
 import { SkillSystem } from './simulation/SkillSystem';
@@ -72,6 +71,8 @@ async function bootstrap(): Promise<void> {
   let gameOverShown = false;
   let wasPlayerReloading = false;
   let unsyncedKills = 0;
+  let unsyncedGold = 0;
+  let unsyncedXp = 0;
   let attractFocusX = 0;
   let attractFocusZ = 0;
   let attractBadgeTimer = 0;
@@ -83,6 +84,23 @@ async function bootstrap(): Promise<void> {
   let lastTouchAimHeld = false;
   let activeSkillAim: SkillAimState | null = null;
   let skillAimPreview: SkillAimPreview | null = null;
+  let builderEditor: ShipBuilderEditor | null = null;
+
+  function emitDestroyedBlocks(ship: ShipEntity, destroyed: DestroyedBlockEvent[]): void {
+    for (let i = 0; i < destroyed.length; i++) {
+      const d = destroyed[i];
+      events.emit('block:destroyed', {
+        shipId: ship.id,
+        x: d.x,
+        y: d.y,
+        z: d.z,
+        partId: d.partId,
+        colorHex: d.colorHex,
+        detached: d.detached,
+        isPlayer: ship.isPlayer,
+      });
+    }
+  }
 
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
@@ -119,16 +137,19 @@ async function bootstrap(): Promise<void> {
 
       if (pkt.targetHash === mp.localPeerHash && playerShip && playerShip.alive) {
         if (playerShip.isUntouchable) return;
-        const killed = playerShip.applyDamage(dmg);
+        const hx = pkt.x || playerShip.x;
+        const hz = pkt.z || playerShip.z;
+        const res = playerShip.applyLocalizedDamage(hx, playerShip.y + 1.0, hz, dmg, 2.0);
+        emitDestroyedBlocks(playerShip, res.destroyed);
         events.emit('ship:hit', {
           shipId: playerShip.id,
-          x: pkt.x || playerShip.x,
+          x: hx,
           y: playerShip.y + 1.3,
-          z: pkt.z || playerShip.z,
+          z: hz,
           damage: dmg,
           isPlayer: true,
         });
-        if (killed) {
+        if (res.killed) {
           const attacker = mp.findRemotePlayerByHash(pkt.actorHash);
           handleShipKilled(playerShip, attacker ? attacker.id : -1, pkt.actorHash);
         }
@@ -138,16 +159,19 @@ async function bootstrap(): Promise<void> {
       if (pkt.entityBotId > 0 && mp.isHost) {
         const bot = ships.find((s) => !s.isPlayer && !s.isRemotePlayer && s.netBotId === pkt.entityBotId);
         if (!bot || !bot.alive || bot.isUntouchable) return;
-        const killed = bot.applyDamage(dmg);
+        const hx = pkt.x || bot.x;
+        const hz = pkt.z || bot.z;
+        const res = bot.applyLocalizedDamage(hx, bot.y + 1.0, hz, dmg, 2.0);
+        emitDestroyedBlocks(bot, res.destroyed);
         events.emit('ship:hit', {
           shipId: bot.id,
-          x: pkt.x || bot.x,
+          x: hx,
           y: bot.y + 1.2,
-          z: pkt.z || bot.z,
+          z: hz,
           damage: dmg,
           isPlayer: false,
         });
-        if (killed) {
+        if (res.killed) {
           const attacker = mp.findRemotePlayerByHash(pkt.actorHash);
           handleShipKilled(bot, attacker ? attacker.id : -1, pkt.actorHash);
         }
@@ -221,14 +245,21 @@ async function bootstrap(): Promise<void> {
       }
 
       if (pkt.targetHash === mp.localPeerHash && playerShip) {
+        const victimLvl = victim ? victim.stats.level : 2;
+        const bountyGold = 25 + victimLvl * 10;
+        const bountyXp = 22 + victimLvl * 8;
         playerShip.shipsDefeated++;
+        playerShip.gold += bountyGold;
+        playerShip.factionXp += bountyXp;
         unsyncedKills++;
+        unsyncedGold += bountyGold;
+        unsyncedXp += bountyXp;
         void flushCaptainStats(false);
         if (victim) {
           hud.showToast(
             victim.isRemotePlayer
-              ? `☠ Capitão ${victim.name} afundado!`
-              : `☠ ${victim.name} derrotado!`
+              ? `☠ Capitão ${victim.name} afundado! +${bountyGold}g · +${bountyXp} XP`
+              : `☠ ${victim.name} derrotado! +${bountyGold}g · +${bountyXp} XP`
           );
         }
       }
@@ -506,12 +537,19 @@ async function bootstrap(): Promise<void> {
   async function flushCaptainStats(matchCompleted = false): Promise<void> {
     if (!currentProfile || !playerShip) return;
     const killsDelta = unsyncedKills;
+    const goldDelta = unsyncedGold;
+    const xpDelta = unsyncedXp;
     unsyncedKills = 0;
+    unsyncedGold = 0;
+    unsyncedXp = 0;
     const updated = await auth.syncRunStats(currentProfile, {
       level: playerShip.stats.level,
       supplies: playerShip.supplies,
       gold: playerShip.gold,
       killsDelta,
+      goldDelta,
+      xpDelta,
+      faction: playerShip.faction,
       matchCompleted,
     });
     currentProfile = updated;
@@ -521,53 +559,28 @@ async function bootstrap(): Promise<void> {
   const hud = new HudController(container, {
     onRespawn: () => respawnPlayer(),
     onBuyDutchman: () => {
-      if (!playerShip || playerShip.hasDutchmanSkill || playerShip.gold < DUTCHMAN_CONFIG.goldCost) {
-        return false;
-      }
-      playerShip.gold -= DUTCHMAN_CONFIG.goldCost;
-      playerShip.hasDutchmanSkill = true;
-      hud.showToast('Holandês Voador desbloqueado! (Tecla 1 / F)');
-      return true;
+      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
+      return false;
     },
     onUseDutchman: () => triggerPlayerDutchman(),
     onBuyBarrel: () => {
-      if (!playerShip || playerShip.hasBarrelSkill || playerShip.gold < BARREL_SKILL_CONFIG.goldCost) {
-        return false;
-      }
-      playerShip.gold -= BARREL_SKILL_CONFIG.goldCost;
-      playerShip.hasBarrelSkill = true;
-      hud.showToast('Barris de Bombas desbloqueados! (Tecla 2)');
-      return true;
+      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
+      return false;
     },
     onUseBarrel: () => triggerPlayerBarrels(),
     onBuyMortar: () => {
-      if (!playerShip || playerShip.hasMortarSkill || playerShip.gold < MORTAR_SKILL_CONFIG.goldCost) {
-        return false;
-      }
-      playerShip.gold -= MORTAR_SKILL_CONFIG.goldCost;
-      playerShip.hasMortarSkill = true;
-      hud.showToast('Morteiros desbloqueados! Mire e aperte 3');
-      return true;
+      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
+      return false;
     },
     onUseMortar: () => triggerPlayerMortars(),
     onBuyGhostMist: () => {
-      if (!playerShip || playerShip.hasGhostMistSkill || playerShip.gold < GHOST_MIST_CONFIG.goldCost) {
-        return false;
-      }
-      playerShip.gold -= GHOST_MIST_CONFIG.goldCost;
-      playerShip.hasGhostMistSkill = true;
-      hud.showToast('Névoa Fantasma desbloqueada! (Tecla 4)');
-      return true;
+      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
+      return false;
     },
     onUseGhostMist: () => triggerPlayerGhostMist(),
     onBuyGreekFire: () => {
-      if (!playerShip || playerShip.hasGreekFireSkill || playerShip.gold < GREEK_FIRE_CONFIG.goldCost) {
-        return false;
-      }
-      playerShip.gold -= GREEK_FIRE_CONFIG.goldCost;
-      playerShip.hasGreekFireSkill = true;
-      hud.showToast('Barril de Fogo Grego desbloqueado! Mire e aperte 5');
-      return true;
+      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
+      return false;
     },
     onUseGreekFire: () => triggerPlayerGreekFire(),
     onSkillDragStart: (skill, cx, cy) => updateDraggedSkillPreview(skill, cx, cy, false),
@@ -605,14 +618,60 @@ async function bootstrap(): Promise<void> {
   });
 
   const shipyardScreen = new ShipyardScreen(container, auth, {
-    onPreviewChange: (captainName, flag, shipStyle, previewGalleon) => {
+    onPreviewChange: (captainName, flag, shipStyle, blueprint) => {
       if (gameMode !== 'customize' || !showcaseShip) return;
-      const targetSupplies = previewGalleon ? 40 : 0;
-      if (showcaseShip.supplies !== targetSupplies) {
-        showcaseShip.syncSuppliesFromNetwork(targetSupplies);
-        showcaseShip.renderedScale = showcaseShip.stats.visualScale;
+      if (JSON.stringify(showcaseShip.blueprint) !== JSON.stringify(blueprint)) {
+        showcaseShip.setBlueprint(blueprint);
       }
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
+    },
+    onEditorStateChange: (mode, partId, facing, mirrorX) => {
+      builderEditor?.setState(mode, partId, facing, mirrorX);
+    },
+    onEditorHover: (clientX, clientY, forceRemove) => {
+      if (gameMode !== 'customize' || !showcaseShip || !builderEditor) return;
+      const pick = shipRenderer.getShipPickData(showcaseShip.id);
+      if (!pick) return;
+      builderEditor.hoverPointer(
+        clientX,
+        clientY,
+        sceneManager.renderer.domElement,
+        sceneManager.camera,
+        pick.hullPivot,
+        pick.pickMeshes,
+        shipyardScreen.getCurrentBlueprint(),
+        shipyardScreen.getCurrentMaxCpu(),
+        forceRemove
+      );
+    },
+    onEditorClick: (clientX, clientY, forceRemove) => {
+      if (gameMode !== 'customize' || !showcaseShip || !builderEditor) return;
+      const pick = shipRenderer.getShipPickData(showcaseShip.id);
+      if (!pick) return;
+      const bp = shipyardScreen.getCurrentBlueprint();
+      const maxCpu = shipyardScreen.getCurrentMaxCpu();
+      const hover = builderEditor.hoverPointer(
+        clientX,
+        clientY,
+        sceneManager.renderer.domElement,
+        sceneManager.camera,
+        pick.hullPivot,
+        pick.pickMeshes,
+        bp,
+        maxCpu,
+        forceRemove
+      );
+      if (!hover) return;
+      const res = builderEditor.applyAction(bp, hover, maxCpu);
+      if (res.ok) {
+        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint);
+        builderEditor.hideGhost();
+      } else if (res.message) {
+        shipyardScreen.showEditorFeedback(res.message, 'error');
+      }
+    },
+    onEditorLeave: () => {
+      builderEditor?.hideGhost();
     },
     onOrbitDrag: (deltaRad) => {
       showcaseOrbitOffset += deltaRad;
@@ -671,6 +730,7 @@ async function bootstrap(): Promise<void> {
   const worldChunks = new WorldChunkManager(sceneManager.scene, assets, sceneManager.isTouchDevice);
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
   const shipRenderer = new ShipRenderer(sceneManager.scene, assets, sceneManager.isTouchDevice);
+  builderEditor = new ShipBuilderEditor(sceneManager.scene);
   skillAimPreview = new SkillAimPreview(sceneManager.scene);
   overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
   combat = new CombatSystem(sceneManager.scene, events);
@@ -746,6 +806,14 @@ async function bootstrap(): Promise<void> {
     } else if (playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 110) cameraCtrl.addTrauma(0.35 * (1 - dist / 110));
+    }
+  });
+  events.on('supply:collected', (e) => {
+    if (gameMode !== 'playing' || !e.isPlayer) return;
+    unsyncedGold += e.goldGained ?? 0;
+    unsyncedXp += e.xpGained ?? 0;
+    if (unsyncedGold >= 45 || unsyncedXp >= 36) {
+      void flushCaptainStats(false);
     }
   });
   events.on('ship:levelUp', (e) => {
@@ -882,7 +950,8 @@ async function bootstrap(): Promise<void> {
         continue;
       }
 
-      const killed = target.applyDamage(dmg);
+      const res = target.applyLocalizedDamage(caster.x, target.y + 1.1, caster.z, dmg, 3.2);
+      emitDestroyedBlocks(target, res.destroyed);
 
       const nx = dist > 0.01 ? dx / dist : Math.sin(caster.yaw);
       const nz = dist > 0.01 ? dz / dist : Math.cos(caster.yaw);
@@ -900,7 +969,7 @@ async function bootstrap(): Promise<void> {
         isPlayer: target.isPlayer,
       });
 
-      if (killed) {
+      if (res.killed) {
         handleShipKilled(target, caster.id);
       }
     }
@@ -921,8 +990,17 @@ async function bootstrap(): Promise<void> {
     if (killer && killer.id !== victim.id) {
       killer.shipsDefeated++;
       if (gameMode === 'playing' && killer.isPlayer) {
+        const bountyGold = 25 + victim.stats.level * 10;
+        const bountyXp = 22 + victim.stats.level * 8;
+        killer.gold += bountyGold;
+        killer.factionXp += bountyXp;
         unsyncedKills++;
+        unsyncedGold += bountyGold;
+        unsyncedXp += bountyXp;
         void flushCaptainStats(false);
+        if (!victim.isRankLeader) {
+          hud.showToast(`☠ ${victim.name} afundado! +${bountyGold}g · +${bountyXp} XP`);
+        }
       }
     }
 
@@ -1067,6 +1145,8 @@ async function bootstrap(): Promise<void> {
     gameOverShown = false;
     wasPlayerReloading = false;
     unsyncedKills = 0;
+    unsyncedGold = 0;
+    unsyncedXp = 0;
   }
 
   /** State 1: Unauthenticated — Live 3D pirate battle behind the Login / Sign-Up card */
@@ -1078,6 +1158,7 @@ async function bootstrap(): Promise<void> {
 
     gameMode = 'attract';
     currentProfile = null;
+    builderEditor?.setActive(false);
     input.setEnabled(false);
     hud.setGameplayVisible(false);
     shipyardScreen.hide();
@@ -1093,7 +1174,7 @@ async function bootstrap(): Promise<void> {
     authScreen.updateLiveBattleBadge(ships.length);
   }
 
-  /** State 2: Authenticated Shipyard Lobby — Live 3D Ship, Flag & Nick customization before spawning! */
+  /** State 2: Authenticated Shipyard Lobby — Live 3D Robocraft/Crossout Ship Builder & Tech Tree! */
   function startShipyardCustomization(profile: CaptainProfile): void {
     void mp.leaveRoom(ships);
     clearArenaState();
@@ -1107,20 +1188,24 @@ async function bootstrap(): Promise<void> {
     hud.setGameplayVisible(false);
     authScreen.hide();
 
-    // Place the player's own 3D ship gracefully on open water near a scenic starter island!
-    showcaseShip = new ShipEntity(true, 0, 0, 0.35, 40, {
+    // Place the player's own 3D modular ship gracefully on open water for interactive block building!
+    const bp = getActiveBlueprintForProfile(profile, profile.faction_id);
+    showcaseShip = new ShipEntity(true, 0, 0, 0.42, 0, {
       name: profile.captain_name,
       flag: profile.flag_config,
       shipStyle: profile.ship_config,
+      faction: profile.faction_id,
+      blueprint: bp,
     });
-    showcaseShip.isRemoteControlled = true; // Use wave buoyancy only (stay moored at showcase center)
+    showcaseShip.isRemoteControlled = true; // Wave buoyancy only (moored at shipyard center)
     ships = [showcaseShip];
 
     worldChunks.update(0, 0);
+    builderEditor?.setActive(true);
     shipyardScreen.show(profile);
   }
 
-  /** State 3: Live Global Multiplayer Server — Spawn customized ship & join private Realtime channel */
+  /** State 3: Live Global Multiplayer Server — Spawn custom modular warship & join private Realtime channel */
   async function startGameplayForCaptain(profile: CaptainProfile): Promise<void> {
     if (gameMode === 'playing' && currentProfile?.id === profile.id) return;
 
@@ -1135,6 +1220,7 @@ async function bootstrap(): Promise<void> {
 
     gameMode = 'playing';
     currentProfile = profile;
+    builderEditor?.setActive(false);
     hud.setAccountProfile(profile);
     authScreen.hide();
     shipyardScreen.hide();
@@ -1151,6 +1237,7 @@ async function bootstrap(): Promise<void> {
     hasCursorAim = false;
     lastTouchAimHeld = false;
 
+    const activeBp = getActiveBlueprintForProfile(profile, profile.faction_id);
     playerShip = new ShipEntity(
       true,
       spawnOriginX,
@@ -1161,6 +1248,8 @@ async function bootstrap(): Promise<void> {
         name: profile.captain_name,
         flag: profile.flag_config,
         shipStyle: profile.ship_config,
+        faction: profile.faction_id,
+        blueprint: activeBp,
       }
     );
     ships = [playerShip];
@@ -1176,10 +1265,12 @@ async function bootstrap(): Promise<void> {
 
     await mp.joinRoom(globalRoom.id, profile, ships);
     hud.updateNetworkStatus(mp.getHudStatus());
-    hud.showToast(`Zarpando no Servidor Global, ${profile.captain_name}!`);
+    hud.showToast(
+      `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Zarpando, ${profile.captain_name}!`
+    );
   }
 
-  /** Persistent-world respawn: server, online captains, bots, rankings and crates DO NOT reset! */
+  /** Persistent-world respawn: relaunches player's custom modular warship fully intact! */
   function respawnPlayer(): void {
     const deathX = playerShip ? playerShip.x : 0;
     const deathZ = playerShip ? playerShip.z : 0;
@@ -1194,6 +1285,8 @@ async function bootstrap(): Promise<void> {
           name: currentProfile.captain_name,
           flag: currentProfile.flag_config,
           shipStyle: currentProfile.ship_config,
+          faction: currentProfile.faction_id,
+          blueprint: getActiveBlueprintForProfile(currentProfile, currentProfile.faction_id),
         }
       : undefined;
     const freshPlayer = new ShipEntity(true, spot.x, spot.z, Math.random() * Math.PI * 2, 0, identity);
@@ -1203,6 +1296,8 @@ async function bootstrap(): Promise<void> {
     gameOverShown = false;
     wasPlayerReloading = false;
     unsyncedKills = 0;
+    unsyncedGold = 0;
+    unsyncedXp = 0;
 
     worldChunks.update(freshPlayer.x, freshPlayer.z);
     cameraCtrl.snapTo(
@@ -1281,7 +1376,13 @@ async function bootstrap(): Promise<void> {
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
       if (!s.alive) continue;
-      if (!leader || s.supplies > leader.supplies) leader = s;
+      if (
+        !leader ||
+        s.shipsDefeated > leader.shipsDefeated ||
+        (s.shipsDefeated === leader.shipsDefeated && s.metrics.totalCpu > leader.metrics.totalCpu)
+      ) {
+        leader = s;
+      }
     }
     for (let i = 0; i < ships.length; i++) {
       ships[i].isRankLeader = leader !== null && ships[i].id === leader.id;
@@ -1337,7 +1438,7 @@ async function bootstrap(): Promise<void> {
     if (!showcaseShip) return;
     showcaseShip.vx = 0;
     showcaseShip.vz = 0;
-    showcaseShip.yaw = 0.35 + Math.sin(simTime * 0.45) * 0.08;
+    showcaseShip.yaw = 0.42;
     updateShipMovement(showcaseShip, dt, simTime, worldChunks.activeColliders);
   }
 
@@ -1679,6 +1780,10 @@ async function bootstrap(): Promise<void> {
         worldChunks.activeColliders,
         renderAlpha
       );
+      const pick = shipRenderer.getShipPickData(showcaseShip.id);
+      if (pick && builderEditor) {
+        builderEditor.syncShipTransform(pick.root);
+      }
       sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
       sceneManager.render();
       return;

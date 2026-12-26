@@ -200,12 +200,13 @@ export class CollisionSystem {
     if (this.crushCooldowns.has(crushKey)) return;
     this.crushCooldowns.set(crushKey, 0.85);
 
-    // Uncapped crush damage scaled by fall height, plunge speed, attacker level & mass ratio!
+    // Uncapped crush damage scaled by fall height, plunge speed, attacker level, mass ratio & mounted rams!
     const fallMult = 0.55 + fallHeight * 0.44 + impactSpeed * 0.085;
     const massRatio = Math.max(0.35, attacker.stats.mass / Math.max(0.5, victim.stats.mass));
+    const ramMult = 1 + attacker.ramDamageBonus * 0.75;
     const crushDamage = victim.isUntouchable
       ? 0
-      : Math.round((34 + attacker.stats.level * 14) * fallMult * Math.pow(massRatio, 0.72));
+      : Math.round((36 + attacker.stats.level * 14) * fallMult * Math.pow(massRatio, 0.72) * ramMult);
 
     // Slam the victim deep into the ocean with violent lateral shove & roll!
     if (!victim.isRemoteControlled) {
@@ -229,10 +230,35 @@ export class CollisionSystem {
     let killedVictim = false;
     if (crushDamage > 0) {
       if (victim.isRemoteControlled) {
-        victim.hitFlash = 1.0;
+        const visHit = victim.applyLocalizedDamage(contactX, victim.y + 1.4, contactZ, crushDamage, 3.2);
+        for (const db of visHit.destroyed) {
+          this.events.emit('block:destroyed', {
+            shipId: victim.id,
+            x: db.x,
+            y: db.y,
+            z: db.z,
+            partId: db.partId,
+            colorHex: db.colorHex,
+            detached: db.detached,
+            isPlayer: false,
+          });
+        }
         onRemoteRamDamage?.(victim, crushDamage, contactX, contactZ, attacker.id);
       } else {
-        killedVictim = victim.applyDamage(crushDamage);
+        const res = victim.applyLocalizedDamage(contactX, victim.y + 1.4, contactZ, crushDamage, 3.2);
+        killedVictim = res.killed;
+        for (const db of res.destroyed) {
+          this.events.emit('block:destroyed', {
+            shipId: victim.id,
+            x: db.x,
+            y: db.y,
+            z: db.z,
+            partId: db.partId,
+            colorHex: db.colorHex,
+            detached: db.detached,
+            isPlayer: victim.isPlayer,
+          });
+        }
       }
     }
 
@@ -315,27 +341,81 @@ export class CollisionSystem {
         const ratioAtoB = Math.min(3.5, Math.max(0.3, a.stats.mass / b.stats.mass));
         const ratioBtoA = Math.min(3.5, Math.max(0.3, b.stats.mass / a.stats.mass));
 
-        const dmgToB = b.isUntouchable ? 0 : Math.round(baseForce * Math.pow(ratioAtoB, 0.7));
-        const dmgToA = a.isUntouchable ? 0 : Math.round(baseForce * Math.pow(ratioBtoA, 0.7));
+        const dmgToB = b.isUntouchable
+          ? 0
+          : Math.round(baseForce * Math.pow(ratioAtoB, 0.7) * (1 + a.ramDamageBonus));
+        const dmgToA = a.isUntouchable
+          ? 0
+          : Math.round(baseForce * Math.pow(ratioBtoA, 0.7) * (1 + b.ramDamageBonus));
 
         let killedB = false;
         let killedA = false;
         if (b.isRemoteControlled) {
           if (dmgToB > 0) {
-            b.hitFlash = 1.0;
+            const visB = b.applyLocalizedDamage(contactX, b.y + 0.9, contactZ, dmgToB, 2.4);
+            for (const db of visB.destroyed) {
+              this.events.emit('block:destroyed', {
+                shipId: b.id,
+                x: db.x,
+                y: db.y,
+                z: db.z,
+                partId: db.partId,
+                colorHex: db.colorHex,
+                detached: db.detached,
+                isPlayer: false,
+              });
+            }
             onRemoteRamDamage?.(b, dmgToB, contactX, contactZ, a.id);
           }
-        } else {
-          killedB = b.applyDamage(dmgToB);
+        } else if (dmgToB > 0) {
+          const resB = b.applyLocalizedDamage(contactX, b.y + 0.9, contactZ, dmgToB, 2.4);
+          killedB = resB.killed;
+          for (const db of resB.destroyed) {
+            this.events.emit('block:destroyed', {
+              shipId: b.id,
+              x: db.x,
+              y: db.y,
+              z: db.z,
+              partId: db.partId,
+              colorHex: db.colorHex,
+              detached: db.detached,
+              isPlayer: b.isPlayer,
+            });
+          }
         }
 
         if (a.isRemoteControlled) {
           if (dmgToA > 0) {
-            a.hitFlash = 1.0;
+            const visA = a.applyLocalizedDamage(contactX, a.y + 0.9, contactZ, dmgToA, 2.4);
+            for (const db of visA.destroyed) {
+              this.events.emit('block:destroyed', {
+                shipId: a.id,
+                x: db.x,
+                y: db.y,
+                z: db.z,
+                partId: db.partId,
+                colorHex: db.colorHex,
+                detached: db.detached,
+                isPlayer: false,
+              });
+            }
             onRemoteRamDamage?.(a, dmgToA, contactX, contactZ, b.id);
           }
-        } else {
-          killedA = a.applyDamage(dmgToA);
+        } else if (dmgToA > 0) {
+          const resA = a.applyLocalizedDamage(contactX, a.y + 0.9, contactZ, dmgToA, 2.4);
+          killedA = resA.killed;
+          for (const db of resA.destroyed) {
+            this.events.emit('block:destroyed', {
+              shipId: a.id,
+              x: db.x,
+              y: db.y,
+              z: db.z,
+              partId: db.partId,
+              colorHex: db.colorHex,
+              detached: db.detached,
+              isPlayer: a.isPlayer,
+            });
+          }
         }
 
         this.events.emit('ship:ram', {

@@ -4,7 +4,7 @@ import type { AssetManager } from '../core/AssetManager';
 import type { EventBus } from '../core/EventBus';
 import type { IslandCollider } from '../world/ChunkGenerator';
 import { sampleWave } from '../world/OceanWaveField';
-import { DUTCHMAN_CONFIG, type ShipEntity } from './ShipEntity';
+import type { ShipEntity } from './ShipEntity';
 
 export interface SupplyDrop {
   id: number;
@@ -233,42 +233,29 @@ export class LootSystem {
 
         if (dist <= collectDist) {
           if (collector.isRemoteControlled) {
-            // Visually consume crate when a remote player/bot sails over it; their authoritative supplies sync via snapshot
+            // Visually consume crate when a remote player/bot sails over it
             this.removeDropAt(i);
             continue;
           }
-          collector.gold += DUTCHMAN_CONFIG.goldPerChest;
-          const result = collector.addSupplies(d.value, COMBAT_CONFIG.supplyHealRatio);
+          // Crates NO LONGER grow the ship automatically!
+          // Instead they grant persistent Gold + Faction Research XP + field block repair!
+          const goldGained = d.isWild ? 15 * d.value : 25 * d.value;
+          const xpGained = d.isWild ? 12 * d.value : 22 * d.value;
+          collector.gold += goldGained;
+          collector.factionXp += xpGained;
+          const repairedHp = collector.applyFieldRepair(0.14);
+
           this.events.emit('supply:collected', {
             shipId: collector.id,
             x: d.x,
             y: d.y + 0.6,
             z: d.z,
             value: d.value,
+            goldGained,
+            xpGained,
+            repairedHp,
             isPlayer: collector.isPlayer,
           });
-          if (result.levelUp) {
-            this.events.emit('ship:levelUp', {
-              shipId: collector.id,
-              level: result.newLevel,
-              shotsPerSalvo: collector.stats.shotsPerSalvo,
-              barrelsPerShot: collector.stats.barrelsPerShot,
-              fireRatePerSec: collector.stats.fireRatePerSec,
-              isPlayer: collector.isPlayer,
-              x: collector.x,
-              z: collector.z,
-            });
-          }
-          if (result.tierUp) {
-            this.events.emit('ship:tierUp', {
-              shipId: collector.id,
-              tier: result.newTier,
-              tierName: result.tierName,
-              isPlayer: collector.isPlayer,
-              x: collector.x,
-              z: collector.z,
-            });
-          }
           this.removeDropAt(i);
           continue;
         }

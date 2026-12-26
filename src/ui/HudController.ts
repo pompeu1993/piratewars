@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { computeFactionRank, FACTIONS } from '../config/factions';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
@@ -803,9 +804,11 @@ export class HudController {
   setAccountProfile(profile: CaptainProfile | null): void {
     this.currentProfile = profile;
     if (!profile) return;
+    const fDef = FACTIONS[profile.faction_id];
+    const rank = computeFactionRank(profile.faction_xp[profile.faction_id] ?? 0).rank;
     this.accountFlagSlot.innerHTML = renderFlagSvg(profile.flag_config);
-    this.accountNameEl.textContent = profile.captain_name;
-    this.accountMetaEl.textContent = `Recorde Nv.${profile.best_level} · ${profile.total_kills} abates`;
+    this.accountNameEl.textContent = `${fDef.badgeIcon} ${profile.captain_name}`;
+    this.accountMetaEl.textContent = `${fDef.name} Pat.${rank} · 🪙${profile.gold_bank} · ${profile.total_kills} abates`;
   }
 
   updateNetworkStatus(net: NetworkHudStatus): void {
@@ -996,12 +999,13 @@ export class HudController {
 
   showGameOver(player: ShipEntity): void {
     this.setGrimoireOpen(false);
+    const fDef = FACTIONS[player.faction];
     this.gameOverSummary.innerHTML =
-      `Nível <strong>${player.stats.level}</strong> (${escapeHtml(player.stats.tierName)}) • ` +
-      `<strong>${player.gold}</strong> Gold • <strong>${player.shipsDefeated}</strong> navios afundados.`;
+      `<strong>${fDef.badgeIcon} ${escapeHtml(fDef.name)}</strong> (${player.metrics?.totalCpu ?? 60} CPU) • ` +
+      `+<strong>${player.gold}</strong> Gold • +<strong>${player.factionXp}</strong> XP • ` +
+      `<strong>${player.shipsDefeated}</strong> navios afundados.`;
     if (this.currentProfile) {
-      const bestLvl = Math.max(this.currentProfile.best_level, player.stats.level);
-      this.gameOverRecord.textContent = `Capitão ${this.currentProfile.captain_name} • Melhor Nível: ${bestLvl} • Total de Abates: ${this.currentProfile.total_kills}`;
+      this.gameOverRecord.textContent = `Banco: 🪙 ${this.currentProfile.gold_bank} Gold • Volte ao Estaleiro para desbloquear peças na Tech Tree!`;
       this.gameOverRecord.classList.remove('hidden');
     } else {
       this.gameOverRecord.classList.add('hidden');
@@ -1016,17 +1020,17 @@ export class HudController {
   private syncStoreBtn(
     btn: HTMLButtonElement,
     owned: boolean,
-    gold: number,
-    cost: number,
+    _gold: number,
+    _cost: number,
     keyHint: string
   ): void {
     if (owned) {
-      btn.textContent = `Adquirida · Tecla ${keyHint}`;
+      btn.textContent = `Módulo Equipado · Tecla ${keyHint}`;
       btn.disabled = true;
       btn.classList.add('owned');
     } else {
-      btn.textContent = `Comprar (${cost} Gold)`;
-      btn.disabled = gold < cost;
+      btn.textContent = 'Monte na Tech Tree do Estaleiro';
+      btn.disabled = true;
       btn.classList.remove('owned');
     }
   }
@@ -1083,24 +1087,18 @@ export class HudController {
       this.touchSideBtn.textContent = sideArrow;
       this.touchFireBtn.classList.toggle('reloading', reloading);
 
-      // 3. Grimório Pirata gold & 5-skill store sync
-      const canAffordAny =
-        (!player.hasBarrelSkill && player.gold >= BARREL_SKILL_CONFIG.goldCost) ||
-        (!player.hasGhostMistSkill && player.gold >= GHOST_MIST_CONFIG.goldCost) ||
-        (!player.hasDutchmanSkill && player.gold >= DUTCHMAN_CONFIG.goldCost) ||
-        (!player.hasGreekFireSkill && player.gold >= GREEK_FIRE_CONFIG.goldCost) ||
-        (!player.hasMortarSkill && player.gold >= MORTAR_SKILL_CONFIG.goldCost);
-
-      this.grimoireGoldBadge.textContent = String(player.gold);
-      this.grimoireBtn.classList.toggle('can-afford', canAffordAny);
-      this.grimoireGoldText.textContent = `${player.gold} Gold`;
+      // 3. Minimalist Shipyard/Grimoire button showing Gold + Faction XP earned (open to return to Shipyard & Tech Tree!)
+      const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
+      this.grimoireGoldBadge.textContent = String(totalGold);
+      this.grimoireBtn.classList.toggle('can-afford', totalGold >= 50);
+      this.grimoireGoldText.textContent = `🪙 ${totalGold} Gold · ⭐ +${player.factionXp} XP`;
 
       if (this.grimoireOpen) {
-        this.syncStoreBtn(this.buyBarrelBtn, player.hasBarrelSkill, player.gold, BARREL_SKILL_CONFIG.goldCost, '2');
-        this.syncStoreBtn(this.buyDutchmanBtn, player.hasDutchmanSkill, player.gold, DUTCHMAN_CONFIG.goldCost, '1 / F');
-        this.syncStoreBtn(this.buyGhostBtn, player.hasGhostMistSkill, player.gold, GHOST_MIST_CONFIG.goldCost, '4');
-        this.syncStoreBtn(this.buyGreekBtn, player.hasGreekFireSkill, player.gold, GREEK_FIRE_CONFIG.goldCost, '5');
-        this.syncStoreBtn(this.buyMortarBtn, player.hasMortarSkill, player.gold, MORTAR_SKILL_CONFIG.goldCost, '3');
+        this.syncStoreBtn(this.buyBarrelBtn, player.hasBarrelSkill, totalGold, BARREL_SKILL_CONFIG.goldCost, '2');
+        this.syncStoreBtn(this.buyDutchmanBtn, player.hasDutchmanSkill, totalGold, DUTCHMAN_CONFIG.goldCost, '1 / F');
+        this.syncStoreBtn(this.buyGhostBtn, player.hasGhostMistSkill, totalGold, GHOST_MIST_CONFIG.goldCost, '4');
+        this.syncStoreBtn(this.buyGreekBtn, player.hasGreekFireSkill, totalGold, GREEK_FIRE_CONFIG.goldCost, '5');
+        this.syncStoreBtn(this.buyMortarBtn, player.hasMortarSkill, totalGold, MORTAR_SKILL_CONFIG.goldCost, '3');
       }
 
       // 4. Minimalist skill cooldown icons (visible once bought)
@@ -1173,11 +1171,11 @@ export class HudController {
   private updateRanking(player: ShipEntity, ships: ShipEntity[]): ShipEntity | null {
     const alive = ships.filter((s) => s.alive);
     alive.sort((a, b) => {
-      if (b.supplies !== a.supplies) return b.supplies - a.supplies;
       if (b.shipsDefeated !== a.shipsDefeated) return b.shipsDefeated - a.shipsDefeated;
-      if (b.stats.effectiveLength !== a.stats.effectiveLength) {
-        return b.stats.effectiveLength - a.stats.effectiveLength;
-      }
+      const cpuA = a.metrics?.totalCpu ?? 0;
+      const cpuB = b.metrics?.totalCpu ?? 0;
+      if (cpuB !== cpuA) return cpuB - cpuA;
+      if (b.gold !== a.gold) return b.gold - a.gold;
       return a.id - b.id;
     });
 
@@ -1187,7 +1185,7 @@ export class HudController {
     }
 
     const isPlayerLeaderNow = leader !== null && leader.isPlayer;
-    if (isPlayerLeaderNow && !this.wasPlayerLeader && player.supplies > 0) {
+    if (isPlayerLeaderNow && !this.wasPlayerLeader && player.shipsDefeated > 0) {
       this.showToast("☠ VOCÊ É O MAN-O'-WAR! (#1 do Ranking)");
     }
     this.wasPlayerLeader = isPlayerLeaderNow;
@@ -1199,10 +1197,10 @@ export class HudController {
 
     let sig = `${rankLimit}|`;
     for (let i = 0; i < top.length; i++) {
-      sig += `${top[i].id}:${top[i].stats.level}:${top[i].supplies}|`;
+      sig += `${top[i].id}:${top[i].shipsDefeated}:${top[i].metrics?.totalCpu ?? 0}|`;
     }
     if (playerRankIdx >= rankLimit) {
-      sig += `P${playerRankIdx}:${player.stats.level}:${player.supplies}`;
+      sig += `P${playerRankIdx}:${player.shipsDefeated}:${player.metrics?.totalCpu ?? 0}`;
     }
     if (sig === this.lastRankingSignature) return leader;
     this.lastRankingSignature = sig;

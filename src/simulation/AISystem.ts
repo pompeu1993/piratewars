@@ -288,9 +288,11 @@ export class AISystem {
 
       if (this.isBlocked(x, z, 12, colliders)) continue;
 
-      // Bots ALWAYS spawn strictly at Level 1 (supplies = 0, Rowboat) regardless of player size!
+      // Mix of starter sloops near player + faction raiders & frigates further out!
       const id = identity ?? this.allocateUniqueIdentity(ships);
-      const enemy = new ShipEntity(false, x, z, Math.random() * Math.PI * 2, 0, id);
+      const roll = Math.random();
+      const presetSupplies = identity ? 0 : roll < 0.5 ? 0 : roll < 0.82 ? 8 : 20;
+      const enemy = new ShipEntity(false, x, z, Math.random() * Math.PI * 2, presetSupplies, id);
       enemy.netBotId = this.nextNetBotId++;
       enemy.netNameIdx = id.nameIdx;
       enemy.aiWaypointX = x + (Math.random() - 0.5) * 90;

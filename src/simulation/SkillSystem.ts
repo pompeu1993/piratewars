@@ -858,7 +858,20 @@ export class SkillSystem {
         continue;
       }
 
-      const killed = target.applyDamage(dmg);
+      const hitRes = target.applyLocalizedDamage(cx, target.y + 1.0, cz, dmg, Math.max(2.6, radius * 0.45));
+      const killed = hitRes.killed;
+      for (const db of hitRes.destroyed) {
+        this.events.emit('block:destroyed', {
+          shipId: target.id,
+          x: db.x,
+          y: db.y,
+          z: db.z,
+          partId: db.partId,
+          colorHex: db.colorHex,
+          detached: db.detached,
+          isPlayer: target.isPlayer,
+        });
+      }
 
       const nx = dist > 0.01 ? dx / dist : 1;
       const nz = dist > 0.01 ? dz / dist : 0;

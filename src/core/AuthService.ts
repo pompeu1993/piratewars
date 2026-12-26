@@ -1,5 +1,21 @@
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
+import {
+  canUnlockTechNode,
+  computeFactionRank,
+  getDefaultFactionXpMap,
+  getDefaultUnlockedTechsMap,
+  isFactionId,
+  sanitizeFactionXpMap,
+  sanitizeUnlockedTechsMap,
+  type FactionId,
+  type PartId,
+} from '../config/factions';
 import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
+import {
+  createStarterBlueprint,
+  sanitizeShipBlueprint,
+  type ShipBlueprint,
+} from './ShipBlueprint';
 import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import { isSupabaseConfigured, supabase } from './SupabaseClient';
 
@@ -8,6 +24,12 @@ export interface CaptainProfile {
   captain_name: string;
   flag_config: ShipFlag;
   ship_config: ShipStyle;
+  faction_id: FactionId;
+  faction_selected: boolean;
+  gold_bank: number;
+  faction_xp: Record<FactionId, number>;
+  unlocked_techs: Record<FactionId, PartId[]>;
+  ship_blueprints: Partial<Record<FactionId, ShipBlueprint>>;
   best_level: number;
   best_supplies: number;
   best_gold: number;
@@ -27,6 +49,12 @@ interface ProfileRow {
   captain_name: string;
   flag_config: unknown;
   ship_config?: unknown;
+  faction_id?: unknown;
+  faction_selected?: unknown;
+  gold_bank?: unknown;
+  faction_xp?: unknown;
+  unlocked_techs?: unknown;
+  ship_blueprints?: unknown;
   best_level: number;
   best_supplies: number;
   best_gold: number;
@@ -34,12 +62,53 @@ interface ProfileRow {
   matches_played: number;
 }
 
+const PROFILE_SELECT_COLS =
+  'id, captain_name, flag_config, ship_config, faction_id, faction_selected, gold_bank, faction_xp, unlocked_techs, ship_blueprints, best_level, best_supplies, best_gold, total_kills, matches_played';
+
+function sanitizeBlueprintsMap(
+  raw: unknown,
+  unlocked: Record<FactionId, PartId[]>,
+  factionXp: Record<FactionId, number>
+): Partial<Record<FactionId, ShipBlueprint>> {
+  const out: Partial<Record<FactionId, ShipBlueprint>> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const o = raw as Record<string, unknown>;
+  for (const id of ['corsairs', 'imperial', 'cursed'] as FactionId[]) {
+    if (o[id]) {
+      const rankInfo = computeFactionRank(factionXp[id]);
+      out[id] = sanitizeShipBlueprint(o[id], id, unlocked[id], rankInfo.maxCpu);
+    }
+  }
+  return out;
+}
+
+export function getActiveBlueprintForProfile(profile: CaptainProfile, faction = profile.faction_id): ShipBlueprint {
+  const saved = profile.ship_blueprints[faction];
+  if (saved && saved.blocks.length >= 2) {
+    const rankInfo = computeFactionRank(profile.faction_xp[faction] ?? 0);
+    return sanitizeShipBlueprint(saved, faction, profile.unlocked_techs[faction], rankInfo.maxCpu);
+  }
+  return createStarterBlueprint(faction);
+}
+
 function mapRow(row: ProfileRow): CaptainProfile {
+  const faction_id: FactionId = isFactionId(row.faction_id) ? row.faction_id : 'corsairs';
+  const faction_xp = sanitizeFactionXpMap(row.faction_xp);
+  const unlocked_techs = sanitizeUnlockedTechsMap(row.unlocked_techs);
+  const ship_blueprints = sanitizeBlueprintsMap(row.ship_blueprints, unlocked_techs, faction_xp);
+  const goldRaw = Number(row.gold_bank);
+
   return {
     id: row.id,
     captain_name: row.captain_name,
     flag_config: sanitizeShipFlag(row.flag_config),
     ship_config: sanitizeShipStyle(row.ship_config),
+    faction_id,
+    faction_selected: Boolean(row.faction_selected),
+    gold_bank: Number.isFinite(goldRaw) && goldRaw >= 0 ? Math.floor(goldRaw) : 80,
+    faction_xp,
+    unlocked_techs,
+    ship_blueprints,
     best_level: Math.max(1, Number(row.best_level) || 1),
     best_supplies: Math.max(0, Number(row.best_supplies) || 0),
     best_gold: Math.max(0, Number(row.best_gold) || 0),
@@ -87,7 +156,7 @@ export function translateAuthError(message: string): string {
 
 export class AuthService {
   private lastSavedKey = '';
-  private syncInFlight = false;
+  private syncChain: Promise<void> = Promise.resolve();
 
   get isConfigured(): boolean {
     return isSupabaseConfigured && supabase !== null;
@@ -186,12 +255,14 @@ export class AuthService {
     };
   }
 
-  /** Persists updated captain nick, pirate flag, and 3D ship customization from the Shipyard lobby */
+  /** Persists updated captain nick, pirate flag, 3D ship style, selected faction & modular blueprint */
   async saveCustomization(
     profile: CaptainProfile,
     captainName: string,
     flagConfig: ShipFlag,
-    shipConfig: ShipStyle
+    shipConfig: ShipStyle,
+    factionId?: FactionId,
+    blueprint?: ShipBlueprint
   ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
     const cleanName = captainName.trim().slice(0, 24);
     if (cleanName.length < 2) {
@@ -202,13 +273,28 @@ export class AuthService {
       };
     }
 
+    const nextFaction: FactionId = factionId ?? profile.faction_id;
     const safeFlag = sanitizeShipFlag(flagConfig);
     const safeShip = sanitizeShipStyle(shipConfig);
+    const rankInfo = computeFactionRank(profile.faction_xp[nextFaction] ?? 0);
+    const nextBlueprints: Partial<Record<FactionId, ShipBlueprint>> = { ...profile.ship_blueprints };
+    if (blueprint) {
+      nextBlueprints[nextFaction] = sanitizeShipBlueprint(
+        blueprint,
+        nextFaction,
+        profile.unlocked_techs[nextFaction],
+        rankInfo.maxCpu
+      );
+    }
+
     const updated: CaptainProfile = {
       ...profile,
       captain_name: cleanName,
       flag_config: safeFlag,
       ship_config: safeShip,
+      faction_id: nextFaction,
+      faction_selected: true,
+      ship_blueprints: nextBlueprints,
     };
 
     if (!supabase) {
@@ -221,6 +307,9 @@ export class AuthService {
         captain_name: cleanName,
         flag_config: safeFlag,
         ship_config: safeShip,
+        faction_id: nextFaction,
+        faction_selected: true,
+        ship_blueprints: nextBlueprints,
       })
       .eq('id', profile.id);
 
@@ -228,8 +317,52 @@ export class AuthService {
       return {
         ok: false,
         profile,
-        message: 'Não foi possível salvar sua personalização agora. Tente novamente.',
+        message: 'Não foi possível salvar seu navio agora. Tente novamente.',
       };
+    }
+
+    return { ok: true, profile: updated };
+  }
+
+  /** Unlocks a Faction Tech Tree part using persisted Gold + Faction XP and saves immediately to Supabase! */
+  async unlockFactionTech(
+    profile: CaptainProfile,
+    faction: FactionId,
+    partId: PartId
+  ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
+    const unlocked = profile.unlocked_techs[faction] ?? [];
+    const factionXp = profile.faction_xp[faction] ?? 0;
+    const check = canUnlockTechNode(faction, partId, unlocked, profile.gold_bank, factionXp);
+    if (!check.ok || !check.node) {
+      return { ok: false, profile, message: check.reason ?? 'Não disponível para desbloqueio.' };
+    }
+
+    const nextGold = Math.max(0, profile.gold_bank - check.node.unlockGold);
+    const nextUnlockedMap: Record<FactionId, PartId[]> = {
+      ...profile.unlocked_techs,
+      [faction]: [...unlocked, partId],
+    };
+
+    const updated: CaptainProfile = {
+      ...profile,
+      gold_bank: nextGold,
+      unlocked_techs: nextUnlockedMap,
+    };
+
+    if (!supabase) {
+      return { ok: true, profile: updated };
+    }
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        gold_bank: nextGold,
+        unlocked_techs: nextUnlockedMap,
+      })
+      .eq('id', profile.id);
+
+    if (error) {
+      return { ok: false, profile, message: 'Falha ao salvar desbloqueio no servidor.' };
     }
 
     return { ok: true, profile: updated };
@@ -260,6 +393,12 @@ export class AuthService {
       captain_name: preferredName ?? fallbackCaptainName(user),
       flag_config: preferredFlag ?? sanitizeShipFlag(user.user_metadata?.flag_config ?? DEFAULT_PLAYER_FLAG),
       ship_config: preferredShip ?? sanitizeShipStyle(user.user_metadata?.ship_config ?? DEFAULT_SHIP_STYLE),
+      faction_id: 'corsairs',
+      faction_selected: false,
+      gold_bank: 80,
+      faction_xp: getDefaultFactionXpMap(),
+      unlocked_techs: getDefaultUnlockedTechsMap(),
+      ship_blueprints: {},
       best_level: 1,
       best_supplies: 0,
       best_gold: 0,
@@ -271,7 +410,7 @@ export class AuthService {
 
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, captain_name, flag_config, ship_config, best_level, best_supplies, best_gold, total_kills, matches_played')
+      .select(PROFILE_SELECT_COLS)
       .eq('id', user.id)
       .maybeSingle();
 
@@ -290,7 +429,7 @@ export class AuthService {
         },
         { onConflict: 'id' }
       )
-      .select('id, captain_name, flag_config, ship_config, best_level, best_supplies, best_gold, total_kills, matches_played')
+      .select(PROFILE_SELECT_COLS)
       .single();
 
     if (!insertErr && inserted) {
@@ -300,7 +439,7 @@ export class AuthService {
     return defaultProfile;
   }
 
-  /** Persists best records and cumulative kills/matches for the signed-in captain */
+  /** Persists earned Gold, Faction Research XP, kills and best records to Supabase! */
   async syncRunStats(
     profile: CaptainProfile,
     run: {
@@ -308,17 +447,31 @@ export class AuthService {
       supplies: number;
       gold: number;
       killsDelta: number;
+      goldDelta?: number;
+      xpDelta?: number;
+      faction?: FactionId;
       matchCompleted?: boolean;
     }
   ): Promise<CaptainProfile> {
+    const activeFaction = run.faction ?? profile.faction_id;
+    const goldGain = Math.max(0, Math.floor(run.goldDelta ?? 0));
+    const xpGain = Math.max(0, Math.floor(run.xpDelta ?? 0));
+
+    const nextGoldBank = profile.gold_bank + goldGain;
+    const nextFactionXp: Record<FactionId, number> = {
+      ...profile.faction_xp,
+      [activeFaction]: (profile.faction_xp[activeFaction] ?? 0) + xpGain,
+    };
     const nextBestLevel = Math.max(profile.best_level, run.level);
     const nextBestSupplies = Math.max(profile.best_supplies, run.supplies);
-    const nextBestGold = Math.max(profile.best_gold, run.gold);
+    const nextBestGold = Math.max(profile.best_gold, run.gold, nextGoldBank);
     const nextKills = profile.total_kills + Math.max(0, run.killsDelta);
     const nextMatches = profile.matches_played + (run.matchCompleted ? 1 : 0);
 
     const updated: CaptainProfile = {
       ...profile,
+      gold_bank: nextGoldBank,
+      faction_xp: nextFactionXp,
       best_level: nextBestLevel,
       best_supplies: nextBestSupplies,
       best_gold: nextBestGold,
@@ -326,32 +479,37 @@ export class AuthService {
       matches_played: nextMatches,
     };
 
-    const saveKey = `${updated.best_level}:${updated.best_supplies}:${updated.best_gold}:${updated.total_kills}:${updated.matches_played}`;
-    if (!supabase || this.syncInFlight || saveKey === this.lastSavedKey) {
+    const saveKey = `${updated.gold_bank}:${updated.faction_xp[activeFaction]}:${updated.best_level}:${updated.total_kills}:${updated.matches_played}`;
+    if (!supabase || saveKey === this.lastSavedKey) {
       return updated;
     }
 
-    this.syncInFlight = true;
-    try {
-      const { error } = await supabase
-        .from('profiles')
-        .update({
-          best_level: updated.best_level,
-          best_supplies: updated.best_supplies,
-          best_gold: updated.best_gold,
-          total_kills: updated.total_kills,
-          matches_played: updated.matches_played,
-        })
-        .eq('id', profile.id);
+    const dbClient = supabase;
+    const runWrite = async () => {
+      try {
+        const { error } = await dbClient
+          .from('profiles')
+          .update({
+            gold_bank: updated.gold_bank,
+            faction_xp: updated.faction_xp,
+            best_level: updated.best_level,
+            best_supplies: updated.best_supplies,
+            best_gold: updated.best_gold,
+            total_kills: updated.total_kills,
+            matches_played: updated.matches_played,
+          })
+          .eq('id', profile.id);
 
-      if (!error) {
-        this.lastSavedKey = saveKey;
+        if (!error) {
+          this.lastSavedKey = saveKey;
+        }
+      } catch {
+        // Ignore transient offline sync failures
       }
-    } catch {
-      // Ignore transient offline sync failures
-    } finally {
-      this.syncInFlight = false;
-    }
+    };
+
+    this.syncChain = this.syncChain.then(runWrite, runWrite);
+    await this.syncChain;
 
     return updated;
   }

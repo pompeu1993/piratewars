@@ -1,3 +1,5 @@
+import type { PartId } from '../config/factions';
+
 export interface GameEvents {
   'cannon:fired': {
     x: number;
@@ -46,7 +48,27 @@ export interface GameEvents {
     level?: number;
     mass?: number;
   };
-  'supply:collected': { shipId: number; x: number; y: number; z: number; value: number; isPlayer: boolean };
+  'block:destroyed': {
+    shipId: number;
+    x: number;
+    y: number;
+    z: number;
+    partId: PartId;
+    colorHex: string;
+    detached: boolean;
+    isPlayer: boolean;
+  };
+  'supply:collected': {
+    shipId: number;
+    x: number;
+    y: number;
+    z: number;
+    value: number;
+    goldGained?: number;
+    xpGained?: number;
+    repairedHp?: number;
+    isPlayer: boolean;
+  };
   'ship:levelUp': {
     shipId: number;
     level: number;

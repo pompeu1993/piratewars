@@ -1,4 +1,19 @@
-import type { AuthService, CaptainProfile } from '../core/AuthService';
+import {
+  canUnlockTechNode,
+  computeFactionRank,
+  FACTION_LIST,
+  FACTIONS,
+  getFactionPartList,
+  PARTS_CATALOG,
+  type FactionId,
+  type PartCategory,
+  type PartId,
+} from '../config/factions';
+import {
+  getActiveBlueprintForProfile,
+  type AuthService,
+  type CaptainProfile,
+} from '../core/AuthService';
 import {
   createRandomPlayerFlag,
   DEFAULT_PLAYER_FLAG,
@@ -11,25 +26,46 @@ import {
   type ShipFlag,
 } from '../core/FlagGenerator';
 import {
+  compileBlocksMetrics,
+  createStarterBlueprint,
+  rotateFacing,
+  sanitizeShipBlueprint,
+  type BlockFacing,
+  type ShipBlueprint,
+} from '../core/ShipBlueprint';
+import {
   createRandomShipStyle,
-  CREW_STYLE_OPTIONS,
   DEFAULT_SHIP_STYLE,
   HULL_TINT_OPTIONS,
   SAIL_COLOR_OPTIONS,
   SAIL_STRIPE_OPTIONS,
   TRIM_COLOR_OPTIONS,
-  type CrewStyleId,
   type ShipStyle,
 } from '../core/ShipStyle';
+import type { BuilderToolMode } from '../rendering/ShipBuilderEditor';
 
 export interface ShipyardCallbacks {
-  onPreviewChange: (captainName: string, flag: ShipFlag, shipStyle: ShipStyle, previewGalleon: boolean) => void;
+  onPreviewChange: (
+    captainName: string,
+    flag: ShipFlag,
+    shipStyle: ShipStyle,
+    blueprint: ShipBlueprint
+  ) => void;
+  onEditorStateChange: (
+    mode: BuilderToolMode,
+    partId: PartId,
+    facing: BlockFacing,
+    mirrorX: boolean
+  ) => void;
+  onEditorHover: (clientX: number, clientY: number, forceRemove: boolean) => void;
+  onEditorClick: (clientX: number, clientY: number, forceRemove: boolean) => void;
+  onEditorLeave: () => void;
   onOrbitDrag: (deltaRad: number) => void;
   onSail: (profile: CaptainProfile) => void;
   onSignOut: () => void;
 }
 
-type ShipyardTab = 'ship' | 'flag';
+type ShipyardTab = 'build' | 'tech' | 'style';
 
 const PATTERN_LABELS: Record<FlagPattern, string> = {
   solid: 'Lisa',
@@ -48,29 +84,60 @@ const EMBLEM_ICONS: Record<FlagEmblem, { glyph: string; title: string }> = {
   diamond: { glyph: '◆', title: 'Diamante' },
 };
 
+const FACING_ARROWS: Record<BlockFacing, string> = {
+  0: '▲ Proa',
+  1: '◄ Bomb.',
+  2: '▼ Popa',
+  3: '► Bores.',
+};
+
+const CATEGORY_ORDER: Array<{ key: PartCategory; label: string }> = [
+  { key: 'hull', label: 'Casco & Blindagem' },
+  { key: 'sail', label: 'Velas & Propulsão' },
+  { key: 'weapon', label: 'Canhões & Aríetes' },
+  { key: 'special', label: 'Módulos de Skill' },
+];
+
 export class ShipyardScreen {
   private readonly root: HTMLDivElement;
   private readonly dragZone: HTMLDivElement;
-  private readonly statsText: HTMLSpanElement;
-  private readonly tierStarterBtn: HTMLButtonElement;
-  private readonly tierGalleonBtn: HTMLButtonElement;
+  private readonly factionModal: HTMLDivElement;
+  private readonly factionGrid: HTMLDivElement;
+
+  private readonly factionPill: HTMLButtonElement;
+  private readonly goldPill: HTMLSpanElement;
+  private readonly xpPill: HTMLSpanElement;
+  private readonly cpuText: HTMLSpanElement;
+  private readonly cpuFill: HTMLDivElement;
+
+  private readonly toolBuildBtn: HTMLButtonElement;
+  private readonly toolRemoveBtn: HTMLButtonElement;
+  private readonly toolRotateBtn: HTMLButtonElement;
+  private readonly toolMirrorBtn: HTMLButtonElement;
+  private readonly toolResetBtn: HTMLButtonElement;
+
+  private readonly statHp: HTMLSpanElement;
+  private readonly statSpeed: HTMLSpanElement;
+  private readonly statGuns: HTMLSpanElement;
+  private readonly statMass: HTMLSpanElement;
+
+  private readonly tabBuildBtn: HTMLButtonElement;
+  private readonly tabTechBtn: HTMLButtonElement;
+  private readonly tabStyleBtn: HTMLButtonElement;
+  private readonly buildPane: HTMLDivElement;
+  private readonly techPane: HTMLDivElement;
+  private readonly stylePane: HTMLDivElement;
+
+  private readonly partsContainer: HTMLDivElement;
+  private readonly techTreeContainer: HTMLDivElement;
 
   private readonly nickInput: HTMLInputElement;
   private readonly previewFlagSlot: HTMLDivElement;
   private readonly previewNickEl: HTMLSpanElement;
-
-  private readonly tabShipBtn: HTMLButtonElement;
-  private readonly tabFlagBtn: HTMLButtonElement;
-  private readonly tabIndicator: HTMLDivElement;
-  private readonly shipTabPane: HTMLDivElement;
-  private readonly flagTabPane: HTMLDivElement;
-
   private readonly hullRow: HTMLDivElement;
   private readonly sailRow: HTMLDivElement;
   private readonly stripeRow: HTMLDivElement;
   private readonly trimRow: HTMLDivElement;
-  private readonly crewRow: HTMLDivElement;
-
   private readonly flagPaletteRow: HTMLDivElement;
   private readonly flagPatternRow: HTMLDivElement;
   private readonly flagEmblemRow: HTMLDivElement;
@@ -82,13 +149,26 @@ export class ShipyardScreen {
   private captainName = 'Capitão';
   private flag: ShipFlag = { ...DEFAULT_PLAYER_FLAG };
   private shipStyle: ShipStyle = { ...DEFAULT_SHIP_STYLE };
-  private previewGalleon = true;
+  private faction: FactionId = 'corsairs';
+  private blueprint: ShipBlueprint = createStarterBlueprint('corsairs');
+  private activeTab: ShipyardTab = 'build';
+
+  // Interactive 3D Builder state
+  private toolMode: BuilderToolMode = 'build';
+  private selectedPart: PartId = 'hull_wood';
+  private facing: BlockFacing = 0;
+  private mirrorX = true;
+
   private visible = false;
   private busy = false;
 
-  // Interactive 3D ship turntable drag
-  private dragging = false;
+  // Pointer drag vs click disambiguation on 3D canvas
+  private pointerDown = false;
+  private pointerButton = 0;
+  private downX = 0;
+  private downY = 0;
   private lastDragX = 0;
+  private didDragOrbit = false;
 
   constructor(
     container: HTMLElement,
@@ -98,106 +178,105 @@ export class ShipyardScreen {
     this.root = document.createElement('div');
     this.root.className = 'shipyard-overlay hidden';
     this.root.innerHTML = `
-      <div class="shipyard-drag-zone" data-el="dragZone" title="Arraste para girar o navio">
+      <div class="shipyard-drag-zone" data-el="dragZone">
         <div class="shipyard-top-bar">
-          <div class="shipyard-server-pill">
-            <span class="net-mini-dot good"></span>
-            <span>Servidor Global</span>
-            <span class="shipyard-stats-sep">•</span>
-            <span data-el="statsText">Recorde Nv.1 · 0 abates</span>
-          </div>
+          <button type="button" class="shipyard-faction-pill" data-el="factionPill" title="Trocar de Facção">
+            ⚔️ Corsários · Trocar
+          </button>
 
-          <div class="shipyard-tier-switch" title="Alternar prévia entre bote inicial e galeão evoluído">
-            <button type="button" class="shipyard-tier-btn" data-el="tierStarterBtn">Bote (Nv.1)</button>
-            <button type="button" class="shipyard-tier-btn active" data-el="tierGalleonBtn">Galeão</button>
+          <div class="shipyard-economy-strip">
+            <span class="shipyard-econ-pill gold" data-el="goldPill">🪙 80 Gold</span>
+            <span class="shipyard-econ-pill xp" data-el="xpPill">⭐ 30 XP · Pat. 1</span>
+            <div class="shipyard-cpu-box" title="Capacidade de blocos (CPU) do navio — sobe com XP da Facção">
+              <span data-el="cpuText">64 / 135 CPU</span>
+              <div class="shipyard-cpu-track">
+                <div class="shipyard-cpu-fill" data-el="cpuFill" style="width:45%"></div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="shipyard-drag-hint">⟲ Arraste para girar o navio</div>
+        <div class="builder-toolbar" data-el="builderToolbar">
+          <button type="button" class="builder-tool-btn active" data-el="toolBuildBtn">🔨 Construir</button>
+          <button type="button" class="builder-tool-btn danger" data-el="toolRemoveBtn">🗑 Remover</button>
+          <button type="button" class="builder-tool-btn" data-el="toolRotateBtn" title="Girar peça (Tecla R)">↻ ▲ Proa</button>
+          <button type="button" class="builder-tool-btn active" data-el="toolMirrorBtn" title="Espelhar blocos esquerda/direita">⇄ Espelho X</button>
+          <button type="button" class="builder-tool-btn" data-el="toolResetBtn" title="Voltar ao barco básico">↺ Básico</button>
+        </div>
+
+        <div class="shipyard-drag-hint">
+          Clique num bloco para encaixar · Botão direito remove · Arraste no mar para girar 360°
+        </div>
       </div>
 
-      <aside class="shipyard-panel" role="dialog" aria-label="Personalização do Navio">
+      <aside class="shipyard-panel builder-panel" role="dialog" aria-label="Estaleiro Modular">
         <div class="shipyard-header">
           <div>
-            <h2 class="shipyard-title">ESTALEIRO PIRATA</h2>
-            <p class="shipyard-sub">Personalize seu navio, bandeira e nick antes de zarpar</p>
+            <h2 class="shipyard-title">ESTALEIRO MODULAR</h2>
+            <p class="shipyard-sub">Monte seu navio bloco a bloco e evolua sua Facção</p>
           </div>
-          <button type="button" class="auth-random-flag-btn" data-el="randomAllBtn" title="Sortear visual completo">
-            🎲 Sortear
+          <button type="button" class="auth-random-flag-btn" data-el="randomAllBtn" title="Sortear cores e bandeira">
+            🎲
           </button>
         </div>
 
-        <div class="shipyard-identity-box">
-          <div class="shipyard-nameplate-preview">
-            <div class="auth-flag-svg" data-el="previewFlagSlot"></div>
-            <span class="shipyard-preview-nick" data-el="previewNick">Capitão</span>
-            <span class="auth-flag-preview-lvl">Nv.1</span>
+        <div class="builder-stats-bar">
+          <div class="builder-stat"><span class="builder-stat-lbl">HP</span><strong data-el="statHp">1200</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Vel. Máx</span><strong data-el="statSpeed">18 m/s</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Canhões</span><strong data-el="statGuns">1E / 1D</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Peso</span><strong data-el="statMass">12t</strong></div>
+        </div>
+
+        <div class="shipyard-tabs-3" role="tablist">
+          <button type="button" role="tab" class="shipyard-tab-3 active" data-el="tabBuildBtn">🧱 Construir</button>
+          <button type="button" role="tab" class="shipyard-tab-3" data-el="tabTechBtn">🌳 Tech Tree</button>
+          <button type="button" role="tab" class="shipyard-tab-3" data-el="tabStyleBtn">🎨 Estilo</button>
+        </div>
+
+        <div class="shipyard-pane" data-el="buildPane">
+          <div class="builder-parts-scroll" data-el="partsContainer"></div>
+        </div>
+
+        <div class="shipyard-pane hidden" data-el="techPane">
+          <div class="tech-tree-wrap" data-el="techTreeContainer"></div>
+        </div>
+
+        <div class="shipyard-pane hidden" data-el="stylePane">
+          <div class="shipyard-identity-box">
+            <div class="shipyard-nameplate-preview">
+              <div class="auth-flag-svg" data-el="previewFlagSlot"></div>
+              <span class="shipyard-preview-nick" data-el="previewNick">Capitão</span>
+            </div>
+            <label class="auth-field">
+              <span class="auth-label">Nick do Capitão</span>
+              <input type="text" class="auth-input" data-el="nickInput" maxlength="24" minlength="2" autocomplete="nickname" />
+            </label>
           </div>
-          <label class="auth-field">
-            <span class="auth-label">Nick do Capitão</span>
-            <input
-              type="text"
-              class="auth-input"
-              data-el="nickInput"
-              placeholder="Seu nome nos sete mares"
-              maxlength="24"
-              minlength="2"
-              autocomplete="nickname"
-            />
-          </label>
-        </div>
 
-        <div class="auth-tabs" role="tablist">
-          <div class="auth-tab-indicator" data-el="tabIndicator"></div>
-          <button type="button" role="tab" class="auth-tab active" data-el="tabShipBtn" aria-selected="true">
-            ⛵ Navio
-          </button>
-          <button type="button" role="tab" class="auth-tab" data-el="tabFlagBtn" aria-selected="false">
-            🏴 Bandeira
-          </button>
-        </div>
-
-        <div class="shipyard-pane" data-el="shipTabPane">
           <div class="shipyard-group">
             <span class="shipyard-group-label">Madeira do Casco</span>
             <div class="shipyard-swatches cols-6" data-el="hullRow"></div>
           </div>
-
           <div class="shipyard-group">
             <span class="shipyard-group-label">Cor das Velas</span>
             <div class="shipyard-swatches cols-6" data-el="sailRow"></div>
           </div>
-
           <div class="shipyard-group">
             <span class="shipyard-group-label">Faixa das Velas</span>
             <div class="shipyard-swatches cols-6" data-el="stripeRow"></div>
           </div>
-
           <div class="shipyard-group">
-            <span class="shipyard-group-label">Acabamento & Brasão</span>
+            <span class="shipyard-group-label">Acabamento</span>
             <div class="shipyard-swatches cols-5" data-el="trimRow"></div>
           </div>
-
-          <div class="shipyard-group">
-            <span class="shipyard-group-label">Uniforme da Tripulação</span>
-            <div class="auth-flag-chips" data-el="crewRow"></div>
-          </div>
-        </div>
-
-        <div class="shipyard-pane hidden" data-el="flagTabPane">
           <div class="shipyard-group">
             <span class="shipyard-group-label">Paleta da Bandeira</span>
             <div class="shipyard-swatches cols-6" data-el="flagPaletteRow"></div>
           </div>
-
           <div class="shipyard-group">
-            <span class="shipyard-group-label">Padrão</span>
+            <span class="shipyard-group-label">Padrão & Emblema</span>
             <div class="auth-flag-chips" data-el="flagPatternRow"></div>
-          </div>
-
-          <div class="shipyard-group">
-            <span class="shipyard-group-label">Emblema</span>
-            <div class="auth-flag-chips" data-el="flagEmblemRow"></div>
+            <div class="auth-flag-chips" data-el="flagEmblemRow" style="margin-top:6px"></div>
           </div>
         </div>
 
@@ -205,13 +284,23 @@ export class ShipyardScreen {
 
         <div class="shipyard-actions">
           <button type="button" class="auth-submit-btn shipyard-sail-btn" data-el="sailBtn">
-            <span class="auth-btn-label">⚓ Zarpar no Servidor Global</span>
+            <span class="auth-btn-label">⚓ Zarpar com Este Navio</span>
           </button>
           <button type="button" class="secondary-btn shipyard-logout-btn" data-el="logoutBtn">
-            Sair da Conta
+            Sair
           </button>
         </div>
       </aside>
+
+      <div class="faction-select-modal hidden" data-el="factionModal" role="dialog" aria-label="Escolher Facção">
+        <div class="faction-select-card">
+          <div class="faction-select-header">
+            <h2>ESCOLHA SUA FACÇÃO NAVAL</h2>
+            <p>Cada facção possui sua própria Árvore de Tecnologias, blocos exclusivos e estilo de combate</p>
+          </div>
+          <div class="faction-cards-grid" data-el="factionGrid"></div>
+        </div>
+      </div>
     `;
     container.appendChild(this.root);
 
@@ -222,26 +311,43 @@ export class ShipyardScreen {
     };
 
     this.dragZone = q('dragZone');
-    this.statsText = q('statsText');
-    this.tierStarterBtn = q('tierStarterBtn');
-    this.tierGalleonBtn = q('tierGalleonBtn');
+    this.factionModal = q('factionModal');
+    this.factionGrid = q('factionGrid');
+
+    this.factionPill = q('factionPill');
+    this.goldPill = q('goldPill');
+    this.xpPill = q('xpPill');
+    this.cpuText = q('cpuText');
+    this.cpuFill = q('cpuFill');
+
+    this.toolBuildBtn = q('toolBuildBtn');
+    this.toolRemoveBtn = q('toolRemoveBtn');
+    this.toolRotateBtn = q('toolRotateBtn');
+    this.toolMirrorBtn = q('toolMirrorBtn');
+    this.toolResetBtn = q('toolResetBtn');
+
+    this.statHp = q('statHp');
+    this.statSpeed = q('statSpeed');
+    this.statGuns = q('statGuns');
+    this.statMass = q('statMass');
+
+    this.tabBuildBtn = q('tabBuildBtn');
+    this.tabTechBtn = q('tabTechBtn');
+    this.tabStyleBtn = q('tabStyleBtn');
+    this.buildPane = q('buildPane');
+    this.techPane = q('techPane');
+    this.stylePane = q('stylePane');
+
+    this.partsContainer = q('partsContainer');
+    this.techTreeContainer = q('techTreeContainer');
 
     this.nickInput = q('nickInput');
     this.previewFlagSlot = q('previewFlagSlot');
     this.previewNickEl = q('previewNick');
-
-    this.tabShipBtn = q('tabShipBtn');
-    this.tabFlagBtn = q('tabFlagBtn');
-    this.tabIndicator = q('tabIndicator');
-    this.shipTabPane = q('shipTabPane');
-    this.flagTabPane = q('flagTabPane');
-
     this.hullRow = q('hullRow');
     this.sailRow = q('sailRow');
     this.stripeRow = q('stripeRow');
     this.trimRow = q('trimRow');
-    this.crewRow = q('crewRow');
-
     this.flagPaletteRow = q('flagPaletteRow');
     this.flagPatternRow = q('flagPatternRow');
     this.flagEmblemRow = q('flagEmblemRow');
@@ -249,34 +355,123 @@ export class ShipyardScreen {
     this.statusBanner = q('statusBanner');
     this.sailBtn = q('sailBtn');
 
-    // Prevent UI clicks from falling through to gameplay canvas
     this.root.addEventListener('mousedown', (e) => e.stopPropagation());
     this.root.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+    this.dragZone.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // 3D turntable drag rotation on open sea preview area
+    // Interactive 3D Viewport: hover ghost + short click places/removes + drag orbits 360°!
     this.dragZone.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('button')) return;
-      this.dragging = true;
+      if ((e.target as HTMLElement).closest('button, .builder-toolbar, .shipyard-top-bar')) return;
+      this.pointerDown = true;
+      this.pointerButton = e.button;
+      this.downX = e.clientX;
+      this.downY = e.clientY;
       this.lastDragX = e.clientX;
-      this.dragZone.setPointerCapture(e.pointerId);
+      this.didDragOrbit = false;
+      try {
+        this.dragZone.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
     });
+
     this.dragZone.addEventListener('pointermove', (e) => {
-      if (!this.dragging) return;
-      const dx = e.clientX - this.lastDragX;
-      this.lastDragX = e.clientX;
-      this.callbacks.onOrbitDrag(-dx * 0.0085);
+      if ((e.target as HTMLElement).closest('button, .builder-toolbar, .shipyard-top-bar')) {
+        if (!this.pointerDown) this.callbacks.onEditorLeave();
+        return;
+      }
+      if (this.pointerDown) {
+        const moved = Math.hypot(e.clientX - this.downX, e.clientY - this.downY);
+        if (moved >= 7) {
+          this.didDragOrbit = true;
+          this.callbacks.onEditorLeave();
+        }
+        if (this.didDragOrbit) {
+          const dx = e.clientX - this.lastDragX;
+          this.lastDragX = e.clientX;
+          this.callbacks.onOrbitDrag(-dx * 0.0085);
+        }
+        return;
+      }
+      // Desktop live hover 3D ghost preview!
+      this.callbacks.onEditorHover(e.clientX, e.clientY, false);
     });
-    const endDrag = () => {
-      this.dragging = false;
+
+    const endPointer = (e: PointerEvent) => {
+      if (!this.pointerDown) return;
+      const wasDrag = this.didDragOrbit;
+      const btn = this.pointerButton;
+      this.pointerDown = false;
+      this.didDragOrbit = false;
+      try {
+        if (this.dragZone.hasPointerCapture(e.pointerId)) {
+          this.dragZone.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      if (!wasDrag) {
+        const forceRemove = btn === 2;
+        this.callbacks.onEditorClick(e.clientX, e.clientY, forceRemove);
+      }
     };
-    this.dragZone.addEventListener('pointerup', endDrag);
-    this.dragZone.addEventListener('pointercancel', endDrag);
+    this.dragZone.addEventListener('pointerup', endPointer);
+    this.dragZone.addEventListener('pointercancel', () => {
+      this.pointerDown = false;
+      this.didDragOrbit = false;
+    });
+    this.dragZone.addEventListener('pointerleave', () => {
+      if (!this.pointerDown) this.callbacks.onEditorLeave();
+    });
 
-    this.tierStarterBtn.addEventListener('click', () => this.setPreviewTier(false));
-    this.tierGalleonBtn.addEventListener('click', () => this.setPreviewTier(true));
+    // Keyboard shortcut R to rotate block inside Shipyard!
+    window.addEventListener('keydown', (e) => {
+      if (!this.visible) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'KeyR') {
+        this.facing = rotateFacing(this.facing);
+        this.syncToolbar();
+        this.emitEditorState();
+      } else if (e.code === 'KeyX') {
+        this.mirrorX = !this.mirrorX;
+        this.syncToolbar();
+        this.emitEditorState();
+      }
+    });
 
-    this.tabShipBtn.addEventListener('click', () => this.setTab('ship'));
-    this.tabFlagBtn.addEventListener('click', () => this.setTab('flag'));
+    // Toolbar buttons
+    this.toolBuildBtn.addEventListener('click', () => {
+      this.toolMode = 'build';
+      this.syncToolbar();
+      this.emitEditorState();
+    });
+    this.toolRemoveBtn.addEventListener('click', () => {
+      this.toolMode = 'remove';
+      this.syncToolbar();
+      this.emitEditorState();
+    });
+    this.toolRotateBtn.addEventListener('click', () => {
+      this.facing = rotateFacing(this.facing);
+      this.syncToolbar();
+      this.emitEditorState();
+    });
+    this.toolMirrorBtn.addEventListener('click', () => {
+      this.mirrorX = !this.mirrorX;
+      this.syncToolbar();
+      this.emitEditorState();
+    });
+    this.toolResetBtn.addEventListener('click', () => {
+      this.blueprint = createStarterBlueprint(this.faction);
+      this.syncStatsAndCpu();
+      this.emitPreview();
+      this.showStatus('success', 'Navio restaurado para o modelo básico da facção.');
+    });
+
+    this.factionPill.addEventListener('click', () => this.openFactionModal());
+
+    this.tabBuildBtn.addEventListener('click', () => this.setTab('build'));
+    this.tabTechBtn.addEventListener('click', () => this.setTab('tech'));
+    this.tabStyleBtn.addEventListener('click', () => this.setTab('style'));
 
     this.nickInput.addEventListener('input', () => {
       const clean = this.nickInput.value.trim();
@@ -288,109 +483,362 @@ export class ShipyardScreen {
     q<HTMLButtonElement>('randomAllBtn').addEventListener('click', () => {
       this.flag = createRandomPlayerFlag();
       this.shipStyle = createRandomShipStyle();
-      this.syncControls();
+      this.syncStylePickers();
       this.emitPreview();
     });
 
-    this.sailBtn.addEventListener('click', () => {
-      void this.handleSail();
-    });
-
+    this.sailBtn.addEventListener('click', () => void this.handleSail());
     q<HTMLButtonElement>('logoutBtn').addEventListener('click', () => {
-      if (this.busy) return;
-      this.callbacks.onSignOut();
+      if (!this.busy) this.callbacks.onSignOut();
     });
 
-    this.buildPickers();
-    this.syncControls();
+    this.buildStylePickers();
+    this.buildFactionCards();
   }
 
-  private buildPickers(): void {
-    // Hull wood tints
-    this.hullRow.innerHTML = '';
-    for (const h of HULL_TINT_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-swatch-btn';
-      btn.title = h.name;
-      btn.dataset.value = h.color;
-      btn.style.background = h.preview;
-      btn.addEventListener('click', () => {
-        this.shipStyle = { ...this.shipStyle, hullTint: h.color };
-        this.syncControls();
-        this.emitPreview();
-      });
-      this.hullRow.appendChild(btn);
+  private buildFactionCards(): void {
+    this.factionGrid.innerHTML = '';
+    for (const f of FACTION_LIST) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = `faction-card faction-${f.id}`;
+      card.dataset.faction = f.id;
+      const tier4Names = f.techTree
+        .filter((n) => n.tier === 4)
+        .map((n) => `${PARTS_CATALOG[n.partId].icon} ${PARTS_CATALOG[n.partId].name}`)
+        .join(' · ');
+
+      card.innerHTML = `
+        <div class="faction-card-top">
+          <span class="faction-card-icon">${f.badgeIcon}</span>
+          <div>
+            <div class="faction-card-name" style="color:${f.primaryColor}">${f.name}</div>
+            <div class="faction-card-motto">${f.motto}</div>
+          </div>
+        </div>
+        <p class="faction-card-desc">${f.description}</p>
+        <div class="faction-card-perks">
+          <span>Vel. ${Math.round(f.speedMult * 100)}%</span>
+          <span>Casco ${Math.round(f.hpMult * 100)}%</span>
+          <span>Cadência ${Math.round(f.fireRateMult * 100)}%</span>
+          <span>Aríete ${Math.round(f.ramMult * 100)}%</span>
+        </div>
+        <div class="faction-card-apex">Ápice: ${tier4Names}</div>
+        <span class="faction-card-cta">Escolher ${f.name}</span>
+      `;
+      card.addEventListener('click', () => this.selectFaction(f.id));
+      this.factionGrid.appendChild(card);
+    }
+  }
+
+  private openFactionModal(): void {
+    this.factionGrid.querySelectorAll<HTMLButtonElement>('[data-faction]').forEach((el) => {
+      el.classList.toggle('current', el.dataset.faction === this.faction);
+    });
+    this.factionModal.classList.remove('hidden');
+  }
+
+  private selectFaction(nextFaction: FactionId): void {
+    this.factionModal.classList.add('hidden');
+    if (!this.profile) return;
+
+    // Save current faction's draft blueprint in memory before switching
+    const nextBlueprints = { ...this.profile.ship_blueprints, [this.faction]: this.blueprint };
+    this.profile = {
+      ...this.profile,
+      faction_id: nextFaction,
+      faction_selected: true,
+      ship_blueprints: nextBlueprints,
+    };
+    this.faction = nextFaction;
+    this.blueprint = getActiveBlueprintForProfile(this.profile, nextFaction);
+
+    // Ensure selected part is unlocked in the new faction
+    const unlocked = this.profile.unlocked_techs[nextFaction] ?? [];
+    if (!unlocked.includes(this.selectedPart)) {
+      this.selectedPart = 'hull_wood';
     }
 
-    // Sail cloth colors
-    this.sailRow.innerHTML = '';
-    for (const s of SAIL_COLOR_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-swatch-btn';
-      btn.title = s.name;
-      btn.dataset.value = s.color;
-      btn.style.background = s.color;
-      btn.addEventListener('click', () => {
-        this.shipStyle = { ...this.shipStyle, sailColor: s.color };
-        this.syncControls();
-        this.emitPreview();
-      });
-      this.sailRow.appendChild(btn);
+    // Apply faction's signature colors if user hasn't customized away yet
+    const fDef = FACTIONS[nextFaction];
+    if (this.shipStyle.sailStripe === DEFAULT_SHIP_STYLE.sailStripe) {
+      this.shipStyle = {
+        ...this.shipStyle,
+        hullTint: fDef.defaultHullTint,
+        sailColor: fDef.defaultSailColor,
+        sailStripe: fDef.defaultSailStripe,
+      };
     }
 
-    // Sail accent stripes
-    this.stripeRow.innerHTML = '';
-    for (const st of SAIL_STRIPE_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-swatch-btn';
-      btn.title = st.name;
-      btn.dataset.value = st.color;
-      btn.style.background = st.color;
-      btn.addEventListener('click', () => {
-        this.shipStyle = { ...this.shipStyle, sailStripe: st.color };
-        this.syncControls();
-        this.emitPreview();
-      });
-      this.stripeRow.appendChild(btn);
+    this.syncAll();
+    this.emitPreview();
+    this.emitEditorState();
+    this.showStatus('success', `Facção ${fDef.name} selecionada! Acesse a Tech Tree para desbloquear peças.`);
+  }
+
+  /** Called by main.ts when the 3D Editor successfully places or removes a block */
+  setBlueprintFromEditor(nextBlueprint: ShipBlueprint): void {
+    this.blueprint = nextBlueprint;
+    if (this.profile) {
+      this.profile = {
+        ...this.profile,
+        ship_blueprints: {
+          ...this.profile.ship_blueprints,
+          [this.faction]: nextBlueprint,
+        },
+      };
+    }
+    this.syncStatsAndCpu();
+    this.renderPartsPalette();
+    this.emitPreview();
+  }
+
+  showEditorFeedback(msg: string, kind: 'error' | 'success' = 'error'): void {
+    this.showStatus(kind, msg);
+  }
+
+  getCurrentBlueprint(): ShipBlueprint {
+    return this.blueprint;
+  }
+
+  getCurrentMaxCpu(): number {
+    if (!this.profile) return 135;
+    return computeFactionRank(this.profile.faction_xp[this.faction] ?? 0).maxCpu;
+  }
+
+  private renderPartsPalette(): void {
+    if (!this.profile) return;
+    const unlocked = new Set<PartId>(this.profile.unlocked_techs[this.faction] ?? []);
+    const factionParts = getFactionPartList(this.faction).filter((id) => id !== 'core_helm');
+
+    // Count currently placed pieces per partId
+    const usedCounts = new Map<PartId, number>();
+    for (const b of this.blueprint.blocks) {
+      usedCounts.set(b.partId, (usedCounts.get(b.partId) ?? 0) + 1);
     }
 
-    // Trim & medallion accent
-    this.trimRow.innerHTML = '';
-    for (const tr of TRIM_COLOR_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-swatch-btn';
-      btn.title = tr.name;
-      btn.dataset.value = tr.color;
-      btn.style.background = tr.color;
-      btn.addEventListener('click', () => {
-        this.shipStyle = { ...this.shipStyle, trimColor: tr.color };
-        this.syncControls();
-        this.emitPreview();
-      });
-      this.trimRow.appendChild(btn);
-    }
+    this.partsContainer.innerHTML = '';
 
-    // Crew uniform styles
-    this.crewRow.innerHTML = '';
-    for (const c of CREW_STYLE_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'auth-chip-btn';
-      btn.dataset.crew = c.id;
-      btn.textContent = c.name;
-      btn.addEventListener('click', () => {
-        this.shipStyle = { ...this.shipStyle, crewStyle: c.id as CrewStyleId };
-        this.syncControls();
-        this.emitPreview();
-      });
-      this.crewRow.appendChild(btn);
-    }
+    for (const cat of CATEGORY_ORDER) {
+      const catParts = factionParts.filter((id) => PARTS_CATALOG[id].category === cat.key);
+      if (catParts.length === 0) continue;
 
-    // Flag palettes (all 12!)
+      const sec = document.createElement('div');
+      sec.className = 'builder-cat-group';
+      sec.innerHTML = `<div class="builder-cat-title">${cat.label}</div>`;
+      const grid = document.createElement('div');
+      grid.className = 'builder-part-grid';
+
+      for (const pid of catParts) {
+        const spec = PARTS_CATALOG[pid];
+        const isUnlocked = unlocked.has(pid);
+        const used = usedCounts.get(pid) ?? 0;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `builder-part-card${this.selectedPart === pid && this.toolMode === 'build' ? ' selected' : ''}${!isUnlocked ? ' locked' : ''}`;
+        btn.title = `${spec.name}: ${spec.shortDesc}`;
+
+        const statPill = spec.cannon
+          ? `⚔ ${spec.cannon.damage}×${spec.cannon.barrels}`
+          : spec.sailArea
+            ? `⛵ +${spec.sailArea}`
+            : spec.ramDamageBonus
+              ? `🗡 +${Math.round(spec.ramDamageBonus * 100)}%`
+              : spec.skill
+                ? `✨ Skill`
+                : `❤️ ${spec.hp}`;
+
+        btn.innerHTML = `
+          <div class="bpart-top">
+            <span class="bpart-icon" style="border-color:${spec.accentColor}">${spec.icon}</span>
+            <span class="bpart-cpu">${spec.cpu} CPU</span>
+          </div>
+          <div class="bpart-name">${spec.name}</div>
+          <div class="bpart-meta">
+            <span>${statPill}</span>
+            ${spec.maxPerShip ? `<span>${used}/${spec.maxPerShip}</span>` : ''}
+          </div>
+          ${!isUnlocked ? `<div class="bpart-lock-tag">🔒 Tech Tree</div>` : ''}
+        `;
+
+        btn.addEventListener('click', () => {
+          if (!isUnlocked) {
+            this.setTab('tech');
+            this.showStatus('error', `Desbloqueie "${spec.name}" na Árvore de Techs da facção!`);
+            return;
+          }
+          this.selectedPart = pid;
+          this.toolMode = 'build';
+          // Default sensible facing for cannons & prows
+          if (spec.cannon) this.facing = 1;
+          else if (spec.directional) this.facing = 0;
+          this.syncToolbar();
+          this.renderPartsPalette();
+          this.emitEditorState();
+        });
+
+        grid.appendChild(btn);
+      }
+
+      sec.appendChild(grid);
+      this.partsContainer.appendChild(sec);
+    }
+  }
+
+  private renderTechTree(): void {
+    if (!this.profile) return;
+    const fDef = FACTIONS[this.faction];
+    const unlocked = this.profile.unlocked_techs[this.faction] ?? [];
+    const gold = this.profile.gold_bank;
+    const xp = this.profile.faction_xp[this.faction] ?? 0;
+
+    this.techTreeContainer.innerHTML = `
+      <div class="tech-tree-banner" style="border-color:${fDef.primaryColor}44">
+        <span class="tech-tree-banner-icon">${fDef.badgeIcon}</span>
+        <div>
+          <strong style="color:${fDef.primaryColor}">${fDef.name}</strong>
+          <div class="tech-tree-banner-sub">Desbloqueie peças com 🪙 Ouro e ⭐ XP da Facção ganhos em batalha</div>
+        </div>
+      </div>
+      <div class="tech-lane-headers">
+        <span>Casco / Defesa</span>
+        <span>Velas / Especial</span>
+        <span>Armas / Poder</span>
+      </div>
+    `;
+
+    for (const tier of [1, 2, 3, 4] as const) {
+      const row = document.createElement('div');
+      row.className = 'tech-tier-row';
+      row.innerHTML = `<div class="tech-tier-badge">T${tier}</div>`;
+
+      const lanes = document.createElement('div');
+      lanes.className = 'tech-tier-lanes';
+
+      for (const lane of [0, 1, 2] as const) {
+        const node = fDef.techTree.find((n) => n.tier === tier && n.lane === lane);
+        if (!node) {
+          const empty = document.createElement('div');
+          empty.className = 'tech-node-empty';
+          lanes.appendChild(empty);
+          continue;
+        }
+
+        const spec = PARTS_CATALOG[node.partId];
+        const isUnlocked = unlocked.includes(node.partId);
+        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
+
+        const card = document.createElement('div');
+        card.className = `tech-node-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
+        card.title = spec.shortDesc;
+
+        const costLine = isUnlocked
+          ? `<span class="tech-node-owned">✓ Liberado</span>`
+          : `<div class="tech-node-cost">
+               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
+               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
+             </div>`;
+
+        card.innerHTML = `
+          <div class="tech-node-head">
+            <span class="tech-node-icon">${spec.icon}</span>
+            <span class="tech-node-cpu">${spec.cpu} CPU</span>
+          </div>
+          <div class="tech-node-name">${spec.name}</div>
+          <div class="tech-node-desc">${spec.shortDesc}</div>
+          ${costLine}
+        `;
+
+        if (!isUnlocked) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tech-unlock-btn';
+          btn.disabled = !check.ok || this.busy;
+          btn.textContent = check.ok ? 'Desbloquear' : (check.reason ?? 'Bloqueado');
+          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
+          card.appendChild(btn);
+        } else {
+          const equipBtn = document.createElement('button');
+          equipBtn.type = 'button';
+          equipBtn.className = 'tech-use-btn';
+          equipBtn.textContent = 'Montar no Navio';
+          equipBtn.addEventListener('click', () => {
+            this.selectedPart = node.partId;
+            this.toolMode = 'build';
+            this.setTab('build');
+            this.syncToolbar();
+            this.renderPartsPalette();
+            this.emitEditorState();
+          });
+          card.appendChild(equipBtn);
+        }
+
+        lanes.appendChild(card);
+      }
+
+      row.appendChild(lanes);
+      this.techTreeContainer.appendChild(row);
+    }
+  }
+
+  private async handleUnlockTech(partId: PartId): Promise<void> {
+    if (this.busy || !this.profile) return;
+    this.busy = true;
+    this.clearStatus();
+    try {
+      const res = await this.auth.unlockFactionTech(this.profile, this.faction, partId);
+      if (!res.ok) {
+        this.showStatus('error', res.message ?? 'Não foi possível desbloquear.');
+        return;
+      }
+      this.profile = res.profile;
+      this.selectedPart = partId;
+      this.toolMode = 'build';
+      this.syncAll();
+      this.emitEditorState();
+      this.showStatus('success', `${PARTS_CATALOG[partId].icon} ${PARTS_CATALOG[partId].name} desbloqueado!`);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private buildStylePickers(): void {
+    const bindSwatches = (
+      row: HTMLDivElement,
+      items: Array<{ name: string; color: string; preview?: string }>,
+      onPick: (color: string) => void
+    ) => {
+      row.innerHTML = '';
+      for (const it of items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'auth-swatch-btn';
+        btn.title = it.name;
+        btn.dataset.value = it.color;
+        btn.style.background = it.preview ?? it.color;
+        btn.addEventListener('click', () => {
+          onPick(it.color);
+          this.syncStylePickers();
+          this.emitPreview();
+        });
+        row.appendChild(btn);
+      }
+    };
+
+    bindSwatches(this.hullRow, HULL_TINT_OPTIONS, (c) => {
+      this.shipStyle = { ...this.shipStyle, hullTint: c };
+    });
+    bindSwatches(this.sailRow, SAIL_COLOR_OPTIONS, (c) => {
+      this.shipStyle = { ...this.shipStyle, sailColor: c };
+    });
+    bindSwatches(this.stripeRow, SAIL_STRIPE_OPTIONS, (c) => {
+      this.shipStyle = { ...this.shipStyle, sailStripe: c };
+    });
+    bindSwatches(this.trimRow, TRIM_COLOR_OPTIONS, (c) => {
+      this.shipStyle = { ...this.shipStyle, trimColor: c };
+    });
+
     this.flagPaletteRow.innerHTML = '';
     for (const p of FLAG_PALETTES) {
       const btn = document.createElement('button');
@@ -401,13 +849,12 @@ export class ShipyardScreen {
       btn.style.background = `linear-gradient(135deg, ${p.bg} 48%, ${p.secondary} 48%, ${p.secondary} 80%, ${p.emblemColor} 80%)`;
       btn.addEventListener('click', () => {
         this.flag = { ...this.flag, bg: p.bg, secondary: p.secondary, emblemColor: p.emblemColor };
-        this.syncControls();
+        this.syncStylePickers();
         this.emitPreview();
       });
       this.flagPaletteRow.appendChild(btn);
     }
 
-    // Flag patterns
     this.flagPatternRow.innerHTML = '';
     for (const pat of FLAG_PATTERNS) {
       const btn = document.createElement('button');
@@ -417,13 +864,12 @@ export class ShipyardScreen {
       btn.textContent = PATTERN_LABELS[pat];
       btn.addEventListener('click', () => {
         this.flag = { ...this.flag, pattern: pat };
-        this.syncControls();
+        this.syncStylePickers();
         this.emitPreview();
       });
       this.flagPatternRow.appendChild(btn);
     }
 
-    // Flag emblems
     this.flagEmblemRow.innerHTML = '';
     for (const emb of FLAG_EMBLEMS) {
       const info = EMBLEM_ICONS[emb];
@@ -435,7 +881,7 @@ export class ShipyardScreen {
       btn.textContent = info.glyph;
       btn.addEventListener('click', () => {
         this.flag = { ...this.flag, emblem: emb };
-        this.syncControls();
+        this.syncStylePickers();
         this.emitPreview();
       });
       this.flagEmblemRow.appendChild(btn);
@@ -443,24 +889,46 @@ export class ShipyardScreen {
   }
 
   private setTab(tab: ShipyardTab): void {
-    const isShip = tab === 'ship';
-    this.tabShipBtn.classList.toggle('active', isShip);
-    this.tabShipBtn.setAttribute('aria-selected', String(isShip));
-    this.tabFlagBtn.classList.toggle('active', !isShip);
-    this.tabFlagBtn.setAttribute('aria-selected', String(!isShip));
-    this.tabIndicator.classList.toggle('right', !isShip);
-    this.shipTabPane.classList.toggle('hidden', !isShip);
-    this.flagTabPane.classList.toggle('hidden', isShip);
+    this.activeTab = tab;
+    this.tabBuildBtn.classList.toggle('active', tab === 'build');
+    this.tabTechBtn.classList.toggle('active', tab === 'tech');
+    this.tabStyleBtn.classList.toggle('active', tab === 'style');
+    this.buildPane.classList.toggle('hidden', tab !== 'build');
+    this.techPane.classList.toggle('hidden', tab !== 'tech');
+    this.stylePane.classList.toggle('hidden', tab !== 'style');
+    if (tab === 'tech') this.renderTechTree();
+    if (tab === 'build') this.renderPartsPalette();
   }
 
-  private setPreviewTier(galleon: boolean): void {
-    this.previewGalleon = galleon;
-    this.tierStarterBtn.classList.toggle('active', !galleon);
-    this.tierGalleonBtn.classList.toggle('active', galleon);
-    this.emitPreview();
+  private syncToolbar(): void {
+    this.toolBuildBtn.classList.toggle('active', this.toolMode === 'build');
+    this.toolRemoveBtn.classList.toggle('active', this.toolMode === 'remove');
+    this.toolMirrorBtn.classList.toggle('active', this.mirrorX);
+    this.toolRotateBtn.textContent = `↻ ${FACING_ARROWS[this.facing]}`;
   }
 
-  private syncControls(): void {
+  private syncStatsAndCpu(): void {
+    const fDef = FACTIONS[this.faction];
+    const xp = this.profile?.faction_xp[this.faction] ?? 30;
+    const gold = this.profile?.gold_bank ?? 80;
+    const rankInfo = computeFactionRank(xp);
+    const metrics = compileBlocksMetrics(this.blueprint.blocks, this.faction);
+
+    this.factionPill.innerHTML = `<span style="color:${fDef.primaryColor}">${fDef.badgeIcon} ${fDef.name}</span> · Trocar`;
+    this.goldPill.textContent = `🪙 ${gold} Gold`;
+    this.xpPill.textContent = `⭐ ${xp} XP · Pat. ${rankInfo.rank}`;
+    this.cpuText.textContent = `${metrics.totalCpu} / ${rankInfo.maxCpu} CPU`;
+    const cpuPct = Math.min(100, (metrics.totalCpu / Math.max(1, rankInfo.maxCpu)) * 100);
+    this.cpuFill.style.width = `${cpuPct.toFixed(1)}%`;
+    this.cpuFill.classList.toggle('high', cpuPct > 85);
+
+    this.statHp.textContent = String(metrics.maxHp);
+    this.statSpeed.textContent = `${metrics.maxSpeed.toFixed(1)} m/s`;
+    this.statGuns.textContent = `${metrics.portCannons.length}E / ${metrics.starboardCannons.length}D`;
+    this.statMass.textContent = `${metrics.mass.toFixed(1)}t`;
+  }
+
+  private syncStylePickers(): void {
     this.previewFlagSlot.innerHTML = renderFlagSvg(this.flag);
     this.previewNickEl.textContent = this.captainName;
 
@@ -476,10 +944,6 @@ export class ShipyardScreen {
     this.trimRow.querySelectorAll<HTMLButtonElement>('[data-value]').forEach((b) => {
       b.classList.toggle('selected', b.dataset.value === this.shipStyle.trimColor);
     });
-    this.crewRow.querySelectorAll<HTMLButtonElement>('[data-crew]').forEach((b) => {
-      b.classList.toggle('selected', b.dataset.crew === this.shipStyle.crewStyle);
-    });
-
     this.flagPaletteRow.querySelectorAll<HTMLButtonElement>('[data-bg]').forEach((b) => {
       b.classList.toggle('selected', b.dataset.bg === this.flag.bg);
     });
@@ -491,9 +955,22 @@ export class ShipyardScreen {
     });
   }
 
+  private syncAll(): void {
+    this.syncToolbar();
+    this.syncStatsAndCpu();
+    this.syncStylePickers();
+    this.renderPartsPalette();
+    if (this.activeTab === 'tech') this.renderTechTree();
+  }
+
   private emitPreview(): void {
     if (!this.visible) return;
-    this.callbacks.onPreviewChange(this.captainName, this.flag, this.shipStyle, this.previewGalleon);
+    this.callbacks.onPreviewChange(this.captainName, this.flag, this.shipStyle, this.blueprint);
+  }
+
+  private emitEditorState(): void {
+    if (!this.visible) return;
+    this.callbacks.onEditorStateChange(this.toolMode, this.selectedPart, this.facing, this.mirrorX);
   }
 
   show(profile: CaptainProfile): void {
@@ -501,24 +978,39 @@ export class ShipyardScreen {
     this.captainName = profile.captain_name;
     this.flag = { ...profile.flag_config };
     this.shipStyle = { ...profile.ship_config };
+    this.faction = profile.faction_id;
+    this.blueprint = getActiveBlueprintForProfile(profile, this.faction);
     this.nickInput.value = profile.captain_name;
-    this.statsText.textContent = `Recorde Nv.${profile.best_level} · ${profile.total_kills} abates`;
+
+    const unlocked = profile.unlocked_techs[this.faction] ?? [];
+    if (!unlocked.includes(this.selectedPart)) {
+      this.selectedPart = 'hull_wood';
+    }
 
     this.visible = true;
     this.busy = false;
     this.sailBtn.disabled = false;
     this.sailBtn.classList.remove('loading');
     this.clearStatus();
-    this.setTab('ship');
-    this.setPreviewTier(true);
-    this.syncControls();
+    this.setTab('build');
+    this.syncAll();
     this.root.classList.remove('hidden');
+
+    // First time entering Shipyard? Prompt captain to pick their Faction first!
+    if (!profile.faction_selected) {
+      this.openFactionModal();
+    } else {
+      this.factionModal.classList.add('hidden');
+    }
+
     this.emitPreview();
+    this.emitEditorState();
   }
 
   hide(): void {
     this.visible = false;
-    this.dragging = false;
+    this.pointerDown = false;
+    this.factionModal.classList.add('hidden');
     this.root.classList.add('hidden');
   }
 
@@ -540,10 +1032,19 @@ export class ShipyardScreen {
     if (this.busy || !this.profile) return;
     const nick = this.nickInput.value.trim();
     if (nick.length < 2 || nick.length > 24) {
+      this.setTab('style');
       this.showStatus('error', 'Escolha um nick entre 2 e 24 caracteres.');
       this.nickInput.focus();
       return;
     }
+
+    const rankInfo = computeFactionRank(this.profile.faction_xp[this.faction] ?? 0);
+    const cleanBp = sanitizeShipBlueprint(
+      this.blueprint,
+      this.faction,
+      this.profile.unlocked_techs[this.faction],
+      rankInfo.maxCpu
+    );
 
     this.busy = true;
     this.sailBtn.disabled = true;
@@ -551,9 +1052,16 @@ export class ShipyardScreen {
     this.clearStatus();
 
     try {
-      const res = await this.auth.saveCustomization(this.profile, nick, this.flag, this.shipStyle);
+      const res = await this.auth.saveCustomization(
+        this.profile,
+        nick,
+        this.flag,
+        this.shipStyle,
+        this.faction,
+        cleanBp
+      );
       if (!res.ok) {
-        this.showStatus('error', res.message ?? 'Erro ao salvar personalização.');
+        this.showStatus('error', res.message ?? 'Erro ao salvar navio.');
         return;
       }
       this.profile = res.profile;

@@ -1,25 +1,21 @@
 import * as THREE from 'three';
-import type { ShipModelType } from '../config/balance';
+import { FACTIONS } from '../config/factions';
 import type { AssetManager } from '../core/AssetManager';
 import { drawFlagOnCanvas } from '../core/FlagGenerator';
 import { shipStyleSignature } from '../core/ShipStyle';
 import type { ShipEntity } from '../simulation/ShipEntity';
 import type { IslandCollider } from '../world/ChunkGenerator';
 import { getWaveHeight } from '../world/OceanWaveField';
-import { buildShipCrew, type ShipCrewResult } from './ShipCrewBuilder';
-import { buildShipSailRig, type SailRigResult } from './ShipSailBuilder';
+import {
+  buildModularShipVisual,
+  type ModularShipVisualResult,
+} from './ModularShipBuilder';
 
 interface ShipVisual {
   root: THREE.Group;
   hullPivot: THREE.Group;
-  modelType: ShipModelType;
-  tier: number;
-  lanternCount: number;
-  deckChestCount: number;
-  paddleLeft: THREE.Object3D | null;
-  paddleRight: THREE.Object3D | null;
-  sailRig: SailRigResult;
-  crewRig: ShipCrewResult;
+  blueprintVersion: number;
+  modular: ModularShipVisualResult;
   aimIndicator: THREE.Group | null;
   aimMaterials: THREE.MeshBasicMaterial[];
   ringMesh: THREE.Mesh;
@@ -33,8 +29,6 @@ interface ShipVisual {
   renderedIsLeader: boolean;
   renderedGhostMist: boolean;
   visualAppearanceKey: string;
-  hullMaterials: THREE.MeshStandardMaterial[];
-  ghostFadeMaterials: THREE.MeshStandardMaterial[];
 }
 
 export class ShipRenderer {
@@ -43,8 +37,6 @@ export class ShipRenderer {
   private readonly ringGeom: THREE.RingGeometry;
   private readonly hpBgGeom = new THREE.PlaneGeometry(3.2, 0.36);
   private readonly hpFillGeom = new THREE.PlaneGeometry(3.04, 0.22);
-  private readonly glowOrbGeom = new THREE.BoxGeometry(0.18, 0.18, 0.18);
-  private readonly glowOrbMat = new THREE.MeshBasicMaterial({ color: 0xffdf7a });
   // Pre-allocated scratch objects -> ZERO per-frame GC spikes on mobile!
   private readonly aliveIds = new Set<number>();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -55,15 +47,29 @@ export class ShipRenderer {
 
   constructor(
     scene: THREE.Scene,
-    private assets: AssetManager,
+    assets: AssetManager,
     isTouchDevice = false
   ) {
+    void assets;
     this.isTouchDevice = isTouchDevice;
     this.shipCullDistSq = isTouchDevice ? 265 * 265 : 420 * 420;
     this.detailCullDistSq = isTouchDevice ? 75 * 75 : 145 * 145;
     this.ringGeom = new THREE.RingGeometry(0.88, 1.0, isTouchDevice ? 18 : 28);
     this.ringGeom.rotateX(-Math.PI / 2);
     scene.add(this.container);
+  }
+
+  /** Exposes live 3D block pick targets + root transform for the interactive Shipyard 3D Voxel Editor! */
+  getShipPickData(
+    shipId: number
+  ): { root: THREE.Group; hullPivot: THREE.Group; pickMeshes: readonly THREE.Object3D[] } | null {
+    const vis = this.visuals.get(shipId);
+    if (!vis) return null;
+    return {
+      root: vis.root,
+      hullPivot: vis.hullPivot,
+      pickMeshes: vis.modular.pickMeshes,
+    };
   }
 
   sync(
@@ -84,14 +90,11 @@ export class ShipRenderer {
       const ship = ships[i];
       this.aliveIds.add(ship.id);
       let vis = this.visuals.get(ship.id);
-      const appearanceKey = `${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
+      const appearanceKey = `${ship.faction}|${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
 
       if (
         !vis ||
-        vis.modelType !== ship.stats.modelType ||
-        vis.tier !== ship.stats.tier ||
-        vis.lanternCount !== ship.stats.lanternCount ||
-        vis.deckChestCount !== ship.stats.deckChestCount ||
+        vis.blueprintVersion !== ship.blueprintVersion ||
         vis.visualAppearanceKey !== appearanceKey
       ) {
         if (vis) {
@@ -121,95 +124,15 @@ export class ShipRenderer {
     const hullPivot = new THREE.Group();
     root.add(hullPivot);
 
-    // Clone material per ship so custom hull tint & hit-flash emissive stay per-ship
-    const castSh = !this.isTouchDevice;
-    const baseMesh = this.assets.createMesh(ship.stats.modelType, castSh, castSh);
-    const clonedHullMat = (baseMesh.material as THREE.MeshStandardMaterial).clone();
-    clonedHullMat.color.set(ship.shipStyle.hullTint);
-    baseMesh.material = clonedHullMat;
-    hullPivot.add(baseMesh);
-
-    const hullMaterials: THREE.MeshStandardMaterial[] = [clonedHullMat];
-    let paddleLeft: THREE.Object3D | null = null;
-    let paddleRight: THREE.Object3D | null = null;
-
-    if (ship.stats.modelType === 'Rowboat') {
-      // Attach animated paddles on port (+X) and starboard (-X)
-      const leftPivot = new THREE.Group();
-      leftPivot.position.set(1.0, 0.78, 0.05);
-      const pL = this.assets.createMesh('Paddle', castSh, false);
-      pL.scale.setScalar(0.55);
-      pL.rotation.set(0.35, Math.PI * 0.5, 0.35);
-      pL.position.set(0.7, -0.25, 0);
-      leftPivot.add(pL);
-      hullPivot.add(leftPivot);
-      paddleLeft = leftPivot;
-
-      const rightPivot = new THREE.Group();
-      rightPivot.position.set(-1.0, 0.78, 0.05);
-      const pR = this.assets.createMesh('Paddle', castSh, false);
-      pR.scale.setScalar(0.55);
-      pR.rotation.set(0.35, -Math.PI * 0.5, -0.35);
-      pR.position.set(-0.7, -0.25, 0);
-      rightPivot.add(pR);
-      hullPivot.add(rightPivot);
-      paddleRight = rightPivot;
-    } else if (!this.isTouchDevice || ship.isPlayer || ship.isRemotePlayer) {
-      // Boat Tier upgrades: mount Lantern_1 and Chest props directly on deck! (Skip on mobile AI bots to save draw calls!)
-      const lanternSlots: Array<[number, number, number]> = [
-        [0, 2.32, 3.15],
-        [0, 2.9, -3.7],
-        [1.35, 2.72, -3.2],
-        [-1.35, 2.72, -3.2],
-      ];
-      for (let i = 0; i < Math.min(ship.stats.lanternCount, lanternSlots.length); i++) {
-        const [lx, ly, lz] = lanternSlots[i];
-        const lantern = this.assets.createMesh('Lantern_1', false, false);
-        lantern.scale.setScalar(1.35);
-        lantern.position.set(lx, ly, lz);
-        hullPivot.add(lantern);
-
-        const glow = new THREE.Mesh(this.glowOrbGeom, this.glowOrbMat);
-        glow.position.set(lx, ly + 0.36, lz);
-        hullPivot.add(glow);
-      }
-
-      const chestSlots: Array<[number, number, number, number]> = [
-        [0.65, 1.58, 0.65, 0.25],
-        [-0.72, 1.58, 0.35, -0.3],
-        [0.1, 1.58, -1.15, 0.1],
-        [-0.65, 1.58, -0.95, 0.5],
-        [0.45, 2.34, 0.45, -0.15],
-      ];
-      for (let i = 0; i < Math.min(ship.stats.deckChestCount, chestSlots.length); i++) {
-        const [cx, cy, cz, ry] = chestSlots[i];
-        const chest = this.assets.createMesh('Chest', true, true);
-        chest.scale.setScalar(0.95);
-        chest.position.set(cx, cy, cz);
-        chest.rotation.y = ry;
-        hullPivot.add(chest);
-      }
-    }
-
-    // Attach voxel billowing sails & personalized masthead pennants with custom ship style!
-    const sailRig = buildShipSailRig(
-      ship.stats.modelType,
-      ship.stats.tier,
+    // Build real Robocraft / Crossout 3D modular voxel ship from blueprint!
+    const modular = buildModularShipVisual(
+      ship.blueprint.blocks,
+      ship.faction,
       ship.flag,
       ship.shipStyle,
       this.isTouchDevice
     );
-    hullPivot.add(sailRig.group);
-
-    // Attach mini voxel pirate crew on the deck with custom crew uniform!
-    const crewRig = buildShipCrew(
-      ship.stats.modelType,
-      ship.stats.tier,
-      ship.flag,
-      ship.shipStyle,
-      this.isTouchDevice
-    );
-    hullPivot.add(crewRig.group);
+    hullPivot.add(modular.group);
 
     // Waterline identification ring (teal/gold for player, threat-colored for enemies)
     const ringMat = new THREE.MeshBasicMaterial({
@@ -237,9 +160,8 @@ export class ShipRenderer {
       });
       aimMaterials.push(arrowMat);
 
-      // Side firing corridor rails (subtle parallel dashed feel) + outward chevron along local +X (flipped by scale.x = aimSide)
       const chevronGeom = new THREE.ConeGeometry(0.75, 1.6, 3);
-      chevronGeom.rotateZ(-Math.PI / 2); // Point toward +X
+      chevronGeom.rotateZ(-Math.PI / 2);
       const chevron = new THREE.Mesh(chevronGeom, arrowMat);
       chevron.scale.set(1, 0.2, 1);
       chevron.position.set(5.4, 0.26, 0);
@@ -251,7 +173,6 @@ export class ShipRenderer {
       centerLine.position.set(2.6, 0.24, 0);
       aimIndicator.add(centerLine);
 
-      // Broadside spread markers along fore/aft cannon ports
       const sideRailGeom = new THREE.PlaneGeometry(3.2, 0.11);
       sideRailGeom.rotateX(-Math.PI / 2);
       const foreRail = new THREE.Mesh(sideRailGeom, arrowMat);
@@ -284,7 +205,7 @@ export class ShipRenderer {
       root.add(hpBarBg);
     }
 
-    // Subtle faded overhead nameplate (custom flag + player/bot name + ship level + #1 Man-o'-War title)
+    // Subtle faded overhead nameplate (custom flag + faction icon + player/bot name + ship power)
     const labelCanvas = document.createElement('canvas');
     labelCanvas.width = this.isTouchDevice ? 256 : 512;
     labelCanvas.height = this.isTouchDevice ? 56 : 112;
@@ -294,7 +215,7 @@ export class ShipRenderer {
     const labelMat = new THREE.SpriteMaterial({
       map: labelTexture,
       transparent: true,
-      opacity: ship.isPlayer ? 0.58 : 0.48, // Subtle faded look over each ship
+      opacity: ship.isPlayer ? 0.58 : 0.48,
       depthWrite: false,
       depthTest: true,
     });
@@ -304,28 +225,13 @@ export class ShipRenderer {
 
     this.drawNameplate(labelCanvas, labelTexture, ship);
 
-    // Collect all ship-owned materials (hull + sails + crew coats) so Phantom Mist can turn the whole ship translucent!
-    const ghostFadeMaterials: THREE.MeshStandardMaterial[] = [...hullMaterials];
-    for (const d of sailRig.disposables) {
-      if (d instanceof THREE.MeshStandardMaterial) ghostFadeMaterials.push(d);
-    }
-    for (const d of crewRig.disposables) {
-      if (d instanceof THREE.MeshStandardMaterial) ghostFadeMaterials.push(d);
-    }
-
     this.container.add(root);
 
     return {
       root,
       hullPivot,
-      modelType: ship.stats.modelType,
-      tier: ship.stats.tier,
-      lanternCount: ship.stats.lanternCount,
-      deckChestCount: ship.stats.deckChestCount,
-      paddleLeft,
-      paddleRight,
-      sailRig,
-      crewRig,
+      blueprintVersion: ship.blueprintVersion,
+      modular,
       aimIndicator,
       aimMaterials,
       ringMesh,
@@ -339,8 +245,6 @@ export class ShipRenderer {
       renderedIsLeader: ship.isRankLeader,
       renderedGhostMist: false,
       visualAppearanceKey,
-      hullMaterials,
-      ghostFadeMaterials,
     };
   }
 
@@ -360,8 +264,9 @@ export class ShipRenderer {
       ctx.scale(canvas.width / w, canvas.height / h);
     }
 
-    const nameText = ship.name;
-    const levelText = `Nv.${ship.stats.level}`;
+    const fDef = FACTIONS[ship.faction];
+    const nameText = `${fDef.badgeIcon} ${ship.name}`;
+    const levelText = `CPU ${ship.metrics?.totalCpu ?? 60}`;
     const flagW = 40;
     const flagH = 27;
     const gap = 12;
@@ -466,62 +371,40 @@ export class ShipRenderer {
     vis.hullPivot.rotation.set(ipitch, 0, iroll + recoilRoll);
     vis.hullPivot.position.set(-ship.recoilOffset * 0.26 * iscale * ship.recoilSide, 0, 0);
 
-    // Animate feathered rowing oars for Rowboats in sync with forward speed
-    const speed = Math.hypot(ship.vx, ship.vz);
-    const speedNorm = Math.min(1.25, speed / Math.max(1, ship.stats.maxSpeed));
-    if (vis.paddleLeft && vis.paddleRight) {
-      const oarPhase = time * (4.2 + speed * 0.48) + ship.id;
-      const stroke = Math.sin(oarPhase) * (0.22 + Math.min(0.46, speed * 0.04));
-      const dip = Math.cos(oarPhase) * (0.1 + Math.min(0.18, speed * 0.015));
-      vis.paddleLeft.rotation.y = stroke;
-      vis.paddleLeft.rotation.z = dip;
-      vis.paddleRight.rotation.y = -stroke;
-      vis.paddleRight.rotation.z = -dip;
+    // Real-time O(1) block-by-block destruction visibility sync (Robocraft / Crossout!)
+    for (let i = 0; i < vis.modular.blockVisuals.length; i++) {
+      const bv = vis.modular.blockVisuals[i];
+      const runtimeBlock = ship.blocks[bv.idx];
+      bv.group.visible = runtimeBlock ? runtimeBlock.alive : false;
     }
 
-    // Scale sails visibly by sailScale (anchored at deck level) so larger sail area physically & visually powers higher top speed!
-    const sailScl = ship.stats.sailScale;
-    const deckAnchorY = ship.stats.modelType === 'Rowboat' ? 0.55 : 2.1;
-    vis.sailRig.group.scale.set(sailScl, sailScl, 1 + (sailScl - 1) * 0.65);
-    vis.sailRig.group.position.y = -(sailScl - 1) * deckAnchorY;
-
     // AAA multi-harmonic organic wind gusts, luffing sail flutter at low speed, and smooth yardarm turn trim!
+    const speed = Math.hypot(ship.vx, ship.vz);
+    const speedNorm = Math.min(1.25, speed / Math.max(1, ship.stats.maxSpeed));
     const windGust =
       Math.sin(time * 2.6 + ship.id * 1.7) * 0.055 +
       Math.sin(time * 6.4 + ship.id * 2.9) * (0.045 * (1 - Math.min(1, speedNorm) * 0.55));
     const targetBillow = 0.72 + Math.min(1.2, speedNorm) * 0.66 + windGust;
     ship.smoothSailBillow += (targetBillow - ship.smoothSailBillow) * 0.16;
-    for (let i = 0; i < vis.sailRig.sailBillows.length; i++) {
-      vis.sailRig.sailBillows[i].scale.z = ship.smoothSailBillow;
+    for (let i = 0; i < vis.modular.sailBillows.length; i++) {
+      vis.modular.sailBillows[i].scale.z = ship.smoothSailBillow;
     }
     const targetBrace = -ship.angularVel * 0.16;
     ship.smoothYardBrace += (targetBrace - ship.smoothYardBrace) * 0.14;
-    for (let i = 0; i < vis.sailRig.yardPivots.length; i++) {
-      vis.sailRig.yardPivots[i].rotation.y = ship.smoothYardBrace;
+    for (let i = 0; i < vis.modular.yardPivots.length; i++) {
+      vis.modular.yardPivots[i].rotation.y = ship.smoothYardBrace;
     }
     const pennantFreq = 5.6 + speedNorm * 4.8;
-    for (let i = 0; i < vis.sailRig.pennants.length; i++) {
+    for (let i = 0; i < vis.modular.pennants.length; i++) {
       const pPhase = time * pennantFreq + ship.id * 1.3 + i * 1.7;
-      vis.sailRig.pennants[i].rotation.y =
+      vis.modular.pennants[i].rotation.y =
         Math.sin(pPhase) * 0.24 + Math.sin(pPhase * 1.85) * 0.09 - ship.angularVel * 0.2;
-    }
-
-    // Animate mini crew on deck (hide when sinking or far away to save mobile draw calls!)
-    vis.crewRig.group.visible = ship.alive && isNearDetail;
-    if (vis.crewRig.group.visible && !this.isTouchDevice) {
-      for (let i = 0; i < vis.crewRig.members.length; i++) {
-        const m = vis.crewRig.members[i];
-        const bob = Math.sin(time * (3.2 + speedNorm * 2.2) + m.phase) * 0.04;
-        m.root.position.y = m.baseY + bob;
-        m.leftArm.rotation.x = Math.sin(time * 2.8 + m.phase) * 0.22;
-        m.rightArm.rotation.x = -Math.sin(time * 2.8 + m.phase) * 0.22;
-      }
     }
 
     // Phantom Mist material translucency toggle (transforms whole ship into ethereal untargetable mist!)
     if (vis.renderedGhostMist !== ship.isGhostMistActive) {
       vis.renderedGhostMist = ship.isGhostMistActive;
-      for (const mat of vis.ghostFadeMaterials) {
+      for (const mat of vis.modular.ghostFadeMaterials) {
         if (ship.isGhostMistActive) {
           mat.transparent = true;
           mat.opacity = 0.24;
@@ -535,9 +418,9 @@ export class ShipRenderer {
       }
     }
 
-    // Hit flash / growth / burning wreck / <50% HP fire / Greek Fire burn / Ghost Mist / Dutchman spectral glow
+    // Hit flash / burning wreck / <50% HP fire / Greek Fire burn / Ghost Mist / Dutchman spectral glow
     const hpRatio = ship.hp / Math.max(1, ship.stats.maxHp);
-    for (const mat of vis.hullMaterials) {
+    for (const mat of vis.modular.hullEmissiveMaterials) {
       if (!ship.alive) {
         const firePulse = 0.45 + Math.sin(time * 16 + ship.id) * 0.2;
         const fade = Math.max(0, 1 - ship.sinkProgress * 1.15);
@@ -551,16 +434,13 @@ export class ShipRenderer {
         mat.emissiveIntensity = 0.45 + Math.sin(time * 12) * 0.15;
       } else if (ship.hitFlash > 0.01) {
         mat.emissive.setHex(0xff7755);
-        mat.emissiveIntensity = ship.hitFlash * 0.75;
+        mat.emissiveIntensity = ship.hitFlash * 0.65;
       } else if (ship.greekFireBurnTimer > 0) {
         mat.emissive.setHex(0x00e676);
         mat.emissiveIntensity = 0.35 + Math.sin(time * 18 + ship.id) * 0.16;
       } else if (hpRatio < 0.5) {
         mat.emissive.setHex(0xff5722);
-        mat.emissiveIntensity = (0.18 + (0.5 - hpRatio) * 0.55) * (0.75 + Math.sin(time * 15 + ship.id) * 0.25);
-      } else if (ship.growthBounce > 0.1) {
-        mat.emissive.setHex(0xffd54f);
-        mat.emissiveIntensity = ship.growthBounce * 0.35;
+        mat.emissiveIntensity = (0.16 + (0.5 - hpRatio) * 0.48) * (0.75 + Math.sin(time * 15 + ship.id) * 0.25);
       } else {
         mat.emissiveIntensity = 0;
       }
@@ -653,7 +533,7 @@ export class ShipRenderer {
       this.drawNameplate(vis.labelCanvas, vis.labelTexture, ship);
     }
 
-    const baseTopHeight = (vis.sailRig.topHeight + 0.55) * ship.renderedScale;
+    const baseTopHeight = (vis.modular.topHeight + 0.55) * iscale;
 
     // Subtle overhead nameplate (hidden while submerged underwater)
     vis.labelSprite.visible = ship.alive && !ship.isUnderwater;
@@ -682,13 +562,7 @@ export class ShipRenderer {
 
   private disposeVisual(vis: ShipVisual): void {
     this.container.remove(vis.root);
-    for (const mat of vis.hullMaterials) {
-      mat.dispose();
-    }
-    for (const d of vis.sailRig.disposables) {
-      d.dispose();
-    }
-    for (const d of vis.crewRig.disposables) {
+    for (const d of vis.modular.disposables) {
       d.dispose();
     }
     (vis.ringMesh.material as THREE.Material).dispose();

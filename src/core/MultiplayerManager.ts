@@ -1,7 +1,14 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { CaptainProfile } from './AuthService';
+import type { FactionId } from '../config/factions';
+import { getActiveBlueprintForProfile, type CaptainProfile } from './AuthService';
 import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
 import { EntityInterpolator, isSequenceNewer } from './NetInterpolator';
+import {
+  createStarterBlueprint,
+  decodeBlueprintWire,
+  encodeBlueprintWire,
+  type ShipBlueprint,
+} from './ShipBlueprint';
 import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import {
   CombatPacketKind,
@@ -31,6 +38,8 @@ export interface PeerPresenceMeta {
   captainName: string;
   flag: ShipFlag;
   shipStyle: ShipStyle;
+  faction: FactionId;
+  blueprint: ShipBlueprint;
   joinedAt: number;
 }
 
@@ -80,6 +89,8 @@ interface HelloPayload {
   captainName?: string;
   flag?: unknown;
   shipStyle?: unknown;
+  faction?: unknown;
+  blueprint?: unknown;
   joinedAt?: number;
   reply?: boolean;
 }
@@ -431,6 +442,8 @@ export class MultiplayerManager {
             captainName: profile.captain_name,
             flag: profile.flag_config,
             shipStyle: profile.ship_config,
+            faction: profile.faction_id,
+            blueprint: encodeBlueprintWire(getActiveBlueprintForProfile(profile)),
             joinedAt: this.lastRoomJoinedAtMs,
           });
         } catch {
@@ -547,6 +560,8 @@ export class MultiplayerManager {
         captainName: this.activeProfile.captain_name,
         flag: this.activeProfile.flag_config,
         shipStyle: this.activeProfile.ship_config,
+        faction: this.activeProfile.faction_id,
+        blueprint: encodeBlueprintWire(getActiveBlueprintForProfile(this.activeProfile)),
         joinedAt: this.lastRoomJoinedAtMs,
         reply: requestReply,
       },
@@ -560,11 +575,16 @@ export class MultiplayerManager {
       captainName?: string;
       flag?: unknown;
       shipStyle?: unknown;
+      faction?: unknown;
+      blueprint?: unknown;
       joinedAt?: number;
     },
     fromPresence: boolean
   ): RemotePeerState {
     const peerHash = hashSessionId(sessionKey);
+    const faction: FactionId =
+      raw.faction === 'imperial' || raw.faction === 'cursed' ? raw.faction : 'corsairs';
+    const decodedBp = decodeBlueprintWire(raw.blueprint, faction);
     const meta: PeerPresenceMeta = {
       sessionId: sessionKey,
       peerHash,
@@ -575,6 +595,8 @@ export class MultiplayerManager {
           : 'Capitão',
       flag: sanitizeShipFlag(raw.flag),
       shipStyle: sanitizeShipStyle(raw.shipStyle),
+      faction: decodedBp.faction,
+      blueprint: decodedBp,
       joinedAt: typeof raw.joinedAt === 'number' ? raw.joinedAt : Date.now(),
     };
 
@@ -587,12 +609,18 @@ export class MultiplayerManager {
         this.peersBySession.set(sessionKey, existing);
       }
       const wasUnresolved = !existing.identityResolved;
+      const bpChanged =
+        raw.blueprint !== undefined &&
+        JSON.stringify(existing.meta.blueprint) !== JSON.stringify(meta.blueprint);
       existing.meta = meta;
       existing.identityResolved = true;
       if (fromPresence) existing.inPresence = true;
       existing.lastPacketAtMs = performance.now();
       if (existing.ship) {
         existing.ship.remoteSessionId = sessionKey;
+        if (bpChanged || wasUnresolved) {
+          existing.ship.setBlueprint(meta.blueprint);
+        }
         existing.ship.applyCustomization(meta.captainName, meta.flag, meta.shipStyle);
       }
       if (wasUnresolved) {
@@ -636,6 +664,8 @@ export class MultiplayerManager {
       captainName?: string;
       flag?: unknown;
       shipStyle?: unknown;
+      faction?: unknown;
+      blueprint?: unknown;
       joinedAt?: number;
     }>();
 
@@ -722,6 +752,8 @@ export class MultiplayerManager {
         captainName: 'Capitão',
         flag: { ...DEFAULT_PLAYER_FLAG },
         shipStyle: { ...DEFAULT_SHIP_STYLE },
+        faction: 'corsairs',
+        blueprint: createStarterBlueprint('corsairs'),
         joinedAt: Date.now(),
       };
       peer = {
@@ -744,6 +776,8 @@ export class MultiplayerManager {
         name: peer.meta.captainName,
         flag: peer.meta.flag,
         shipStyle: peer.meta.shipStyle,
+        faction: peer.meta.faction,
+        blueprint: peer.meta.blueprint,
       });
       ship.isRemotePlayer = true;
       ship.isRemoteControlled = true;
@@ -780,6 +814,7 @@ export class MultiplayerManager {
     ship.alive = state.alive;
     if (!wasAlive && state.alive) {
       ship.sinkProgress = 0;
+      ship.setBlueprint(peer.meta.blueprint);
       peer.interpolator.reset(state.x, state.z, state.yaw, nowMs);
       ship.x = state.x;
       ship.z = state.z;

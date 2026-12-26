@@ -112,84 +112,89 @@ export class CombatSystem {
     }
   }
 
-  /** Replays a remote captain's or remote bot's broadside with half-RTT lag compensation! */
+  /** Replays a remote captain's or remote bot's modular broadside with half-RTT lag compensation! */
   spawnRemoteBroadside(ship: ShipEntity, side: -1 | 1, lagCompSec = 0, overrideYaw?: number): void {
     if (!ship.alive) return;
     ship.aimSide = side;
     const broadside = ship.getBroadsideDir(side);
     const baseYaw = typeof overrideYaw === 'number' && Number.isFinite(overrideYaw) ? overrideYaw : broadside.yaw;
-    const fx = Math.sin(ship.yaw);
-    const fz = Math.cos(ship.yaw);
-
-    const barrels = ship.stats.barrelsPerShot;
-    const lateralDist = ship.stats.effectiveWidth * 0.54;
-    const muzzleHeight =
-      ship.stats.modelType === 'Rowboat'
-        ? 0.85 * ship.renderedScale
-        : 1.95 * ship.renderedScale;
-
-    const speed = ship.stats.projectileSpeed;
-    const flightTime = ship.stats.projectileRange / speed;
+    const sinY = Math.sin(ship.yaw);
+    const cosY = Math.cos(ship.yaw);
     const compSec = Math.max(0, Math.min(0.11, lagCompSec));
 
-    for (let b = 0; b < barrels; b++) {
-      const proj = this.projectiles.find((p) => !p.active);
-      if (!proj) break;
+    const mounted = ship.getCannonsForSide(side);
+    const activeGuns = mounted.length > 0 ? mounted : ship.getCannonsForSide(side === 1 ? -1 : 1);
+    if (activeGuns.length === 0) return;
 
-      const barrelFrac = barrels === 1 ? 0 : b / (barrels - 1) - 0.5;
-      const alongHull = barrelFrac * 0.36 * ship.stats.effectiveLength;
-      const spreadYaw = barrels === 1 ? 0 : barrelFrac * 0.075;
-      const shotYaw = baseYaw + spreadYaw;
-      const dirX = Math.sin(shotYaw);
-      const dirZ = Math.cos(shotYaw);
+    let totalBarrels = 0;
+    for (let g = 0; g < activeGuns.length; g++) {
+      const gun = activeGuns[g];
+      const barrels = gun.spec.barrels;
+      totalBarrels += barrels;
+      const speed = gun.spec.projectileSpeed;
+      const flightTime = gun.spec.range / speed;
+      const gunWx = ship.x + cosY * gun.localX + sinY * gun.localZ;
+      const gunWz = ship.z - sinY * gun.localX + cosY * gun.localZ;
+      const gunWy = ship.y + gun.localY;
 
-      const vx = dirX * speed + ship.vx * 0.28;
-      const vz = dirZ * speed + ship.vz * 0.28;
-      const vy0 =
-        COMBAT_CONFIG.projectileArcLift +
-        0.5 * COMBAT_CONFIG.projectileGravity * flightTime * 0.38;
+      for (let b = 0; b < barrels; b++) {
+        const proj = this.projectiles.find((p) => !p.active);
+        if (!proj) break;
 
-      const sx = ship.x + broadside.x * lateralDist + fx * alongHull + vx * compSec;
-      const sy = Math.max(0.4, ship.y + muzzleHeight + vy0 * compSec - 0.5 * COMBAT_CONFIG.projectileGravity * compSec * compSec);
-      const sz = ship.z + broadside.z * lateralDist + fz * alongHull + vz * compSec;
+        const barrelFrac = barrels === 1 ? 0 : b / (barrels - 1) - 0.5;
+        const spreadYaw = barrels === 1 ? 0 : barrelFrac * 0.075;
+        const shotYaw = baseYaw + spreadYaw;
+        const dirX = Math.sin(shotYaw);
+        const dirZ = Math.cos(shotYaw);
 
-      proj.active = true;
-      proj.ownerId = ship.id;
-      proj.ownerIsPlayer = false;
-      proj.x = sx;
-      proj.y = sy;
-      proj.z = sz;
-      proj.vx = vx;
-      proj.vz = vz;
-      proj.vy = vy0 - COMBAT_CONFIG.projectileGravity * compSec;
-      proj.damage = Math.round(ship.stats.cannonDamage / (1 + (barrels - 1) * 0.32));
-      proj.radius = ship.stats.projectileRadius;
-      proj.level = ship.stats.level;
-      proj.age = compSec;
-      proj.maxAge = flightTime * 1.15;
+        const vx = dirX * speed + ship.vx * 0.28;
+        const vz = dirZ * speed + ship.vz * 0.28;
+        const vy0 =
+          COMBAT_CONFIG.projectileArcLift +
+          0.5 * COMBAT_CONFIG.projectileGravity * flightTime * 0.38;
 
-      proj.mesh.material = this.enemyMat;
-      proj.mesh.scale.setScalar(proj.radius);
-      proj.mesh.position.set(sx, sy, sz);
-      proj.mesh.visible = true;
+        const sx = gunWx + dirX * 0.85 + vx * compSec;
+        const sy = Math.max(0.4, gunWy + vy0 * compSec - 0.5 * COMBAT_CONFIG.projectileGravity * compSec * compSec);
+        const sz = gunWz + dirZ * 0.85 + vz * compSec;
 
-      this.events.emit('cannon:fired', {
-        x: sx,
-        y: sy,
-        z: sz,
-        yaw: shotYaw,
-        isPlayer: false,
-        scale: ship.renderedScale,
-        level: ship.stats.level,
-        barrels,
-        projectileRadius: proj.radius,
-      });
+        proj.active = true;
+        proj.ownerId = ship.id;
+        proj.ownerIsPlayer = false;
+        proj.x = sx;
+        proj.y = sy;
+        proj.z = sz;
+        proj.vx = vx;
+        proj.vz = vz;
+        proj.vy = vy0 - COMBAT_CONFIG.projectileGravity * compSec;
+        proj.damage = Math.round(gun.spec.damage / (1 + (barrels - 1) * 0.32));
+        proj.radius = gun.spec.projectileRadius;
+        proj.level = ship.stats.level;
+        proj.age = compSec;
+        proj.maxAge = flightTime * 1.15;
+
+        proj.mesh.material = this.enemyMat;
+        proj.mesh.scale.setScalar(proj.radius);
+        proj.mesh.position.set(sx, sy, sz);
+        proj.mesh.visible = true;
+
+        this.events.emit('cannon:fired', {
+          x: sx,
+          y: sy,
+          z: sz,
+          yaw: shotYaw,
+          isPlayer: false,
+          scale: 1,
+          level: ship.stats.level,
+          barrels,
+          projectileRadius: proj.radius,
+        });
+      }
     }
 
     ship.recoilOffset = 0.85;
     ship.recoilVel = 6.5;
     ship.recoilSide = side;
-    ship.rollVel += side * ((1.1 + barrels * 0.42) / Math.pow(Math.max(1, ship.stats.mass), 0.26));
+    ship.rollVel += side * ((1.0 + totalBarrels * 0.28) / Math.pow(Math.max(1, ship.stats.mass), 0.28));
   }
 
   private startReload(ship: ShipEntity): void {
@@ -198,81 +203,97 @@ export class CombatSystem {
   }
 
   private fireCannon(ship: ShipEntity): void {
-    // Broadside gunwale launch; on mobile aimOverrideYaw aims cannons directly at the nearest enemy ship!
-    const side = ship.aimSide;
+    // True Robocraft/Crossout broadside: fires strictly from INTACT cannons mounted on the aimed side!
+    let side = ship.aimSide;
+    let activeGuns = ship.getCannonsForSide(side);
+    // On mobile auto-aim (or if active side was shot off while opposite side still has guns), flip seamlessly
+    if (activeGuns.length === 0 && ship.aimOverrideYaw !== null) {
+      const otherSide: -1 | 1 = side === 1 ? -1 : 1;
+      const otherGuns = ship.getCannonsForSide(otherSide);
+      if (otherGuns.length > 0) {
+        side = otherSide;
+        ship.aimSide = otherSide;
+        activeGuns = otherGuns;
+      }
+    }
+    if (activeGuns.length === 0) return;
+
     const broadside = ship.getBroadsideDir(side);
     const baseShotYaw = ship.aimOverrideYaw ?? broadside.yaw;
-    const fx = Math.sin(ship.yaw);
-    const fz = Math.cos(ship.yaw);
+    const sinY = Math.sin(ship.yaw);
+    const cosY = Math.cos(ship.yaw);
 
+    // Fire up to 3 cannons per ripple shot (cycling through mounted guns smoothly when a dreadnought mounts 4+ per side!)
     const salvoCap = Math.max(1, ship.stats.shotsPerSalvo);
     const shotIndex = salvoCap - ship.ammoInSalvo;
-    const barrels = ship.stats.barrelsPerShot;
-    const lateralDist = ship.stats.effectiveWidth * 0.54;
-    const muzzleHeight =
-      ship.stats.modelType === 'Rowboat'
-        ? 0.85 * ship.renderedScale
-        : 1.95 * ship.renderedScale;
+    const gunsPerVolley = Math.min(activeGuns.length, activeGuns.length <= 3 ? activeGuns.length : Math.ceil(activeGuns.length * 0.65));
 
-    const speed = ship.stats.projectileSpeed;
-    const flightTime = ship.stats.projectileRange / speed;
     let firedAny = false;
+    let totalBarrels = 0;
 
-    for (let b = 0; b < barrels; b++) {
-      const proj = this.projectiles.find((p) => !p.active);
-      if (!proj) break;
-      firedAny = true;
+    for (let g = 0; g < gunsPerVolley; g++) {
+      const gun = activeGuns[(shotIndex + g) % activeGuns.length];
+      const barrels = gun.spec.barrels;
+      const speed = gun.spec.projectileSpeed;
+      const flightTime = gun.spec.range / speed;
 
-      // Distribute cannonballs along the hull ports (ripples per shot + spreads across multi-barrel volleys)
-      const rippleFrac = salvoCap === 1 ? 0 : (shotIndex / (salvoCap - 1) - 0.5) * 0.42;
-      const barrelFrac = barrels === 1 ? 0 : (b / (barrels - 1) - 0.5) * 0.36;
-      const alongHull = Math.max(-0.38, Math.min(0.38, rippleFrac + barrelFrac)) * ship.stats.effectiveLength;
+      const gunWx = ship.x + cosY * gun.localX + sinY * gun.localZ;
+      const gunWz = ship.z - sinY * gun.localX + cosY * gun.localZ;
+      const gunWy = ship.y + gun.localY;
 
-      // Tiny authentic spread on multi-barrel broadsides so multiple balls are visibly distinct
-      const spreadYaw = barrels === 1 ? 0 : (b / (barrels - 1) - 0.5) * 0.075 + (Math.random() - 0.5) * 0.025;
-      const shotYaw = baseShotYaw + spreadYaw;
-      const dirX = Math.sin(shotYaw);
-      const dirZ = Math.cos(shotYaw);
+      for (let b = 0; b < barrels; b++) {
+        const proj = this.projectiles.find((p) => !p.active);
+        if (!proj) break;
+        firedAny = true;
+        totalBarrels++;
 
-      const sx = ship.x + broadside.x * lateralDist + fx * alongHull;
-      const sy = ship.y + muzzleHeight;
-      const sz = ship.z + broadside.z * lateralDist + fz * alongHull;
+        const spreadYaw =
+          barrels === 1
+            ? (Math.random() - 0.5) * 0.025
+            : (b / (barrels - 1) - 0.5) * 0.075 + (Math.random() - 0.5) * 0.025;
+        const shotYaw = baseShotYaw + spreadYaw;
+        const dirX = Math.sin(shotYaw);
+        const dirZ = Math.cos(shotYaw);
 
-      proj.active = true;
-      proj.ownerId = ship.id;
-      proj.ownerIsPlayer = ship.isPlayer;
-      proj.x = sx;
-      proj.y = sy;
-      proj.z = sz;
-      proj.vx = dirX * speed + ship.vx * 0.28;
-      proj.vz = dirZ * speed + ship.vz * 0.28;
-      proj.vy =
-        COMBAT_CONFIG.projectileArcLift +
-        0.5 * COMBAT_CONFIG.projectileGravity * flightTime * 0.38 +
-        (Math.random() - 0.5) * 0.5;
-      // Scale damage per ball nicely when firing multiple barrels so DPS rises cleanly without one-shotting peers
-      proj.damage = Math.round(ship.stats.cannonDamage / (1 + (barrels - 1) * 0.32));
-      proj.radius = ship.stats.projectileRadius;
-      proj.level = ship.stats.level;
-      proj.age = 0;
-      proj.maxAge = flightTime * 1.15;
+        const sx = gunWx + dirX * 0.85;
+        const sy = gunWy;
+        const sz = gunWz + dirZ * 0.85;
 
-      proj.mesh.material = ship.isPlayer ? this.playerMat : this.enemyMat;
-      proj.mesh.scale.setScalar(proj.radius);
-      proj.mesh.position.set(sx, sy, sz);
-      proj.mesh.visible = true;
+        proj.active = true;
+        proj.ownerId = ship.id;
+        proj.ownerIsPlayer = ship.isPlayer;
+        proj.x = sx;
+        proj.y = sy;
+        proj.z = sz;
+        proj.vx = dirX * speed + ship.vx * 0.28;
+        proj.vz = dirZ * speed + ship.vz * 0.28;
+        proj.vy =
+          COMBAT_CONFIG.projectileArcLift +
+          0.5 * COMBAT_CONFIG.projectileGravity * flightTime * 0.38 +
+          (Math.random() - 0.5) * 0.45;
+        proj.damage = Math.round(gun.spec.damage / (1 + (barrels - 1) * 0.3));
+        proj.radius = gun.spec.projectileRadius;
+        proj.level = ship.stats.level;
+        proj.age = 0;
+        proj.maxAge = flightTime * 1.15;
 
-      this.events.emit('cannon:fired', {
-        x: sx,
-        y: sy,
-        z: sz,
-        yaw: shotYaw,
-        isPlayer: ship.isPlayer,
-        scale: ship.renderedScale,
-        level: ship.stats.level,
-        barrels,
-        projectileRadius: proj.radius,
-      });
+        proj.mesh.material = ship.isPlayer ? this.playerMat : this.enemyMat;
+        proj.mesh.scale.setScalar(proj.radius);
+        proj.mesh.position.set(sx, sy, sz);
+        proj.mesh.visible = true;
+
+        this.events.emit('cannon:fired', {
+          x: sx,
+          y: sy,
+          z: sz,
+          yaw: shotYaw,
+          isPlayer: ship.isPlayer,
+          scale: 1,
+          level: ship.stats.level,
+          barrels,
+          projectileRadius: proj.radius,
+        });
+      }
     }
 
     if (!firedAny) return;
@@ -282,10 +303,10 @@ export class CombatSystem {
     ship.recoilOffset = 0.92;
     ship.recoilVel = 7.2;
     ship.recoilSide = side;
-    ship.rollVel += side * ((1.25 + barrels * 0.48) / Math.pow(Math.max(1, ship.stats.mass), 0.26));
+    ship.rollVel += side * ((1.1 + totalBarrels * 0.32) / Math.pow(Math.max(1, ship.stats.mass), 0.28));
 
     // Lateral recoil kickback opposite to the firing broadside
-    const kick = (1.25 + (barrels - 1) * 0.45) / Math.max(1, ship.stats.mass * 0.45);
+    const kick = (1.25 + (totalBarrels - 1) * 0.35) / Math.max(1, ship.stats.mass * 0.45);
     ship.vx -= broadside.x * kick;
     ship.vz -= broadside.z * kick;
 
@@ -378,9 +399,22 @@ export class CombatSystem {
 
         if (hit) {
           this.deactivate(p);
+          const splashR = Math.max(1.45, p.radius * 3.6);
           if (target.isRemoteControlled) {
-            // Remote ships are authoritative on their owner / Sea Host: emit crisp visual feedback & send DAMAGE_REQ!
-            target.hitFlash = 1.0;
+            // Mirror localized block destruction visually immediately & send authoritative DAMAGE_REQ!
+            const visHit = target.applyLocalizedDamage(p.x, p.y, p.z, p.damage, splashR);
+            for (const db of visHit.destroyed) {
+              this.events.emit('block:destroyed', {
+                shipId: target.id,
+                x: db.x,
+                y: db.y,
+                z: db.z,
+                partId: db.partId,
+                colorHex: db.colorHex,
+                detached: db.detached,
+                isPlayer: false,
+              });
+            }
             this.events.emit('ship:hit', {
               shipId: target.id,
               x: p.x,
@@ -393,7 +427,19 @@ export class CombatSystem {
             });
             onRemoteHit?.(target, p.damage, p.x, p.z, p.ownerId);
           } else {
-            const killed = target.applyDamage(p.damage);
+            const hitRes = target.applyLocalizedDamage(p.x, p.y, p.z, p.damage, splashR);
+            for (const db of hitRes.destroyed) {
+              this.events.emit('block:destroyed', {
+                shipId: target.id,
+                x: db.x,
+                y: db.y,
+                z: db.z,
+                partId: db.partId,
+                colorHex: db.colorHex,
+                detached: db.detached,
+                isPlayer: target.isPlayer,
+              });
+            }
             this.events.emit('ship:hit', {
               shipId: target.id,
               x: p.x,
@@ -404,7 +450,7 @@ export class CombatSystem {
               projectileRadius: p.radius,
               level: p.level,
             });
-            if (killed) {
+            if (hitRes.killed) {
               onShipKilled(target, p.ownerId);
             }
           }

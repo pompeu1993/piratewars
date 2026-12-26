@@ -1,6 +1,42 @@
-import { computeShipStats, type ShipStats } from '../config/balance';
+import { type ShipStats } from '../config/balance';
+import { FACTIONS, PARTS_CATALOG, type FactionId, type PartId } from '../config/factions';
 import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
+import {
+  blockKey,
+  compileBlocksMetrics,
+  computeConnectedKeys,
+  createAiBlueprint,
+  createStarterBlueprint,
+  sanitizeShipBlueprint,
+  VOXEL_SIZE,
+  type BlockFacing,
+  type CompiledShipMetrics,
+  type MountedCannonRuntime,
+  type ShipBlueprint,
+} from '../core/ShipBlueprint';
 import { DEFAULT_SHIP_STYLE, type ShipStyle } from '../core/ShipStyle';
+
+export interface RuntimeBlock {
+  idx: number;
+  x: number;
+  y: number;
+  z: number;
+  partId: PartId;
+  facing: BlockFacing;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  hitFlash: number;
+}
+
+export interface DestroyedBlockEvent {
+  x: number;
+  y: number;
+  z: number;
+  partId: PartId;
+  colorHex: string;
+  detached: boolean;
+}
 
 export type AIState = 'patrol' | 'engage' | 'flee';
 export type DutchmanPhase = 'none' | 'charging' | 'submerging' | 'dashing' | 'emerging';
@@ -96,6 +132,17 @@ export class ShipEntity {
   public name: string;
   public flag: ShipFlag;
   public shipStyle: ShipStyle;
+  public faction: FactionId = 'corsairs';
+  public blueprint: ShipBlueprint;
+  public blueprintVersion = 1;
+  public blocks: RuntimeBlock[] = [];
+  public metrics!: CompiledShipMetrics;
+  public portCannons: MountedCannonRuntime[] = [];
+  public starboardCannons: MountedCannonRuntime[] = [];
+  public ramDamageBonus = 0;
+  public maxHpAtSpawn = 500;
+  /** Session-earned Gold & Faction XP from salvage crates & kills (flushed to Supabase!) */
+  public factionXp = 0;
 
   // Spatial state (XZ simulation plane)
   public x: number;
@@ -206,7 +253,13 @@ export class ShipEntity {
     z: number,
     yaw: number,
     initialSupplies: number,
-    identity?: { name: string; flag: ShipFlag; shipStyle?: ShipStyle }
+    identity?: {
+      name: string;
+      flag: ShipFlag;
+      shipStyle?: ShipStyle;
+      faction?: FactionId;
+      blueprint?: ShipBlueprint;
+    }
   ) {
     this.id = nextShipId++;
     this.isPlayer = isPlayer;
@@ -220,11 +273,298 @@ export class ShipEntity {
     this.prevZ = z;
     this.prevYaw = yaw;
     this.supplies = initialSupplies;
-    this.stats = computeShipStats(initialSupplies);
+
+    // Pick faction & modular voxel blueprint (player's custom ship or faction AI preset!)
+    const factionList: FactionId[] = ['corsairs', 'imperial', 'cursed'];
+    const resolvedFaction: FactionId =
+      identity?.blueprint?.faction ??
+      identity?.faction ??
+      (isPlayer ? 'corsairs' : factionList[this.id % factionList.length]);
+    this.faction = resolvedFaction;
+
+    const initialTier: 1 | 2 | 3 | 4 =
+      initialSupplies >= 35 ? 4 : initialSupplies >= 18 ? 3 : initialSupplies >= 6 ? 2 : 1;
+    const rawBp =
+      identity?.blueprint ??
+      (isPlayer ? createStarterBlueprint(resolvedFaction) : createAiBlueprint(resolvedFaction, initialTier));
+    this.blueprint = sanitizeShipBlueprint(rawBp, resolvedFaction);
+
+    // Initialize runtime blocks & live compiled stats from blueprint
+    this.stats = this.buildStatsFromMetrics(compileBlocksMetrics(this.blueprint.blocks, this.faction));
     this.hp = this.stats.maxHp;
-    this.renderedScale = this.stats.visualScale;
-    this.prevScale = this.renderedScale;
+    this.renderedScale = 1.0;
+    this.prevScale = 1.0;
     this.ammoInSalvo = this.stats.shotsPerSalvo;
+    this.setBlueprint(this.blueprint);
+  }
+
+  /** Replaces this ship's modular voxel blueprint and resets all blocks to 100% intact HP */
+  setBlueprint(bp: ShipBlueprint): void {
+    const clean = sanitizeShipBlueprint(bp, bp.faction);
+    this.faction = clean.faction;
+    this.blueprint = clean;
+    this.blueprintVersion++;
+
+    const hpMult = FACTIONS[this.faction].hpMult;
+    this.blocks = clean.blocks.map((b, idx) => {
+      const spec = PARTS_CATALOG[b.partId];
+      const maxHp = Math.max(25, Math.round(spec.hp * hpMult));
+      return {
+        idx,
+        x: b.x,
+        y: b.y,
+        z: b.z,
+        partId: b.partId,
+        facing: b.facing,
+        hp: maxHp,
+        maxHp,
+        alive: true,
+        hitFlash: 0,
+      };
+    });
+
+    this.recomputeModularStats(true);
+    this.ammoInSalvo = this.stats.shotsPerSalvo;
+    this.reloadTimer = 0;
+  }
+
+  private buildStatsFromMetrics(m: CompiledShipMetrics): ShipStats {
+    const fDef = FACTIONS[this.faction];
+    const level = Math.max(1, m.powerRating);
+    const tier = level >= 12 ? 4 : level >= 7 ? 3 : level >= 4 ? 2 : 1;
+    return {
+      level,
+      tier,
+      tierName: fDef.name,
+      modelType: 'Boat',
+      visualScale: 1.0,
+      effectiveLength: m.effectiveLength,
+      effectiveWidth: m.effectiveWidth,
+      hullRadius: m.hullRadius,
+      hullCircleOffset: m.hullCircleOffset,
+      mass: m.mass,
+      sailArea: m.sailArea,
+      sailScale: 1.0,
+      maxHp: this.maxHpAtSpawn > 0 ? this.maxHpAtSpawn : m.maxHp,
+      maxSpeed: m.maxSpeed,
+      reverseSpeed: m.reverseSpeed,
+      acceleration: m.acceleration,
+      turnSpeed: m.turnSpeed,
+      shotsPerSalvo: m.shotsPerSalvo,
+      barrelsPerShot: Math.max(1, m.totalBarrels),
+      fireInterval: m.bestFireInterval,
+      fireRatePerSec: Number((1 / Math.max(0.08, m.bestFireInterval)).toFixed(1)),
+      reloadDuration: m.reloadDuration,
+      cannonDamage: m.avgCannonDamage,
+      projectileSpeed: m.avgProjectileSpeed,
+      projectileRadius: m.maxProjectileRadius,
+      projectileRange: m.maxProjectileRange,
+      magnetRadius: 4.5 + m.effectiveLength * 0.9,
+      lanternCount: 0,
+      deckChestCount: 0,
+      nextTierSupplies: null,
+      prevTierSupplies: 0,
+      nextLevelSupplies: 999,
+      prevLevelSupplies: 0,
+    };
+  }
+
+  /** Recomputes real-time ship speed, mass, cannons & skills from currently INTACT blocks! */
+  recomputeModularStats(resetMaxHp = false): void {
+    const m = compileBlocksMetrics(this.blocks, this.faction);
+    this.metrics = m;
+    this.portCannons = m.portCannons;
+    this.starboardCannons = m.starboardCannons;
+    this.ramDamageBonus = m.ramDamageBonus;
+
+    let intactHpSum = 0;
+    let totalSpawnHp = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      totalSpawnHp += b.maxHp;
+      if (b.alive) intactHpSum += Math.max(0, b.hp);
+    }
+
+    if (resetMaxHp || this.maxHpAtSpawn <= 0) {
+      this.maxHpAtSpawn = Math.max(100, totalSpawnHp);
+    }
+
+    this.stats = this.buildStatsFromMetrics(m);
+    this.stats.maxHp = this.maxHpAtSpawn;
+    this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactHpSum));
+    this.renderedScale = 1.0;
+
+    // Skills are granted strictly by INTACT mounted skill module blocks!
+    this.hasDutchmanSkill = m.skills.dutchman;
+    this.hasBarrelSkill = m.skills.barrel;
+    this.hasMortarSkill = m.skills.mortar;
+    this.hasGhostMistSkill = m.skills.ghost;
+    this.hasGreekFireSkill = m.skills.greek;
+  }
+
+  /** Returns intact cannons mounted on the requested side (+1 port, -1 starboard) */
+  getCannonsForSide(side: -1 | 1): MountedCannonRuntime[] {
+    return side === 1 ? this.portCannons : this.starboardCannons;
+  }
+
+  /** Returns intact alive blocks count / total blocks count (0..1) */
+  get intactRatio(): number {
+    if (this.blocks.length === 0) return 1;
+    let alive = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      if (this.blocks[i].alive) alive++;
+    }
+    return alive / this.blocks.length;
+  }
+
+  /** Field repair from salvage crates: restores a fraction of HP to damaged intact blocks (NO auto-growth!) */
+  applyFieldRepair(healRatio: number): number {
+    if (!this.alive) return 0;
+    let totalHealed = 0;
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (!b.alive || b.hp >= b.maxHp) continue;
+      const gain = Math.min(b.maxHp - b.hp, Math.ceil(b.maxHp * healRatio));
+      b.hp += gain;
+      totalHealed += gain;
+    }
+    if (totalHealed > 0) {
+      this.recomputeModularStats(false);
+    }
+    return totalHealed;
+  }
+
+  /**
+   * True Robocraft / Crossout block-by-block localized damage + BFS structural detachment!
+   * Hits the exact closest intact block(s) in world space; when a block breaks, any blocks cut off
+   * from the Captain Core at (0,0,0) snap off and burst into debris immediately!
+   */
+  applyLocalizedDamage(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    damage: number,
+    splashRadius = 1.65
+  ): { killed: boolean; destroyed: DestroyedBlockEvent[] } {
+    const destroyed: DestroyedBlockEvent[] = [];
+    if (!this.alive || damage <= 0 || this.blocks.length === 0) {
+      return { killed: false, destroyed };
+    }
+
+    // Transform impact point into ship-local space
+    const dxW = worldX - this.x;
+    const dzW = worldZ - this.z;
+    const cosY = Math.cos(-this.yaw);
+    const sinY = Math.sin(-this.yaw);
+    const locX = dxW * cosY + dzW * sinY;
+    const locZ = -dxW * sinY + dzW * cosY;
+    const locY = Math.max(0.2, worldY - this.y);
+
+    // Find closest intact block + all intact blocks inside splashRadius
+    let closestIdx = -1;
+    let closestDistSq = Infinity;
+    const splashTargets: Array<{ idx: number; dist: number }> = [];
+    const srSq = splashRadius * splashRadius;
+
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (!b.alive) continue;
+      const bx = b.x * VOXEL_SIZE;
+      const by = (b.y + 0.5) * VOXEL_SIZE;
+      const bz = b.z * VOXEL_SIZE;
+      const dSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
+      if (dSq < closestDistSq) {
+        closestDistSq = dSq;
+        closestIdx = i;
+      }
+      if (dSq <= srSq) {
+        splashTargets.push({ idx: i, dist: Math.sqrt(dSq) });
+      }
+    }
+
+    if (closestIdx < 0) {
+      this.alive = false;
+      this.sinkProgress = 0.001;
+      return { killed: true, destroyed };
+    }
+
+    // Ensure the primary hit block is always damaged
+    const hasClosest = splashTargets.some((t) => t.idx === closestIdx);
+    if (!hasClosest) {
+      splashTargets.push({ idx: closestIdx, dist: 0 });
+    }
+
+    const pushDestroyed = (b: RuntimeBlock, detached: boolean) => {
+      const sinF = Math.sin(this.yaw);
+      const cosF = Math.cos(this.yaw);
+      const bx = b.x * VOXEL_SIZE;
+      const by = (b.y + 0.5) * VOXEL_SIZE;
+      const bz = b.z * VOXEL_SIZE;
+      // Rotate local block back to world space (+Z forward = (sinY, cosY), +X port = (cosY, -sinY))
+      const wx = this.x + cosF * bx + sinF * bz;
+      const wz = this.z - sinF * bx + cosF * bz;
+      const wy = this.y + by;
+      destroyed.push({
+        x: wx,
+        y: wy,
+        z: wz,
+        partId: b.partId,
+        colorHex: PARTS_CATALOG[b.partId]?.color ?? '#8f5c38',
+        detached,
+      });
+    };
+
+    let anyBlockDestroyed = false;
+    let coreDestroyed = false;
+
+    for (let i = 0; i < splashTargets.length; i++) {
+      const t = splashTargets[i];
+      const b = this.blocks[t.idx];
+      if (!b.alive) continue;
+      const falloff =
+        t.idx === closestIdx
+          ? 1.0
+          : Math.max(0.32, 1 - (t.dist / Math.max(0.5, splashRadius)) * 0.65);
+      // Carry overflow damage cleanly when blasting through weak outer blocks
+      b.hp -= damage * falloff;
+      b.hitFlash = 1.0;
+      if (b.hp <= 0) {
+        b.hp = 0;
+        b.alive = false;
+        anyBlockDestroyed = true;
+        if (b.partId === 'core_helm') coreDestroyed = true;
+        pushDestroyed(b, false);
+      }
+    }
+
+    this.hitFlash = 1.0;
+
+    // Robocraft 6-neighbor BFS connectivity check from Captain Core at (0,0,0)!
+    // Any surviving sails/cannons/wings cut off from the Core snap right off into the sea!
+    if (anyBlockDestroyed && !coreDestroyed) {
+      const connected = computeConnectedKeys(this.blocks);
+      for (let i = 0; i < this.blocks.length; i++) {
+        const b = this.blocks[i];
+        if (!b.alive) continue;
+        if (!connected.has(blockKey(b.x, b.y, b.z))) {
+          b.alive = false;
+          b.hp = 0;
+          pushDestroyed(b, true);
+        }
+      }
+    }
+
+    this.recomputeModularStats(false);
+
+    // Ship sinks when Captain Core is destroyed OR structural integrity falls below 20% OR 0 HP!
+    const sunk = coreDestroyed || this.hp <= 0 || this.intactRatio < 0.2;
+    if (sunk) {
+      this.hp = 0;
+      this.alive = false;
+      this.sinkProgress = 0.001;
+    }
+
+    return { killed: sunk, destroyed };
   }
 
   /** Snapshots current transform before a fixed simulation step so ShipRenderer & Camera interpolate at full Hz! */
@@ -375,19 +715,10 @@ export class ShipEntity {
   }
 
   syncSuppliesFromNetwork(newSupplies: number): void {
-    const prevTier = this.stats.tier;
-    const prevSupplies = this.supplies;
     this.supplies = Math.max(0, newSupplies);
-    this.stats = computeShipStats(this.supplies);
-    if (this.supplies > prevSupplies) {
-      this.growthBounce = Math.max(this.growthBounce, 0.85);
-    }
-    if (this.stats.tier > prevTier) {
-      this.renderedScale = this.stats.visualScale * 0.85;
-      this.growthBounce = 1.35;
-    }
   }
 
+  /** Legacy shim: salvage crates now award Gold + Faction XP + field repair (NO auto-growth!) */
   addSupplies(
     amount: number,
     healRatio: number
@@ -398,42 +729,12 @@ export class ShipEntity {
     newTier: number;
     tierName: string;
   } {
-    const prevTier = this.stats.tier;
-    const prevLevel = this.stats.level;
-    const prevMaxHp = this.stats.maxHp;
-
     this.supplies += amount;
-    this.stats = computeShipStats(this.supplies);
-
-    const hpBonus = Math.max(0, this.stats.maxHp - prevMaxHp);
-    const heal = this.stats.maxHp * healRatio + hpBonus;
-    this.hp = Math.min(this.stats.maxHp, this.hp + heal);
-    this.growthBounce = 1.0;
-
-    const levelUp = this.stats.level > prevLevel;
-    const tierUp = this.stats.tier > prevTier;
-
-    if (levelUp) {
-      // Reward level-up by immediately adding the newly unlocked ammo capacity
-      const bonusShots = this.stats.shotsPerSalvo - this.ammoInSalvo;
-      if (!this.isReloading && bonusShots > 0) {
-        this.ammoInSalvo = Math.min(this.stats.shotsPerSalvo, this.ammoInSalvo + 1);
-      }
-      this.growthBounce = Math.max(this.growthBounce, 1.25);
-    }
-
-    if (tierUp) {
-      // Snap rendered scale cleanly on Rowboat -> Boat transition so there's no giant/tiny pop
-      this.renderedScale = this.stats.visualScale * 0.85;
-      this.growthBounce = 1.5;
-      this.ammoInSalvo = this.stats.shotsPerSalvo;
-      this.reloadTimer = 0;
-    }
-
+    this.applyFieldRepair(healRatio);
     return {
-      levelUp,
+      levelUp: false,
       newLevel: this.stats.level,
-      tierUp,
+      tierUp: false,
       newTier: this.stats.tier,
       tierName: this.stats.tierName,
     };
@@ -441,14 +742,9 @@ export class ShipEntity {
 
   applyDamage(amount: number): boolean {
     if (!this.alive || amount <= 0) return false;
-    this.hp = Math.max(0, this.hp - amount);
-    this.hitFlash = 1.0;
-    if (this.hp <= 0) {
-      this.alive = false;
-      this.sinkProgress = 0.001;
-      return true;
-    }
-    return false;
+    // Spread non-localized damage (Greek Fire / Whirlpool) onto intact blocks
+    const res = this.applyLocalizedDamage(this.x, this.y + 1.0, this.z, amount, 3.2);
+    return res.killed;
   }
 
   getForward(): { x: number; z: number } {

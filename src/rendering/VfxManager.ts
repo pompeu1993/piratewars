@@ -237,6 +237,31 @@ export class VfxManager {
       });
     });
 
+    // 2b. Robocraft / Crossout Block Destroyed / Detached: dramatic tumbling colored voxel chunks!
+    events.on('block:destroyed', (e) => {
+      const hex = Number.parseInt(e.colorHex.replace('#', ''), 16) || 0x8f5c38;
+      this.burst(e.x, e.y, e.z, e.detached ? 7 : 10, {
+        behavior: 'debris',
+        colors: [hex, hex, 0x5d4037, 0xffab40],
+        speed: e.detached ? 7.5 : 11.5,
+        upSpeed: e.detached ? 7.2 : 9.8,
+        drag: 0.38,
+        gravity: 16.5,
+        size: e.detached ? 0.56 : 0.48,
+        maxAge: 1.15,
+      });
+      this.burst(e.x, e.y + 0.25, e.z, 5, {
+        behavior: 'smoke',
+        colors: [0x455a64, 0x78909c, 0xff8f00],
+        speed: 3.6,
+        upSpeed: 3.4,
+        drag: 1.8,
+        gravity: -1.1,
+        size: 0.42,
+        maxAge: 0.95,
+      });
+    });
+
     // 3. Ship-to-ship ramming: splinters + foam spray + expanding water wave ring
     events.on('ship:ram', (e) => {
       this.burst(e.x, e.y, e.z, Math.round(12 + e.intensity * 14), {
