@@ -6,12 +6,20 @@ import { AuthService, getActiveBlueprintForProfile, type CaptainProfile } from '
 import { EventBus } from './core/EventBus';
 import { InputManager } from './core/InputManager';
 import { MultiplayerManager } from './core/MultiplayerManager';
-import { DEFAULT_SEA_ROOMS, GLOBAL_ROOM_ID, NetSkillId, type CombatPacket } from './core/NetProtocol';
+import {
+  DEFAULT_SEA_ROOMS,
+  GLOBAL_ROOM_ID,
+  NetSkillId,
+  type BlockDamagePayload,
+  type CombatPacket,
+  type RoundStatePayload,
+} from './core/NetProtocol';
 import { SoundManager } from './core/SoundManager';
 import { CameraController } from './rendering/CameraController';
 import { OceanRenderer } from './rendering/OceanRenderer';
 import { SceneManager } from './rendering/SceneManager';
 import { ShipBuilderEditor } from './rendering/ShipBuilderEditor';
+import { ShipyardDockBuilder } from './rendering/ShipyardDockBuilder';
 import { OverboardCrewManager } from './rendering/ShipCrewBuilder';
 import { ShipRenderer } from './rendering/ShipRenderer';
 import { SkillAimPreview, type AimableSkillId, type SkillAimState } from './rendering/SkillAimPreview';
@@ -35,6 +43,7 @@ import { generateChunk } from './world/ChunkGenerator';
 import {
   clearOceanShockwaves,
   clearWakeTrails,
+  setFlatOceanMode,
   triggerLandingWave,
   triggerOceanShockwave,
   triggerSkillWave,
@@ -68,7 +77,6 @@ async function bootstrap(): Promise<void> {
   let showcaseShip: ShipEntity | null = null;
   let showcaseOrbitOffset = 0;
   let ships: ShipEntity[] = [];
-  let gameOverShown = false;
   let wasPlayerReloading = false;
   let unsyncedKills = 0;
   let unsyncedGold = 0;
@@ -77,14 +85,22 @@ async function bootstrap(): Promise<void> {
   let attractFocusZ = 0;
   let attractBadgeTimer = 0;
   let netHudTimer = 0;
-  let gameplayEnteredAtMs = 0;
-  let spawnOriginX = 0;
-  let spawnOriginZ = 0;
-  let hasAutoRelocatedNearHumans = false;
   let lastTouchAimHeld = false;
   let activeSkillAim: SkillAimState | null = null;
   let skillAimPreview: SkillAimPreview | null = null;
   let builderEditor: ShipBuilderEditor | null = null;
+  let shipyardDock: ShipyardDockBuilder | null = null;
+
+  // Automatic Last-Ship-Standing Round & Waiting Queue state
+  let currentRound: RoundStatePayload | null = null;
+  let localRoundStatus: 'fighting' | 'waiting_queue' | 'eliminated' = 'fighting';
+  let roundBroadcastTimer = 0;
+  let roundBotsSpawnedForNumber = 0;
+  let roundActiveSinceMs = 0;
+  let roundVictoryRewardedNumber = 0;
+  let spectateTargetShipId: number | null = null;
+  let awaitingHostSyncUntilMs = 0;
+  const dirtyBlockSyncIds = new Set<number>();
 
   function emitDestroyedBlocks(ship: ShipEntity, destroyed: DestroyedBlockEvent[]): void {
     for (let i = 0; i < destroyed.length; i++) {
@@ -246,11 +262,14 @@ async function bootstrap(): Promise<void> {
 
       if (pkt.targetHash === mp.localPeerHash && playerShip) {
         const victimLvl = victim ? victim.stats.level : 2;
-        const bountyGold = 25 + victimLvl * 10;
-        const bountyXp = 22 + victimLvl * 8;
+        const bountyGold = 35 + victimLvl * 12;
+        const bountyXp = 30 + victimLvl * 10;
         playerShip.shipsDefeated++;
         playerShip.gold += bountyGold;
         playerShip.factionXp += bountyXp;
+        if (playerShip.alive) {
+          playerShip.applyFieldRepair(0.18);
+        }
         unsyncedKills++;
         unsyncedGold += bountyGold;
         unsyncedXp += bountyXp;
@@ -264,36 +283,40 @@ async function bootstrap(): Promise<void> {
         }
       }
     },
+    onRoundState: (state: RoundStatePayload) => {
+      if (gameMode !== 'playing') return;
+      applyRoundStateLocally(state);
+    },
+    onRemoteBlockDamage: (payload: BlockDamagePayload) => {
+      if (gameMode !== 'playing') return;
+      const target =
+        payload.entityBotId > 0
+          ? mp.findRemoteBotById(payload.entityBotId)
+          : mp.findRemotePlayerByHash(payload.peerHash);
+      if (!target) return;
+      const newlyBroken = target.syncDeadBlockIndices(payload.deadIndices);
+      if (newlyBroken.length > 0) {
+        emitDestroyedBlocks(target, newlyBroken);
+      }
+    },
     onPeerJoined: (peer) => {
       if (gameMode === 'playing') {
         hud.showToast(`⛵ ${peer.captainName} entrou no Servidor Global!`);
+        // Immediately inform joining captains about any active round so they enter the Waiting Queue seamlessly!
+        if (mp.isHost && currentRound) {
+          if (
+            currentRound.phase === 'countdown' &&
+            !currentRound.participantSessions.includes(peer.sessionId)
+          ) {
+            currentRound.participantSessions.push(peer.sessionId);
+          }
+          mp.broadcastRoundState(currentRound);
+        }
       }
     },
     onPeerLeft: (peer) => {
       if (gameMode === 'playing') {
         hud.showToast(`${peer.captainName} deixou o mar`);
-      }
-    },
-    onRemoteHumanSpawned: (remoteShip) => {
-      // If we just entered the Global Server (within 4.5s) and an online captain is far away,
-      // smoothly drop our fresh ship into calm water ~70-100m away so players find each other right away!
-      if (gameMode !== 'playing' || !playerShip || !playerShip.alive) return;
-      if (hasAutoRelocatedNearHumans) return;
-      const sinceJoinMs = performance.now() - gameplayEnteredAtMs;
-      if (sinceJoinMs > 4500 || playerShip.supplies > 0) return;
-
-      const movedDist = Math.hypot(playerShip.x - spawnOriginX, playerShip.z - spawnOriginZ);
-      const distToHuman = Math.hypot(playerShip.x - remoteShip.x, playerShip.z - remoteShip.z);
-      if (movedDist < 28 && distToHuman > 125) {
-        hasAutoRelocatedNearHumans = true;
-        const spot = findQuietRespawnSpot(remoteShip.x, remoteShip.z, true);
-        playerShip.x = spot.x;
-        playerShip.z = spot.z;
-        playerShip.yaw = Math.atan2(remoteShip.x - spot.x, remoteShip.z - spot.z);
-        playerShip.snapshotPrevTransform();
-        worldChunks.update(playerShip.x, playerShip.z);
-        cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
-        hud.showToast(`⛵ Capitão ${remoteShip.name} avistado nas proximidades!`);
       }
     },
   });
@@ -535,7 +558,7 @@ async function bootstrap(): Promise<void> {
   }
 
   async function flushCaptainStats(matchCompleted = false): Promise<void> {
-    if (!currentProfile || !playerShip) return;
+    if (!currentProfile) return;
     const killsDelta = unsyncedKills;
     const goldDelta = unsyncedGold;
     const xpDelta = unsyncedXp;
@@ -543,21 +566,48 @@ async function bootstrap(): Promise<void> {
     unsyncedGold = 0;
     unsyncedXp = 0;
     const updated = await auth.syncRunStats(currentProfile, {
-      level: playerShip.stats.level,
-      supplies: playerShip.supplies,
-      gold: playerShip.gold,
+      level: playerShip ? playerShip.stats.level : currentProfile.best_level,
+      supplies: playerShip ? playerShip.supplies : 0,
+      gold: playerShip ? playerShip.gold : 0,
       killsDelta,
       goldDelta,
       xpDelta,
-      faction: playerShip.faction,
+      faction: playerShip ? playerShip.faction : currentProfile.faction_id,
       matchCompleted,
     });
     currentProfile = updated;
     hud.setAccountProfile(updated);
   }
 
+  function cycleSpectateTarget(): void {
+    const alive = ships.filter((s) => s.alive);
+    if (alive.length === 0) {
+      spectateTargetShipId = null;
+      return;
+    }
+    const idx = alive.findIndex((s) => s.id === spectateTargetShipId);
+    spectateTargetShipId = alive[(idx + 1) % alive.length].id;
+  }
+
+  function resolveSpectateShip(): ShipEntity | null {
+    const alive = ships.filter((s) => s.alive);
+    if (alive.length === 0) {
+      spectateTargetShipId = null;
+      return null;
+    }
+    if (spectateTargetShipId !== null) {
+      const found = alive.find((s) => s.id === spectateTargetShipId);
+      if (found) return found;
+    }
+    const leader = alive.find((s) => s.isRankLeader) ?? alive[0];
+    spectateTargetShipId = leader.id;
+    return leader;
+  }
+
   const hud = new HudController(container, {
-    onRespawn: () => respawnPlayer(),
+    onRespawn: () => {
+      if (currentProfile) startShipyardCustomization(currentProfile);
+    },
     onBuyDutchman: () => {
       hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
       return false;
@@ -605,6 +655,7 @@ async function bootstrap(): Promise<void> {
         });
       }
     },
+    onCycleSpectate: () => cycleSpectateTarget(),
   });
 
   hud.setGameplayVisible(false);
@@ -624,6 +675,7 @@ async function bootstrap(): Promise<void> {
         showcaseShip.setBlueprint(blueprint);
       }
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
+      shipyardDock?.setFaction(blueprint.faction);
     },
     onEditorStateChange: (mode, partId, facing, mirrorX) => {
       builderEditor?.setState(mode, partId, facing, mirrorX);
@@ -731,6 +783,7 @@ async function bootstrap(): Promise<void> {
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
   const shipRenderer = new ShipRenderer(sceneManager.scene, assets, sceneManager.isTouchDevice);
   builderEditor = new ShipBuilderEditor(sceneManager.scene);
+  shipyardDock = new ShipyardDockBuilder(sceneManager.scene, assets, sceneManager.isTouchDevice);
   skillAimPreview = new SkillAimPreview(sceneManager.scene);
   overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
   combat = new CombatSystem(sceneManager.scene, events);
@@ -806,6 +859,11 @@ async function bootstrap(): Promise<void> {
     } else if (playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
       if (dist < 110) cameraCtrl.addTrauma(0.35 * (1 - dist / 110));
+    }
+  });
+  events.on('block:destroyed', (e) => {
+    if (gameMode === 'playing') {
+      dirtyBlockSyncIds.add(e.shipId);
     }
   });
   events.on('supply:collected', (e) => {
@@ -990,10 +1048,13 @@ async function bootstrap(): Promise<void> {
     if (killer && killer.id !== victim.id) {
       killer.shipsDefeated++;
       if (gameMode === 'playing' && killer.isPlayer) {
-        const bountyGold = 25 + victim.stats.level * 10;
-        const bountyXp = 22 + victim.stats.level * 8;
+        const bountyGold = 35 + victim.stats.level * 12;
+        const bountyXp = 30 + victim.stats.level * 10;
         killer.gold += bountyGold;
         killer.factionXp += bountyXp;
+        if (killer.alive) {
+          killer.applyFieldRepair(0.18);
+        }
         unsyncedKills++;
         unsyncedGold += bountyGold;
         unsyncedXp += bountyXp;
@@ -1002,6 +1063,15 @@ async function bootstrap(): Promise<void> {
           hud.showToast(`☠ ${victim.name} afundado! +${bountyGold}g · +${bountyXp} XP`);
         }
       }
+    }
+
+    if (gameMode === 'playing' && victim.isPlayer) {
+      localRoundStatus = 'eliminated';
+      if (currentRound && !currentRound.eliminatedSessions.includes(mp.localSessionId)) {
+        currentRound.eliminatedSessions.push(mp.localSessionId);
+      }
+      hud.showToast('☠ Leme do Capitão destruído! Aguardando a próxima rodada…');
+      void flushCaptainStats(true);
     }
 
     if (gameMode === 'playing' && (victim.isPlayer || (!victim.isRemotePlayer && mp.isHost))) {
@@ -1142,17 +1212,28 @@ async function bootstrap(): Promise<void> {
     ships = [];
     playerShip = null;
     showcaseShip = null;
-    gameOverShown = false;
     wasPlayerReloading = false;
     unsyncedKills = 0;
     unsyncedGold = 0;
     unsyncedXp = 0;
+    currentRound = null;
+    localRoundStatus = 'fighting';
+    roundBroadcastTimer = 0;
+    roundBotsSpawnedForNumber = 0;
+    roundActiveSinceMs = 0;
+    roundVictoryRewardedNumber = 0;
+    spectateTargetShipId = null;
+    awaitingHostSyncUntilMs = 0;
+    dirtyBlockSyncIds.clear();
   }
 
   /** State 1: Unauthenticated — Live 3D pirate battle behind the Login / Sign-Up card */
   function startAttractBattle(): void {
     void mp.leaveRoom(ships);
     clearArenaState();
+    setFlatOceanMode(false);
+    ocean.setFlatCalmMode(false);
+    shipyardDock?.setVisible(false);
     setWorldSeed(DEFAULT_SEA_ROOMS[0].world_seed);
     worldChunks.resetWorld();
 
@@ -1161,6 +1242,7 @@ async function bootstrap(): Promise<void> {
     builderEditor?.setActive(false);
     input.setEnabled(false);
     hud.setGameplayVisible(false);
+    hud.updateRoundView(null);
     shipyardScreen.hide();
     authScreen.show();
 
@@ -1168,44 +1250,288 @@ async function bootstrap(): Promise<void> {
     attractFocusZ = 0;
     worldChunks.update(0, 0);
     ai?.spawnAttractBattleFleet(0, 0, ships, worldChunks.activeColliders);
-    loot?.spawnInitialWildSupplies(0, 0, worldChunks.activeColliders);
     whirlpools.spawnInitialWhirlpools(0, 0, worldChunks.activeColliders);
     cameraCtrl.snapTo(0, 0, 0.4, 8);
     authScreen.updateLiveBattleBadge(ships.length);
   }
 
-  /** State 2: Authenticated Shipyard Lobby — Live 3D Robocraft/Crossout Ship Builder & Tech Tree! */
+  /** State 2: Authenticated 3D Voxel Shipyard Drydock — Wave-free calm harbor for modular ship building! */
   function startShipyardCustomization(profile: CaptainProfile): void {
     void mp.leaveRoom(ships);
     clearArenaState();
+    setFlatOceanMode(true);
+    ocean.setFlatCalmMode(true);
     setWorldSeed(DEFAULT_SEA_ROOMS[0].world_seed);
-    worldChunks.resetWorld();
+    worldChunks.resetWorld(); // Keep shipyard harbor clean with zero colliding sea islands!
 
     gameMode = 'customize';
     currentProfile = profile;
     showcaseOrbitOffset = 0;
     input.setEnabled(false);
     hud.setGameplayVisible(false);
+    hud.updateRoundView(null);
     authScreen.hide();
 
-    // Place the player's own 3D modular ship gracefully on open water for interactive block building!
+    // Place the player's own 3D modular ship dead-center & level inside the calm timber drydock slipway!
     const bp = getActiveBlueprintForProfile(profile, profile.faction_id);
-    showcaseShip = new ShipEntity(true, 0, 0, 0.42, 0, {
+    showcaseShip = new ShipEntity(true, 0, 0, 0, 0, {
       name: profile.captain_name,
       flag: profile.flag_config,
       shipStyle: profile.ship_config,
       faction: profile.faction_id,
       blueprint: bp,
     });
-    showcaseShip.isRemoteControlled = true; // Wave buoyancy only (moored at shipyard center)
+    showcaseShip.isRemoteControlled = true;
+    showcaseShip.y = 0;
+    showcaseShip.pitch = 0;
+    showcaseShip.roll = 0;
+    showcaseShip.snapshotPrevTransform();
     ships = [showcaseShip];
 
-    worldChunks.update(0, 0);
+    shipyardDock?.setVisible(true, profile.faction_id);
     builderEditor?.setActive(true);
     shipyardScreen.show(profile);
   }
 
-  /** State 3: Live Global Multiplayer Server — Spawn custom modular warship & join private Realtime channel */
+  /** Spawns local player's fresh intact modular warship for a new Last-Ship-Standing round */
+  function spawnLocalShipForRound(slotIdx: number, totalHumans: number): void {
+    if (!currentProfile) return;
+    if (playerShip) {
+      const oldIdx = ships.indexOf(playerShip);
+      if (oldIdx !== -1) ships.splice(oldIdx, 1);
+      playerShip = null;
+    }
+
+    const baseAngle = (slotIdx / Math.max(1, totalHumans)) * Math.PI * 2 + 0.35;
+    const spot = findQuietRespawnSpot(
+      Math.sin(baseAngle) * 32,
+      Math.cos(baseAngle) * 32,
+      true
+    );
+    const activeBp = getActiveBlueprintForProfile(currentProfile, currentProfile.faction_id);
+    const spawnYaw = Math.atan2(-spot.x, -spot.z);
+    playerShip = new ShipEntity(true, spot.x, spot.z, spawnYaw, 0, {
+      name: currentProfile.captain_name,
+      flag: currentProfile.flag_config,
+      shipStyle: currentProfile.ship_config,
+      faction: currentProfile.faction_id,
+      blueprint: activeBp,
+    });
+    ships.push(playerShip);
+    localRoundStatus = 'fighting';
+    wasPlayerReloading = false;
+    spectateTargetShipId = null;
+
+    worldChunks.update(playerShip.x, playerShip.z);
+    cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
+  }
+
+  /** Applies an authoritative RoundStatePayload identically on Sea Host and Peers */
+  function applyRoundStateLocally(incoming: RoundStatePayload): void {
+    const prevRoundNum = currentRound?.roundNumber ?? 0;
+    const prevPhase = currentRound?.phase ?? null;
+    const isNewRound = incoming.roundNumber !== prevRoundNum;
+
+    currentRound = {
+      ...incoming,
+      participantSessions: [...incoming.participantSessions],
+      eliminatedSessions: [...incoming.eliminatedSessions],
+    };
+
+    const localInRound = currentRound.participantSessions.includes(mp.localSessionId);
+
+    if (isNewRound) {
+      // Fresh round reset: clear projectiles, skills, wrecks and spawn everyone cleanly!
+      sound.stopReloadLoop();
+      clearOceanShockwaves();
+      clearWakeTrails();
+      activeSkillAim = null;
+      skillAimPreview?.hide();
+      combat?.clearAll();
+      skills?.clearAll();
+      whirlpools.clearAll();
+      ai?.reset();
+      mp.resetRoundEntities(ships);
+      ships.length = 0;
+      playerShip = null;
+      roundBotsSpawnedForNumber = 0;
+      spectateTargetShipId = null;
+      worldChunks.update(0, 0);
+      whirlpools.spawnInitialWhirlpools(0, 0, worldChunks.activeColliders);
+
+      if (localInRound && currentRound.phase !== 'ended') {
+        const slotIdx = Math.max(0, currentRound.participantSessions.indexOf(mp.localSessionId));
+        spawnLocalShipForRound(slotIdx, currentRound.participantSessions.length);
+        hud.showToast(`⚔ Rodada #${currentRound.roundNumber} — Prepare-se para a batalha!`);
+      } else {
+        localRoundStatus = 'waiting_queue';
+        hud.showToast(
+          `⏳ Rodada #${currentRound.roundNumber} já começou — Você entrou na Fila de Espera!`
+        );
+      }
+    } else if (
+      currentRound.phase === 'countdown' &&
+      localInRound &&
+      !playerShip
+    ) {
+      const slotIdx = Math.max(0, currentRound.participantSessions.indexOf(mp.localSessionId));
+      spawnLocalShipForRound(slotIdx, currentRound.participantSessions.length);
+    } else if (!localInRound && localRoundStatus === 'fighting') {
+      localRoundStatus = 'waiting_queue';
+      if (playerShip) {
+        const idx = ships.indexOf(playerShip);
+        if (idx !== -1) ships.splice(idx, 1);
+        playerShip = null;
+      }
+    }
+
+    // Countdown -> Active transition: launch battle & spawn Host's round bot fleet!
+    if (currentRound.phase === 'active' && prevPhase !== 'active') {
+      roundActiveSinceMs = performance.now();
+      if (mp.isHost && roundBotsSpawnedForNumber !== currentRound.roundNumber) {
+        roundBotsSpawnedForNumber = currentRound.roundNumber;
+        const baseBots = sceneManager.isTouchDevice ? 5 : 7;
+        const humanParticipants = currentRound.participantSessions.length;
+        const botCount = Math.max(humanParticipants <= 1 ? 4 : 2, baseBots - Math.max(0, humanParticipants - 1));
+        ai?.spawnRoundFleet(0, 0, ships, worldChunks.activeColliders, botCount);
+      }
+      if (localRoundStatus === 'fighting') {
+        hud.showToast(`🔥 RODADA #${currentRound.roundNumber} COMEÇOU! Último navio de pé vence!`);
+      }
+    }
+
+    // Active -> Ended transition: crown the sole survivor & award victory bounty!
+    if (currentRound.phase === 'ended' && prevPhase !== 'ended') {
+      if (
+        currentRound.winnerSessionId === mp.localSessionId &&
+        roundVictoryRewardedNumber !== currentRound.roundNumber
+      ) {
+        roundVictoryRewardedNumber = currentRound.roundNumber;
+        const winGold = 100;
+        const winXp = 80;
+        if (playerShip) {
+          playerShip.gold += winGold;
+          playerShip.factionXp += winXp;
+        }
+        unsyncedGold += winGold;
+        unsyncedXp += winXp;
+        hud.showToast(`🏆 VITÓRIA NA RODADA #${currentRound.roundNumber}! +${winGold}g · +${winXp} XP`);
+      }
+      void flushCaptainStats(true);
+    }
+  }
+
+  /** Sea Host creates a brand-new automatic Last-Ship-Standing round including ALL waiting captains! */
+  function hostCreateRound(roundNumber: number): void {
+    const allHumans = mp.getAllHumanSessionIds();
+    const nextRound: RoundStatePayload = {
+      roundNumber,
+      phase: 'countdown',
+      phaseEndsAtMs: Date.now() + 4000,
+      participantSessions: allHumans.length > 0 ? allHumans : [mp.localSessionId],
+      eliminatedSessions: [],
+      winnerName: '',
+      winnerFaction: 'corsairs',
+      winnerSessionId: '',
+      aliveTotal: Math.max(1, allHumans.length),
+      waitingCount: 0,
+    };
+    applyRoundStateLocally(nextRound);
+    mp.broadcastRoundState(nextRound);
+    roundBroadcastTimer = 0.85;
+  }
+
+  /** Sea Host advances countdown -> active -> ended (when <= 1 survivor!) -> next automatic round! */
+  function tickHostRoundManager(dt: number): void {
+    if (!mp.isHost) return;
+
+    if (!currentRound) {
+      if (performance.now() >= awaitingHostSyncUntilMs) {
+        hostCreateRound(1);
+      }
+      return;
+    }
+
+    const nowEpoch = Date.now();
+    const allHumans = mp.getAllHumanSessionIds();
+
+    if (currentRound.phase === 'countdown') {
+      // Let any captain arriving during the 4s countdown join this round immediately!
+      for (const sid of allHumans) {
+        if (!currentRound.participantSessions.includes(sid)) {
+          currentRound.participantSessions.push(sid);
+        }
+      }
+      currentRound.aliveTotal = Math.max(
+        currentRound.participantSessions.length,
+        ships.filter((s) => s.alive).length
+      );
+      currentRound.waitingCount = 0;
+
+      if (nowEpoch >= currentRound.phaseEndsAtMs) {
+        const activeState: RoundStatePayload = {
+          ...currentRound,
+          phase: 'active',
+          phaseEndsAtMs: 0,
+        };
+        applyRoundStateLocally(activeState);
+        if (currentRound) {
+          currentRound.aliveTotal = ships.filter((s) => s.alive).length;
+          mp.broadcastRoundState(currentRound);
+        }
+        roundBroadcastTimer = 0.85;
+        return;
+      }
+    } else if (currentRound.phase === 'active') {
+      const aliveShips = ships.filter((s) => s.alive);
+      const waitingCount = allHumans.filter(
+        (sid) => !currentRound!.participantSessions.includes(sid)
+      ).length;
+      currentRound.aliveTotal = aliveShips.length;
+      currentRound.waitingCount = waitingCount;
+
+      // Round ONLY ends when at most 1 surviving warship remains!
+      if (performance.now() - roundActiveSinceMs > 2200 && aliveShips.length <= 1) {
+        const winner = aliveShips[0] ?? null;
+        const endedState: RoundStatePayload = {
+          ...currentRound,
+          phase: 'ended',
+          phaseEndsAtMs: nowEpoch + 6500,
+          winnerName: winner ? winner.name : 'Empate Naval',
+          winnerFaction: winner ? winner.faction : 'corsairs',
+          winnerSessionId: winner
+            ? winner.isPlayer
+              ? mp.localSessionId
+              : winner.isRemotePlayer
+                ? (winner.remoteSessionId ?? '')
+                : ''
+            : '',
+          aliveTotal: aliveShips.length,
+          waitingCount,
+        };
+        applyRoundStateLocally(endedState);
+        if (currentRound) mp.broadcastRoundState(currentRound);
+        roundBroadcastTimer = 0.85;
+        return;
+      }
+    } else if (currentRound.phase === 'ended') {
+      currentRound.waitingCount = allHumans.filter(
+        (sid) => !currentRound!.participantSessions.includes(sid)
+      ).length;
+      if (nowEpoch >= currentRound.phaseEndsAtMs) {
+        hostCreateRound(currentRound.roundNumber + 1);
+        return;
+      }
+    }
+
+    roundBroadcastTimer -= dt;
+    if (roundBroadcastTimer <= 0) {
+      roundBroadcastTimer = 0.9;
+      mp.broadcastRoundState(currentRound);
+    }
+  }
+
+  /** State 3: Live Global Multiplayer Server — Auto-create round OR enter Waiting Queue if mid-round! */
   async function startGameplayForCaptain(profile: CaptainProfile): Promise<void> {
     if (gameMode === 'playing' && currentProfile?.id === profile.id) return;
 
@@ -1214,6 +1540,9 @@ async function bootstrap(): Promise<void> {
 
     await mp.leaveRoom(ships);
     clearArenaState();
+    setFlatOceanMode(false);
+    ocean.setFlatCalmMode(false);
+    shipyardDock?.setVisible(false);
 
     setWorldSeed(globalRoom.world_seed);
     worldChunks.resetWorld();
@@ -1227,86 +1556,19 @@ async function bootstrap(): Promise<void> {
     hud.setGameplayVisible(true);
     input.setEnabled(true);
 
-    // Slight random spawn jitter near safe origin so simultaneous players don't spawn inside each other
-    const spawnAngle = Math.random() * Math.PI * 2;
-    const spawnDist = 8 + Math.random() * 14;
-    spawnOriginX = Math.sin(spawnAngle) * spawnDist;
-    spawnOriginZ = Math.cos(spawnAngle) * spawnDist;
-    gameplayEnteredAtMs = performance.now();
-    hasAutoRelocatedNearHumans = false;
     hasCursorAim = false;
     lastTouchAimHeld = false;
-
-    const activeBp = getActiveBlueprintForProfile(profile, profile.faction_id);
-    playerShip = new ShipEntity(
-      true,
-      spawnOriginX,
-      spawnOriginZ,
-      spawnAngle,
-      0,
-      {
-        name: profile.captain_name,
-        flag: profile.flag_config,
-        shipStyle: profile.ship_config,
-        faction: profile.faction_id,
-        blueprint: activeBp,
-      }
-    );
-    ships = [playerShip];
-
-    worldChunks.update(playerShip.x, playerShip.z);
-    const initialBots = sceneManager.isTouchDevice
-      ? Math.min(7, globalRoom.target_bots)
-      : globalRoom.target_bots;
-    ai?.spawnInitialFleet(playerShip, ships, worldChunks.activeColliders, initialBots);
-    loot?.spawnInitialWildSupplies(playerShip.x, playerShip.z, worldChunks.activeColliders);
-    whirlpools.spawnInitialWhirlpools(playerShip.x, playerShip.z, worldChunks.activeColliders);
-    cameraCtrl.snapTo(playerShip.x, playerShip.z, playerShip.yaw, playerShip.stats.effectiveLength);
+    localRoundStatus = 'waiting_queue';
+    worldChunks.update(0, 0);
+    cameraCtrl.snapTo(0, 0, 0.4, 9);
 
     await mp.joinRoom(globalRoom.id, profile, ships);
+    // Brief sync window to receive an existing Host's active round; if none exists, we automatically launch Rodada #1!
+    awaitingHostSyncUntilMs = performance.now() + (mp.onlinePlayerCount > 1 ? 950 : 380);
     hud.updateNetworkStatus(mp.getHudStatus());
     hud.showToast(
-      `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Zarpando, ${profile.captain_name}!`
+      `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Conectando à rodada…`
     );
-  }
-
-  /** Persistent-world respawn: relaunches player's custom modular warship fully intact! */
-  function respawnPlayer(): void {
-    const deathX = playerShip ? playerShip.x : 0;
-    const deathZ = playerShip ? playerShip.z : 0;
-
-    if (playerShip) {
-      playerShip.isPlayer = false;
-    }
-
-    const spot = findQuietRespawnSpot(deathX, deathZ);
-    const identity = currentProfile
-      ? {
-          name: currentProfile.captain_name,
-          flag: currentProfile.flag_config,
-          shipStyle: currentProfile.ship_config,
-          faction: currentProfile.faction_id,
-          blueprint: getActiveBlueprintForProfile(currentProfile, currentProfile.faction_id),
-        }
-      : undefined;
-    const freshPlayer = new ShipEntity(true, spot.x, spot.z, Math.random() * Math.PI * 2, 0, identity);
-    playerShip = freshPlayer;
-    ships.push(freshPlayer);
-
-    gameOverShown = false;
-    wasPlayerReloading = false;
-    unsyncedKills = 0;
-    unsyncedGold = 0;
-    unsyncedXp = 0;
-
-    worldChunks.update(freshPlayer.x, freshPlayer.z);
-    cameraCtrl.snapTo(
-      freshPlayer.x,
-      freshPlayer.z,
-      freshPlayer.yaw,
-      freshPlayer.stats.effectiveLength
-    );
-    hud.showToast('Novo barco lançado em águas calmas!');
   }
 
   async function handleSignOut(): Promise<void> {
@@ -1433,19 +1695,30 @@ async function bootstrap(): Promise<void> {
 
   function tickCustomizeSimulation(dt: number): void {
     simTime = wrapOceanTime(simTime + dt);
-    updateOceanShockwaves(dt);
-    updateWakeTrails(dt, ships);
     if (!showcaseShip) return;
+    // Completely calm, wave-free Shipyard drydock: ship stays 100% level & centered for pixel-accurate voxel snapping!
+    showcaseShip.x = 0;
+    showcaseShip.y = 0;
+    showcaseShip.z = 0;
     showcaseShip.vx = 0;
     showcaseShip.vz = 0;
-    showcaseShip.yaw = 0.42;
-    updateShipMovement(showcaseShip, dt, simTime, worldChunks.activeColliders);
+    showcaseShip.vy = 0;
+    showcaseShip.yaw = 0;
+    showcaseShip.pitch = 0;
+    showcaseShip.roll = 0;
+    showcaseShip.heaveDip = 0;
+    showcaseShip.pitchVel = 0;
+    showcaseShip.rollVel = 0;
+    showcaseShip.heaveDipVel = 0;
+    showcaseShip.snapshotPrevTransform();
   }
 
   function tickGameplaySimulation(dt: number): void {
-    if (!playerShip) return;
     simTime = mp.getSyncedWaveTime();
     updateOceanShockwaves(dt);
+
+    // Advance Last-Ship-Standing round state machine on the Sea Host
+    tickHostRoundManager(dt);
 
     const sampled = input.sample();
     if (sampled.cameraToggleJustPressed) {
@@ -1468,17 +1741,17 @@ async function bootstrap(): Promise<void> {
       hasCursorAim = true;
     }
 
-    if (playerShip.alive) {
+    const combatOpen = currentRound?.phase === 'active';
+
+    if (playerShip && playerShip.alive) {
       const hasKbMove = sampled.throttle !== 0 || sampled.steer !== 0;
       if (sampled.joyActive && !hasKbMove) {
         const joyMag = Math.hypot(sampled.joyX, sampled.joyY);
         if (joyMag > 0.08) {
           if (cameraCtrl.mode === 'chase') {
-            // Direct rudder + throttle in Chase mode -> eliminates spinning camera feedback loop!
             playerShip.inputSteer = Math.max(-1, Math.min(1, -sampled.joyX * 1.15));
             playerShip.inputThrottle = Math.max(-1, Math.min(1, sampled.joyY * 1.2));
           } else {
-            // North-Up Isometric mode: joystick maps 1:1 to screen axes (UP=up, RIGHT=right, DOWN=down, LEFT=left)!
             camRightVec.set(1, 0, 0).applyQuaternion(sceneManager.camera.quaternion);
             const rLen = Math.hypot(camRightVec.x, camRightVec.z) || 1;
             const rX = camRightVec.x / rLen;
@@ -1503,20 +1776,22 @@ async function bootstrap(): Promise<void> {
         playerShip.inputThrottle = sampled.throttle;
         playerShip.inputSteer = sampled.steer;
       }
-      playerShip.inputFire = sampled.fireHeld;
-      playerShip.inputReload = sampled.reloadJustPressed;
 
-      if (sampled.skill1JustPressed) triggerPlayerDutchman();
-      if (sampled.skill2JustPressed) triggerPlayerBarrels();
-      if (sampled.skill3JustPressed) triggerPlayerMortars();
-      if (sampled.skill4JustPressed) triggerPlayerGhostMist();
-      if (sampled.skill5JustPressed) triggerPlayerGreekFire();
+      // Weapons & skills unlock once the round countdown finishes and battle begins!
+      playerShip.inputFire = combatOpen ? sampled.fireHeld : false;
+      playerShip.inputReload = combatOpen ? sampled.reloadJustPressed : false;
+
+      if (combatOpen) {
+        if (sampled.skill1JustPressed) triggerPlayerDutchman();
+        if (sampled.skill2JustPressed) triggerPlayerBarrels();
+        if (sampled.skill3JustPressed) triggerPlayerMortars();
+        if (sampled.skill4JustPressed) triggerPlayerGhostMist();
+        if (sampled.skill5JustPressed) triggerPlayerGreekFire();
+      }
 
       if (sceneManager.isTouchDevice) {
-        // Mobile Auto-Aim: cannons ALWAYS lock onto the nearest enemy ship!
         const nearestEnemy = findNearestEnemyShip(playerShip, 240);
         if (nearestEnemy) {
-          // Subtle 0.20s lead so moving enemy boats get hit smoothly across aggressive waves
           const leadX = nearestEnemy.x + nearestEnemy.vx * 0.2;
           const leadZ = nearestEnemy.z + nearestEnemy.vz * 0.2;
           const dx = leadX - playerShip.x;
@@ -1551,42 +1826,40 @@ async function bootstrap(): Promise<void> {
           }
         }
       }
-    } else {
+    } else if (playerShip) {
       playerShip.inputThrottle = 0;
       playerShip.inputSteer = 0;
       playerShip.inputFire = false;
       playerShip.inputReload = false;
     }
 
+    const activeSpec = !playerShip || !playerShip.alive ? resolveSpectateShip() : null;
+    const focusX = playerShip && playerShip.alive ? playerShip.x : activeSpec ? activeSpec.x : 0;
+    const focusZ = playerShip && playerShip.alive ? playerShip.z : activeSpec ? activeSpec.z : 0;
+
     camRightVec.set(1, 0, 0).applyQuaternion(sceneManager.camera.quaternion);
     const rightLen = Math.hypot(camRightVec.x, camRightVec.z) || 1;
     sound.setListener(
-      playerShip.x,
-      playerShip.z,
+      focusX,
+      focusZ,
       camRightVec.x / rightLen,
       camRightVec.z / rightLen,
-      playerShip.isUnderwater
+      Boolean(playerShip && playerShip.alive && playerShip.isUnderwater)
     );
 
-    worldChunks.update(playerShip.x, playerShip.z);
+    worldChunks.update(focusX, focusZ);
 
     if (mp.isHost) {
-      const hostBotBase = sceneManager.isTouchDevice
-        ? Math.min(7, mp.activeRoom.target_bots)
-        : mp.activeRoom.target_bots;
-      const dynamicBotCap = Math.max(
-        4,
-        hostBotBase - Math.max(0, mp.onlinePlayerCount - 1)
-      );
-      ai?.update(
-        dt,
-        playerShip,
-        ships,
-        loot ? loot.drops : [],
-        worldChunks.activeColliders,
-        whirlpools.activeHazards,
-        dynamicBotCap
-      );
+      if (combatOpen) {
+        ai?.updateRound(
+          dt,
+          0,
+          0,
+          ships,
+          worldChunks.activeColliders,
+          whirlpools.activeHazards
+        );
+      }
     } else {
       for (let i = ships.length - 1; i >= 0; i--) {
         const s = ships[i];
@@ -1636,28 +1909,30 @@ async function bootstrap(): Promise<void> {
       dt,
       simTime,
       ships,
-      loot ? loot.drops : [],
-      playerShip.x,
-      playerShip.z,
+      [],
+      focusX,
+      focusZ,
       worldChunks.activeColliders,
       handleShipKilled
     );
 
-    combat?.updateWeapons(ships, dt, (firedShip) => {
-      if (firedShip.isPlayer || (!firedShip.isRemotePlayer && mp.isHost)) {
-        mp.broadcastCannonFire(firedShip);
-      }
-    });
-    if (!wasPlayerReloading && playerShip.isReloading && playerShip.alive) {
+    if (combatOpen) {
+      combat?.updateWeapons(ships, dt, (firedShip) => {
+        if (firedShip.isPlayer || (!firedShip.isRemotePlayer && mp.isHost)) {
+          mp.broadcastCannonFire(firedShip);
+        }
+      });
+    }
+    if (playerShip && !wasPlayerReloading && playerShip.isReloading && playerShip.alive) {
       sound.startReloadLoop(playerShip.reloadTimer);
-    } else if (wasPlayerReloading && (!playerShip.isReloading || !playerShip.alive)) {
-      if (playerShip.alive) {
+    } else if (wasPlayerReloading && (!playerShip || !playerShip.isReloading || !playerShip.alive)) {
+      if (playerShip && playerShip.alive) {
         sound.playReloadReady();
       } else {
         sound.stopReloadLoop();
       }
     }
-    wasPlayerReloading = playerShip.isReloading;
+    wasPlayerReloading = Boolean(playerShip && playerShip.isReloading);
 
     combat?.updateProjectiles(
       dt,
@@ -1682,21 +1957,31 @@ async function bootstrap(): Promise<void> {
       handleShipKilled,
       handleOutgoingRemoteHit
     );
-    loot?.update(dt, simTime, ships, playerShip.x, playerShip.z, worldChunks.activeColliders);
+
+    // Flush batched block-destruction visual sync to remote peers
+    if (dirtyBlockSyncIds.size > 0) {
+      for (const sid of dirtyBlockSyncIds) {
+        const s = ships.find((x) => x.id === sid);
+        if (s && (s.isPlayer || (!s.isRemotePlayer && mp.isHost))) {
+          mp.broadcastBlockDamage(s);
+        }
+      }
+      dirtyBlockSyncIds.clear();
+    }
 
     netHudTimer -= dt;
     if (netHudTimer <= 0) {
-      netHudTimer = 0.5;
+      netHudTimer = 0.25;
       hud.updateNetworkStatus(mp.getHudStatus());
-    }
-
-    if (!playerShip.alive && playerShip.sinkProgress >= 0.36 && !gameOverShown) {
-      gameOverShown = true;
-      void flushCaptainStats(true).finally(() => {
-        if (playerShip && gameMode === 'playing') {
-          hud.showGameOver(playerShip);
-        }
-      });
+      if (currentRound) {
+        const specShip = localRoundStatus !== 'fighting' ? resolveSpectateShip() : null;
+        hud.updateRoundView({
+          round: currentRound,
+          localStatus: localRoundStatus,
+          spectatingName: specShip ? specShip.name : null,
+          localWon: currentRound.winnerSessionId === mp.localSessionId,
+        });
+      }
     }
   }
 
@@ -1770,50 +2055,86 @@ async function bootstrap(): Promise<void> {
         showcaseShip.stats.effectiveLength,
         showcaseOrbitOffset
       );
-      ocean.update(renderTime, showcaseShip.x, showcaseShip.z, worldChunks.activeColliders, ships);
+      shipyardDock?.update(renderTime);
+      ocean.update(renderTime, 0, 0, undefined, undefined);
       shipRenderer.sync(
         ships,
         showcaseShip,
         sceneManager.camera,
         renderTime,
         true,
-        worldChunks.activeColliders,
-        renderAlpha
+        undefined,
+        1.0
       );
       const pick = shipRenderer.getShipPickData(showcaseShip.id);
       if (pick && builderEditor) {
         builderEditor.syncShipTransform(pick.root);
       }
-      sceneManager.updateSunTarget(showcaseShip.x, showcaseShip.z, showcaseShip.stats.effectiveLength);
+      sceneManager.updateSunTarget(0, 0, 18);
       sceneManager.render();
       return;
     }
 
-    if (!playerShip) return;
-
-    // Smooth sub-millisecond synchronized global wave clock + interpolated player transform (glass-smooth at 60/90/120/144Hz!)
+    // Playing mode (either actively commanding our modular warship OR spectating from Waiting Queue / Eliminated!)
     const renderWaveTime = mp.getSyncedWaveTime();
-    const pDx = playerShip.x - playerShip.prevX;
-    const pDz = playerShip.z - playerShip.prevZ;
+    const followShip = playerShip && playerShip.alive ? playerShip : resolveSpectateShip();
+
+    if (!followShip) {
+      const focus = cameraCtrl.updateAttractCamera(sceneManager.camera, frameDt, renderWaveTime, ships);
+      ocean.update(renderWaveTime, focus.focusX, focus.focusZ, worldChunks.activeColliders, ships);
+      shipRenderer.sync(
+        ships,
+        playerShip,
+        sceneManager.camera,
+        renderWaveTime,
+        true,
+        worldChunks.activeColliders,
+        renderAlpha
+      );
+      overboardCrew?.update(frameDt, renderWaveTime);
+      vfx.update(
+        frameDt,
+        renderWaveTime,
+        ships,
+        combat ? combat.projectiles : [],
+        skills ? skills.mortars : [],
+        skills ? skills.thrownGreekBarrels : [],
+        skills ? skills.greekFireZones : []
+      );
+      sceneManager.updateSunTarget(focus.focusX, focus.focusZ, 16);
+      hud.update(playerShip, ships, sceneManager.camera);
+      sceneManager.render();
+      return;
+    }
+
+    // Smooth sub-millisecond synchronized global wave clock + interpolated camera target
+    const pDx = followShip.x - followShip.prevX;
+    const pDz = followShip.z - followShip.prevZ;
     const camAlpha = pDx * pDx + pDz * pDz > 900 ? 1 : renderAlpha;
-    const camShipX = playerShip.prevX + pDx * camAlpha;
-    const camShipZ = playerShip.prevZ + pDz * camAlpha;
-    const rawCamDyaw = playerShip.yaw - playerShip.prevYaw;
+    const camShipX = followShip.prevX + pDx * camAlpha;
+    const camShipZ = followShip.prevZ + pDz * camAlpha;
+    const rawCamDyaw = followShip.yaw - followShip.prevYaw;
     const shortCamDyaw =
       ((((rawCamDyaw + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) - Math.PI;
-    const camShipYaw = playerShip.prevYaw + shortCamDyaw * camAlpha;
+    const camShipYaw = followShip.prevYaw + shortCamDyaw * camAlpha;
+
+    const isControlling = Boolean(playerShip && playerShip.alive && followShip.id === playerShip.id);
 
     ocean.update(renderWaveTime, camShipX, camShipZ, worldChunks.activeColliders, ships);
     shipRenderer.sync(
       ships,
-      playerShip,
+      isControlling ? playerShip : null,
       sceneManager.camera,
       renderWaveTime,
-      false,
+      !isControlling,
       worldChunks.activeColliders,
       renderAlpha
     );
-    skillAimPreview?.update(activeSkillAim, playerShip, renderWaveTime, worldChunks.activeColliders);
+    if (isControlling && playerShip) {
+      skillAimPreview?.update(activeSkillAim, playerShip, renderWaveTime, worldChunks.activeColliders);
+    } else {
+      skillAimPreview?.hide();
+    }
     overboardCrew?.update(frameDt, renderWaveTime);
     vfx.update(
       frameDt,
@@ -1824,26 +2145,26 @@ async function bootstrap(): Promise<void> {
       skills ? skills.thrownGreekBarrels : [],
       skills ? skills.greekFireZones : []
     );
-    const broadsideDir = playerShip.getBroadsideDir(playerShip.aimSide);
+    const broadsideDir = followShip.getBroadsideDir(followShip.aimSide);
     cameraCtrl.update(
       sceneManager.camera,
       frameDt,
       camShipX,
       camShipZ,
       camShipYaw,
-      playerShip.vx,
-      playerShip.vz,
-      playerShip.stats.effectiveLength,
+      followShip.vx,
+      followShip.vz,
+      followShip.stats.effectiveLength,
       {
-        hasPointer: hasCursorAim,
+        hasPointer: isControlling ? hasCursorAim : false,
         pointerNdcX: lastPointerNdcX,
         pointerNdcY: lastPointerNdcY,
         broadsideDirX: broadsideDir.x,
         broadsideDirZ: broadsideDir.z,
-        touchAimHeld: lastTouchAimHeld,
+        touchAimHeld: isControlling ? lastTouchAimHeld : false,
       }
     );
-    sceneManager.updateSunTarget(camShipX, camShipZ, playerShip.stats.effectiveLength);
+    sceneManager.updateSunTarget(camShipX, camShipZ, followShip.stats.effectiveLength);
     hud.update(playerShip, ships, sceneManager.camera);
     sceneManager.render();
   }

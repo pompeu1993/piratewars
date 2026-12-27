@@ -424,6 +424,186 @@ canvas {
   border: 1px solid rgba(38, 255, 190, 0.22);
 }
 
+.grimoire-skill-card.hidden,
+.grimoire-empty-skills.hidden,
+.hud-minimal-bottom.hidden,
+.touch-controls.hidden {
+  display: none !important;
+}
+
+.grimoire-empty-skills {
+  padding: 12px 13px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px dashed rgba(128, 222, 234, 0.28);
+  color: rgba(214, 238, 248, 0.78);
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+
+/* =========================================================
+   LAST-SHIP-STANDING ROUND PILL, WAITING QUEUE & VICTORY UI
+   ========================================================= */
+
+.round-status-pill {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(6, 20, 34, 0.8);
+  border: 1px solid rgba(100, 255, 218, 0.34);
+  backdrop-filter: blur(8px);
+  color: #e6fbff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.round-status-pill.hidden {
+  display: none;
+}
+
+.round-queue-banner {
+  position: absolute;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  width: min(620px, calc(100vw - 24px));
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(6, 19, 32, 0.88);
+  border: 1px solid rgba(255, 213, 79, 0.42);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.round-queue-banner.hidden {
+  display: none;
+}
+
+.round-queue-title {
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #ffd54f;
+}
+
+.round-queue-sub {
+  font-size: 12px;
+  color: rgba(226, 242, 252, 0.84);
+  margin-top: 2px;
+}
+
+.round-queue-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.round-spec-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-right: auto;
+}
+
+.round-action-btn {
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f7fb;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.round-action-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.round-action-btn.accent {
+  border-color: rgba(100, 255, 218, 0.55);
+  background: rgba(20, 184, 166, 0.24);
+  color: #a7f3d0;
+}
+
+.round-victory-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(3, 12, 22, 0.45);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+
+.round-victory-overlay.hidden {
+  display: none;
+}
+
+.round-victory-card {
+  width: min(410px, 100%);
+  padding: 24px 26px;
+  border-radius: 20px;
+  background: linear-gradient(165deg, rgba(10, 30, 48, 0.94), rgba(5, 16, 28, 0.96));
+  border: 1.5px solid rgba(255, 213, 79, 0.55);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.round-victory-badge {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #ffd54f;
+}
+
+.round-victory-title {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+.round-victory-winner {
+  font-size: 24px;
+  font-weight: 900;
+  color: #64ffda;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(100, 255, 218, 0.1);
+  border: 1px solid rgba(100, 255, 218, 0.25);
+}
+
+.round-victory-countdown {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: rgba(226, 242, 252, 0.85);
+}
+
 .grimoire-skill-top {
   display: flex;
   align-items: center;

@@ -1,3 +1,4 @@
+import type { FactionId } from '../config/factions';
 import type { DutchmanPhase } from '../simulation/ShipEntity';
 
 export interface SeaRoomInfo {
@@ -30,7 +31,30 @@ export const NET_EVENTS = {
   BOT_BATCH: 'b', // 8 + 24*N bytes quantized binary ArrayBuffer (Host -> Peers)
   COMBAT_ACTION: 'c', // 32-byte quantized binary ArrayBuffer (fire, hit, skill, sunk, ping/pong)
   HELLO: 'h', // Lightweight JSON captain identity handshake (backs up Presence for instant discovery!)
+  ROUND_STATE: 'r', // Authoritative Last-Ship-Standing round & waiting queue state (Host -> Peers)
+  BLOCK_DAMAGE: 'd', // Rare structural block-break visual sync (indices of destroyed blocks)
 } as const;
+
+export type RoundPhase = 'countdown' | 'active' | 'ended';
+
+export interface RoundStatePayload {
+  roundNumber: number;
+  phase: RoundPhase;
+  phaseEndsAtMs: number;
+  participantSessions: string[];
+  eliminatedSessions: string[];
+  winnerName: string;
+  winnerFaction: FactionId;
+  winnerSessionId: string;
+  aliveTotal: number;
+  waitingCount: number;
+}
+
+export interface BlockDamagePayload {
+  peerHash: number;
+  entityBotId: number;
+  deadIndices: number[];
+}
 
 export const enum CombatPacketKind {
   CANNON_FIRE = 1,

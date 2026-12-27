@@ -108,34 +108,34 @@ export class CameraController {
     return { focusX: this.attractFocusX, focusZ: this.attractFocusZ };
   }
 
-  /** Heroic close-up turntable camera for the 3D Shipyard customization lobby before spawning */
+  /** Steady orbital drydock camera for the 3D Shipyard voxel builder (no auto-spin or bobbing so block snapping is razor-sharp!) */
   updateShowcaseCamera(
     camera: THREE.PerspectiveCamera,
     dt: number,
-    simTime: number,
+    _simTime: number,
     shipX: number,
     shipZ: number,
     effectiveLength: number,
     userOrbitOffset = 0
   ): void {
     const isDesktopWide = typeof window !== 'undefined' && window.innerWidth >= 920;
-    const sizeScale = Math.max(0.88, effectiveLength / 4.2);
-    const radius = 10.6 * sizeScale;
-    const height = 5.4 * sizeScale + Math.sin(simTime * 0.55) * 0.35;
-    const angle = simTime * 0.24 + 0.72 + userOrbitOffset;
+    const sizeScale = Math.max(1.0, effectiveLength / 7.2);
+    const radius = 15.8 * sizeScale;
+    const height = 9.4 * sizeScale;
+    const angle = 0.68 + userOrbitOffset;
 
     const camX = shipX + Math.sin(angle) * radius;
     const camZ = shipZ + Math.cos(angle) * radius;
 
     const rightX = Math.cos(angle);
     const rightZ = -Math.sin(angle);
-    const screenShift = isDesktopWide ? 2.85 * sizeScale : 0;
-    const lookY = (isDesktopWide ? 2.15 : 1.0) * sizeScale;
+    const screenShift = isDesktopWide ? 2.6 * sizeScale : 0;
+    const lookY = isDesktopWide ? 2.3 : 1.6;
 
     this.targetPos.set(camX + rightX * screenShift, height, camZ + rightZ * screenShift);
     this.targetLook.set(shipX + rightX * screenShift, lookY, shipZ + rightZ * screenShift);
 
-    const smooth = 1 - Math.exp(-dt * 4.5);
+    const smooth = 1 - Math.exp(-dt * 8.0);
     this.currentPos.lerp(this.targetPos, smooth);
     this.currentLook.lerp(this.targetLook, smooth);
 

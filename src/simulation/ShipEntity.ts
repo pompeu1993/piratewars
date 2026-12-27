@@ -516,6 +516,7 @@ export class ShipEntity {
 
     let anyBlockDestroyed = false;
     let coreDestroyed = false;
+    let overflowDamage = 0;
 
     for (let i = 0; i < splashTargets.length; i++) {
       const t = splashTargets[i];
@@ -524,16 +525,49 @@ export class ShipEntity {
       const falloff =
         t.idx === closestIdx
           ? 1.0
-          : Math.max(0.32, 1 - (t.dist / Math.max(0.5, splashRadius)) * 0.65);
-      // Carry overflow damage cleanly when blasting through weak outer blocks
-      b.hp -= damage * falloff;
+          : Math.max(0.35, 1 - (t.dist / Math.max(0.5, splashRadius)) * 0.62);
+      const dealt = damage * falloff;
+      b.hp -= dealt;
       b.hitFlash = 1.0;
       if (b.hp <= 0) {
+        if (t.idx === closestIdx) {
+          overflowDamage += Math.abs(b.hp) * 0.65;
+        }
         b.hp = 0;
         b.alive = false;
         anyBlockDestroyed = true;
         if (b.partId === 'core_helm') coreDestroyed = true;
         pushDestroyed(b, false);
+      }
+    }
+
+    // Carry strong overkill penetration cleanly inward to the next nearest intact block!
+    if (overflowDamage >= 18 && !coreDestroyed) {
+      let nextIdx = -1;
+      let nextDistSq = Infinity;
+      for (let i = 0; i < this.blocks.length; i++) {
+        const b = this.blocks[i];
+        if (!b.alive) continue;
+        const bx = b.x * VOXEL_SIZE;
+        const by = (b.y + 0.5) * VOXEL_SIZE;
+        const bz = b.z * VOXEL_SIZE;
+        const dSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
+        if (dSq < nextDistSq && dSq <= (VOXEL_SIZE * 2.2) ** 2) {
+          nextDistSq = dSq;
+          nextIdx = i;
+        }
+      }
+      if (nextIdx >= 0) {
+        const nb = this.blocks[nextIdx];
+        nb.hp -= overflowDamage;
+        nb.hitFlash = 1.0;
+        if (nb.hp <= 0) {
+          nb.hp = 0;
+          nb.alive = false;
+          anyBlockDestroyed = true;
+          if (nb.partId === 'core_helm') coreDestroyed = true;
+          pushDestroyed(nb, false);
+        }
       }
     }
 
@@ -556,8 +590,9 @@ export class ShipEntity {
 
     this.recomputeModularStats(false);
 
-    // Ship sinks when Captain Core is destroyed OR structural integrity falls below 20% OR 0 HP!
-    const sunk = coreDestroyed || this.hp <= 0 || this.intactRatio < 0.2;
+    // Classic Robocraft / Crossout rule: ship ONLY loses when the Captain Core (core_helm) is destroyed!
+    const coreAlive = this.blocks.some((b) => b.alive && b.partId === 'core_helm');
+    const sunk = coreDestroyed || !coreAlive;
     if (sunk) {
       this.hp = 0;
       this.alive = false;
@@ -565,6 +600,49 @@ export class ShipEntity {
     }
 
     return { killed: sunk, destroyed };
+  }
+
+  /** Returns indices of currently destroyed blocks for lightweight network visual synchronization */
+  getDeadBlockIndices(): number[] {
+    const out: number[] = [];
+    for (let i = 0; i < this.blocks.length; i++) {
+      if (!this.blocks[i].alive) out.push(i);
+    }
+    return out;
+  }
+
+  /** Applies destroyed block indices received from a remote ship and returns newly broken blocks for VFX! */
+  syncDeadBlockIndices(deadIndices: readonly number[]): DestroyedBlockEvent[] {
+    const newlyBroken: DestroyedBlockEvent[] = [];
+    const deadSet = new Set(deadIndices);
+    const sinF = Math.sin(this.yaw);
+    const cosF = Math.cos(this.yaw);
+    let changed = false;
+
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (b.alive && deadSet.has(i)) {
+        b.alive = false;
+        b.hp = 0;
+        changed = true;
+        const bx = b.x * VOXEL_SIZE;
+        const by = (b.y + 0.5) * VOXEL_SIZE;
+        const bz = b.z * VOXEL_SIZE;
+        newlyBroken.push({
+          x: this.x + cosF * bx + sinF * bz,
+          y: this.y + by,
+          z: this.z - sinF * bx + cosF * bz,
+          partId: b.partId,
+          colorHex: PARTS_CATALOG[b.partId]?.color ?? '#8f5c38',
+          detached: false,
+        });
+      }
+    }
+    if (changed) {
+      this.hitFlash = 1.0;
+      this.recomputeModularStats(false);
+    }
+    return newlyBroken;
   }
 
   /** Snapshots current transform before a fixed simulation step so ShipRenderer & Camera interpolate at full Hz! */

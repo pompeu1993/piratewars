@@ -635,7 +635,11 @@ export class ShipyardScreen {
     this.partsContainer.innerHTML = '';
 
     for (const cat of CATEGORY_ORDER) {
-      const catParts = factionParts.filter((id) => PARTS_CATALOG[id].category === cat.key);
+      let catParts = factionParts.filter((id) => PARTS_CATALOG[id].category === cat.key);
+      // Skill modules are ONLY shown in the builder once their required Tech is unlocked!
+      if (cat.key === 'special') {
+        catParts = catParts.filter((id) => unlocked.has(id));
+      }
       if (catParts.length === 0) continue;
 
       const sec = document.createElement('div');

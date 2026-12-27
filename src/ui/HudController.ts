@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import { computeFactionRank, FACTIONS } from '../config/factions';
+import { computeFactionRank, FACTIONS, type PartId } from '../config/factions';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
+import type { RoundStatePayload } from '../core/NetProtocol';
 import type { AimableSkillId } from '../rendering/SkillAimPreview';
+import type { ShipEntity } from '../simulation/ShipEntity';
 
 function escapeHtml(text: string): string {
   return text
@@ -13,14 +15,13 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
-import {
-  BARREL_SKILL_CONFIG,
-  DUTCHMAN_CONFIG,
-  GHOST_MIST_CONFIG,
-  GREEK_FIRE_CONFIG,
-  MORTAR_SKILL_CONFIG,
-  type ShipEntity,
-} from '../simulation/ShipEntity';
+
+export interface HudRoundView {
+  round: RoundStatePayload;
+  localStatus: 'fighting' | 'waiting_queue' | 'eliminated';
+  spectatingName: string | null;
+  localWon: boolean;
+}
 
 export interface HudCallbacks {
   onRespawn: () => void;
@@ -51,6 +52,7 @@ export interface HudCallbacks {
   onToggleMute: () => boolean;
   onSignOut: () => void;
   onOpenShipyard: () => void;
+  onCycleSpectate?: () => void;
 }
 
 const RING_RADIUS = 14.5;
@@ -83,11 +85,30 @@ export class HudController {
   private readonly grimoireGoldBadge: HTMLSpanElement;
   private readonly grimoirePopover: HTMLDivElement;
   private readonly grimoireGoldText: HTMLSpanElement;
+  private readonly grimoireEmptySkills: HTMLDivElement;
+  private readonly skillCardBarrel: HTMLDivElement;
+  private readonly skillCardDutchman: HTMLDivElement;
+  private readonly skillCardGhost: HTMLDivElement;
+  private readonly skillCardGreek: HTMLDivElement;
+  private readonly skillCardMortar: HTMLDivElement;
   private readonly buyDutchmanBtn: HTMLButtonElement;
   private readonly buyBarrelBtn: HTMLButtonElement;
   private readonly buyMortarBtn: HTMLButtonElement;
   private readonly buyGhostBtn: HTMLButtonElement;
   private readonly buyGreekBtn: HTMLButtonElement;
+
+  private readonly bottomHudBar: HTMLDivElement;
+  private readonly touchControlsEl: HTMLDivElement;
+  private readonly roundPill: HTMLDivElement;
+  private readonly roundPillText: HTMLSpanElement;
+  private readonly roundQueueBanner: HTMLDivElement;
+  private readonly roundQueueTitle: HTMLDivElement;
+  private readonly roundQueueSub: HTMLDivElement;
+  private readonly roundSpecTargetEl: HTMLSpanElement;
+  private readonly roundVictoryOverlay: HTMLDivElement;
+  private readonly roundVictoryTitle: HTMLDivElement;
+  private readonly roundVictoryWinner: HTMLDivElement;
+  private readonly roundVictoryCountdown: HTMLDivElement;
 
   private readonly dutchmanSkillBtn: HTMLButtonElement;
   private readonly dutchmanRing: SVGCircleElement;
@@ -162,6 +183,32 @@ export class HudController {
     this.root = document.createElement('div');
     this.root.className = 'hud-root';
     this.root.innerHTML = `
+      <div class="round-status-pill hidden" data-el="roundPill">
+        <span data-el="roundPillText">⚔ Rodada #1</span>
+      </div>
+
+      <div class="round-queue-banner hidden" data-el="roundQueueBanner">
+        <div class="round-queue-main">
+          <div class="round-queue-title" data-el="roundQueueTitle">⏳ FILA DE ESPERA</div>
+          <div class="round-queue-sub" data-el="roundQueueSub">Aguardando a rodada atual terminar…</div>
+        </div>
+        <div class="round-queue-actions">
+          <span class="round-spec-label" data-el="roundSpecTarget">👁 Assistindo batalha</span>
+          <button type="button" class="round-action-btn" data-el="roundSpecCycleBtn">🎥 Trocar Alvo</button>
+          <button type="button" class="round-action-btn accent" data-el="roundQueueShipyardBtn">🔧 Estaleiro</button>
+        </div>
+      </div>
+
+      <div class="round-victory-overlay hidden" data-el="roundVictoryOverlay">
+        <div class="round-victory-card">
+          <div class="round-victory-badge">🏆 FIM DE RODADA</div>
+          <div class="round-victory-title" data-el="roundVictoryTitle">CAMPEÃO DA RODADA</div>
+          <div class="round-victory-winner" data-el="roundVictoryWinner">Capitão</div>
+          <div class="round-victory-countdown" data-el="roundVictoryCountdown">Próxima rodada em 6s…</div>
+          <button type="button" class="secondary-btn" data-el="roundVictoryShipyardBtn">🔧 Ir ao Estaleiro</button>
+        </div>
+      </div>
+
       <div class="hud-ranking" data-el="rankingCard">
         <div class="ranking-title" data-el="rankingTitle">
           <span>Ranking</span>
@@ -187,76 +234,70 @@ export class HudController {
 
       <div class="grimoire-popover" data-el="grimoirePopover">
         <div class="grimoire-header">
-          <span class="grimoire-title">Grimório Pirata</span>
+          <span class="grimoire-title">Habilidades & Estaleiro</span>
           <div class="grimoire-header-right">
             <span class="grimoire-gold" data-el="grimoireGoldText">0 Gold</span>
             <button class="grimoire-close-btn" data-el="grimoireCloseBtn" aria-label="Fechar">✕</button>
           </div>
         </div>
 
-        <div class="grimoire-skill-card">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#ffcc80">Barris de Bombas</span>
-            <span class="grimoire-skill-cost">${BARREL_SKILL_CONFIG.goldCost} Gold</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Joga barris explosivos flutuantes no mar atrás do barco que detonam ao contato com inimigos ou tiros.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyBarrelBtn">
-            Comprar (${BARREL_SKILL_CONFIG.goldCost} Gold)
-          </button>
+        <div class="grimoire-empty-skills" data-el="grimoireEmptySkills">
+          Nenhuma habilidade pesquisada nesta facção. Abra o Estaleiro e desbloqueie módulos na Árvore de Techs!
         </div>
 
-        <div class="grimoire-skill-card">
+        <div class="grimoire-skill-card hidden" data-el="skillCardBarrel">
           <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name">Holandês Voador</span>
-            <span class="grimoire-skill-cost">${DUTCHMAN_CONFIG.goldCost} Gold</span>
+            <span class="grimoire-skill-name" style="color:#ffcc80">💣 Barris de Bombas</span>
+            <span class="grimoire-skill-cost">Tecla 2</span>
           </div>
           <div class="grimoire-skill-desc">
-            Para por 1s com bolhas, submerge sob as ondas com imunidade, dispara um dash subaquático e emerge causando dano de impacto na área.
+            Joga barris explosivos flutuantes no mar que detonam ao contato com inimigos ou tiros.
           </div>
-          <button class="grimoire-buy-btn" data-el="buyDutchmanBtn">
-            Comprar (${DUTCHMAN_CONFIG.goldCost} Gold)
-          </button>
+          <button class="grimoire-buy-btn" data-el="buyBarrelBtn">Módulo Equipado</button>
         </div>
 
-        <div class="grimoire-skill-card">
+        <div class="grimoire-skill-card hidden" data-el="skillCardDutchman">
           <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#b2f5ff">Névoa Fantasma</span>
-            <span class="grimoire-skill-cost">${GHOST_MIST_CONFIG.goldCost} Gold</span>
+            <span class="grimoire-skill-name">🌊 Holandês Voador</span>
+            <span class="grimoire-skill-cost">Tecla 1 / F</span>
           </div>
           <div class="grimoire-skill-desc">
-            Transforma o navio em névoa espectral por 4s: não pode ser atingido por tiros, habilidades ou colisões e desliza mais rápido.
+            Submerge sob as ondas com imunidade, dispara um dash subaquático e emerge causando dano de impacto na área.
           </div>
-          <button class="grimoire-buy-btn" data-el="buyGhostBtn">
-            Comprar (${GHOST_MIST_CONFIG.goldCost} Gold)
-          </button>
+          <button class="grimoire-buy-btn" data-el="buyDutchmanBtn">Módulo Equipado</button>
         </div>
 
-        <div class="grimoire-skill-card">
+        <div class="grimoire-skill-card hidden" data-el="skillCardGhost">
           <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#69f0ae">Barril de Fogo Grego</span>
-            <span class="grimoire-skill-cost">${GREEK_FIRE_CONFIG.goldCost} Gold</span>
+            <span class="grimoire-skill-name" style="color:#b2f5ff">👻 Névoa Fantasma</span>
+            <span class="grimoire-skill-cost">Tecla 4</span>
           </div>
           <div class="grimoire-skill-desc">
-            Arremessa um barril alquímico que espalha fogo esmeralda na água, queimando todos os navios que estiverem ou passarem pela área.
+            Transforma o navio em névoa espectral por 4s: não pode ser atingido por tiros, habilidades ou colisões.
           </div>
-          <button class="grimoire-buy-btn" data-el="buyGreekBtn">
-            Comprar (${GREEK_FIRE_CONFIG.goldCost} Gold)
-          </button>
+          <button class="grimoire-buy-btn" data-el="buyGhostBtn">Módulo Equipado</button>
         </div>
 
-        <div class="grimoire-skill-card">
+        <div class="grimoire-skill-card hidden" data-el="skillCardGreek">
           <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#ff8a80">Morteiros</span>
-            <span class="grimoire-skill-cost">${MORTAR_SKILL_CONFIG.goldCost} Gold</span>
+            <span class="grimoire-skill-name" style="color:#69f0ae">🔥 Barril de Fogo Grego</span>
+            <span class="grimoire-skill-cost">Tecla 5</span>
           </div>
           <div class="grimoire-skill-desc">
-            Dispara uma salva de morteiros pro alto mirando o cursor; zonas vermelhas no mar demarcam onde as bombas vão cair.
+            Arremessa um barril alquímico que espalha fogo esmeralda na água, queimando todos os navios na área.
           </div>
-          <button class="grimoire-buy-btn" data-el="buyMortarBtn">
-            Comprar (${MORTAR_SKILL_CONFIG.goldCost} Gold)
-          </button>
+          <button class="grimoire-buy-btn" data-el="buyGreekBtn">Módulo Equipado</button>
+        </div>
+
+        <div class="grimoire-skill-card hidden" data-el="skillCardMortar">
+          <div class="grimoire-skill-top">
+            <span class="grimoire-skill-name" style="color:#ff8a80">🎯 Morteiros</span>
+            <span class="grimoire-skill-cost">Tecla 3</span>
+          </div>
+          <div class="grimoire-skill-desc">
+            Dispara uma salva de morteiros pro alto mirando o cursor; zonas vermelhas demarcam onde as bombas vão cair.
+          </div>
+          <button class="grimoire-buy-btn" data-el="buyMortarBtn">Módulo Equipado</button>
         </div>
 
         <div class="grimoire-account-bar">
@@ -274,7 +315,7 @@ export class HudController {
         </div>
       </div>
 
-      <div class="hud-minimal-bottom">
+      <div class="hud-minimal-bottom" data-el="bottomHudBar">
         <div class="shot-icon-wrap" data-el="shotWrap" title="Disparo Lateral">
           <svg class="shot-ring" viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
             <circle class="shot-ring-bg" cx="17" cy="17" r="${RING_RADIUS}" />
@@ -422,7 +463,7 @@ export class HudController {
         </div>
       </div>
 
-      <div class="touch-controls">
+      <div class="touch-controls" data-el="touchControlsEl">
         <div class="touch-joystick-base" data-el="joyBase">
           <div class="touch-joystick-knob" data-el="joyKnob"></div>
         </div>
@@ -489,11 +530,30 @@ export class HudController {
     this.grimoireGoldBadge = q('grimoireGoldBadge');
     this.grimoirePopover = q('grimoirePopover');
     this.grimoireGoldText = q('grimoireGoldText');
+    this.grimoireEmptySkills = q('grimoireEmptySkills');
+    this.skillCardBarrel = q('skillCardBarrel');
+    this.skillCardDutchman = q('skillCardDutchman');
+    this.skillCardGhost = q('skillCardGhost');
+    this.skillCardGreek = q('skillCardGreek');
+    this.skillCardMortar = q('skillCardMortar');
     this.buyDutchmanBtn = q('buyDutchmanBtn');
     this.buyBarrelBtn = q('buyBarrelBtn');
     this.buyMortarBtn = q('buyMortarBtn');
     this.buyGhostBtn = q('buyGhostBtn');
     this.buyGreekBtn = q('buyGreekBtn');
+
+    this.bottomHudBar = q('bottomHudBar');
+    this.touchControlsEl = q('touchControlsEl');
+    this.roundPill = q('roundPill');
+    this.roundPillText = q('roundPillText');
+    this.roundQueueBanner = q('roundQueueBanner');
+    this.roundQueueTitle = q('roundQueueTitle');
+    this.roundQueueSub = q('roundQueueSub');
+    this.roundSpecTargetEl = q('roundSpecTarget');
+    this.roundVictoryOverlay = q('roundVictoryOverlay');
+    this.roundVictoryTitle = q('roundVictoryTitle');
+    this.roundVictoryWinner = q('roundVictoryWinner');
+    this.roundVictoryCountdown = q('roundVictoryCountdown');
 
     this.dutchmanSkillBtn = q('dutchmanSkillBtn');
     this.dutchmanRing = q('dutchmanRing');
@@ -674,6 +734,21 @@ export class HudController {
       this.setGrimoireOpen(false);
       callbacks.onSignOut();
     });
+
+    q<HTMLButtonElement>('roundSpecCycleBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      callbacks.onCycleSpectate?.();
+    });
+    q<HTMLButtonElement>('roundQueueShipyardBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setGrimoireOpen(false);
+      callbacks.onOpenShipyard();
+    });
+    q<HTMLButtonElement>('roundVictoryShipyardBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setGrimoireOpen(false);
+      callbacks.onOpenShipyard();
+    });
   }
 
   setGameplayVisible(visible: boolean): void {
@@ -681,6 +756,11 @@ export class HudController {
     if (!visible) {
       this.setGrimoireOpen(false);
       this.hideGameOver();
+      this.roundPill.classList.add('hidden');
+      this.roundQueueBanner.classList.add('hidden');
+      this.roundVictoryOverlay.classList.add('hidden');
+      this.bottomHudBar.classList.remove('hidden');
+      this.touchControlsEl.classList.remove('hidden');
       this.cancelActiveSkillDrag();
       this.resetJoystickFn?.();
       this.resetFireFn?.();
@@ -688,6 +768,72 @@ export class HudController {
       for (let i = 0; i < this.humanTrackers.length; i++) {
         this.humanTrackers[i].el.classList.remove('visible');
       }
+    }
+  }
+
+  /** Renders Last-Ship-Standing Round phase, Waiting Queue / Spectator status, and Victory Intermission */
+  updateRoundView(view: HudRoundView | null): void {
+    if (!view) {
+      this.roundPill.classList.add('hidden');
+      this.roundQueueBanner.classList.add('hidden');
+      this.roundVictoryOverlay.classList.add('hidden');
+      this.bottomHudBar.classList.remove('hidden');
+      this.touchControlsEl.classList.remove('hidden');
+      return;
+    }
+
+    const { round, localStatus, spectatingName, localWon } = view;
+    const secsLeft = Math.max(0, Math.ceil((round.phaseEndsAtMs - Date.now()) / 1000));
+    const isSpectating = localStatus !== 'fighting';
+
+    // Hide combat controls cleanly while spectating (waiting queue or eliminated until next round)
+    this.bottomHudBar.classList.toggle('hidden', isSpectating);
+    this.touchControlsEl.classList.toggle('hidden', isSpectating);
+    if (isSpectating) {
+      this.cancelActiveSkillDrag();
+      this.resetJoystickFn?.();
+      this.resetFireFn?.();
+    }
+
+    // 1. Minimalist top-center round status pill
+    this.roundPill.classList.remove('hidden');
+    if (round.phase === 'countdown') {
+      this.roundPillText.textContent = `⚔ RODADA #${round.roundNumber} · Começa em ${secsLeft}s`;
+    } else if (round.phase === 'active') {
+      const qPart = round.waitingCount > 0 ? ` · ${round.waitingCount} na fila` : '';
+      this.roundPillText.textContent = `⚔ RODADA #${round.roundNumber} · ${round.aliveTotal} navios vivos${qPart}`;
+    } else {
+      this.roundPillText.textContent = `🏆 RODADA #${round.roundNumber} encerrada · Próxima em ${secsLeft}s`;
+    }
+
+    // 2. Waiting Queue / Eliminated Spectator banner (only during active/countdown when not fighting)
+    if (isSpectating && round.phase !== 'ended') {
+      this.roundQueueBanner.classList.remove('hidden');
+      if (localStatus === 'waiting_queue') {
+        this.roundQueueTitle.textContent = '⏳ FILA DE ESPERA';
+        this.roundQueueSub.textContent = `Rodada #${round.roundNumber} em andamento (${round.aliveTotal} sobreviventes) — você entrará automaticamente na próxima!`;
+      } else {
+        this.roundQueueTitle.textContent = '☠ CAPITÃO DERROTADO';
+        this.roundQueueSub.textContent = `Seu Leme do Capitão foi destruído · Aguardando o fim da Rodada #${round.roundNumber} (${round.aliveTotal} restantes)`;
+      }
+      this.roundSpecTargetEl.textContent = spectatingName
+        ? `👁 Assistindo: ${spectatingName}`
+        : '👁 Observando a batalha';
+    } else {
+      this.roundQueueBanner.classList.add('hidden');
+    }
+
+    // 3. Round Winner & Intermission overlay
+    if (round.phase === 'ended') {
+      this.roundVictoryOverlay.classList.remove('hidden');
+      const fDef = FACTIONS[round.winnerFaction] ?? FACTIONS.corsairs;
+      this.roundVictoryTitle.textContent = localWon
+        ? `VITÓRIA NA RODADA #${round.roundNumber}!`
+        : `CAMPEÃO DA RODADA #${round.roundNumber}`;
+      this.roundVictoryWinner.textContent = `${fDef.badgeIcon} ${round.winnerName}`;
+      this.roundVictoryCountdown.textContent = `Próxima rodada automática em ${secsLeft}s (todos da fila vão zarpar!)`;
+    } else {
+      this.roundVictoryOverlay.classList.add('hidden');
     }
   }
 
@@ -1017,22 +1163,25 @@ export class HudController {
     this.gameOverScreen.classList.add('hidden');
   }
 
-  private syncStoreBtn(
+  private syncSkillCardVisibility(
+    card: HTMLDivElement,
     btn: HTMLButtonElement,
-    owned: boolean,
-    _gold: number,
-    _cost: number,
+    hasTech: boolean,
+    mounted: boolean,
     keyHint: string
-  ): void {
-    if (owned) {
-      btn.textContent = `Módulo Equipado · Tecla ${keyHint}`;
+  ): boolean {
+    card.classList.toggle('hidden', !hasTech);
+    if (!hasTech) return false;
+    if (mounted) {
+      btn.textContent = `✓ Módulo Equipado · Tecla ${keyHint}`;
       btn.disabled = true;
       btn.classList.add('owned');
     } else {
-      btn.textContent = 'Monte na Tech Tree do Estaleiro';
+      btn.textContent = 'Tech Liberada · Monte no Estaleiro';
       btn.disabled = true;
       btn.classList.remove('owned');
     }
+    return true;
   }
 
   private syncSkillIcon(
@@ -1056,7 +1205,7 @@ export class HudController {
     badge.textContent = onCooldown ? String(Math.ceil(cooldownLeft)) : keyLabel;
   }
 
-  update(player: ShipEntity, ships: ShipEntity[], camera: THREE.Camera): void {
+  update(player: ShipEntity | null, ships: ShipEntity[], camera: THREE.Camera): void {
     const nowMs = performance.now();
     // On mobile, throttle tracker transforms to ~30Hz and static HUD bars/SVGs to ~20Hz to kill DOM layout jank!
     const trackerMinGap = this.isCompactTouch ? 33 : 0;
@@ -1065,93 +1214,111 @@ export class HudController {
     if (nowMs - this.lastHudDomUpdateMs >= domMinGap) {
       this.lastHudDomUpdateMs = nowMs;
 
-      // 1. Minimalist HP bar
-      const hpPct = Math.max(0, Math.min(100, (player.hp / Math.max(1, player.stats.maxHp)) * 100));
-      this.hpBar.style.width = `${hpPct.toFixed(1)}%`;
-      this.hpBar.classList.toggle('warn', hpPct <= 55 && hpPct > 28);
-      this.hpBar.classList.toggle('low', hpPct <= 28);
+      if (player) {
+        // 1. Minimalist HP bar
+        const hpPct = Math.max(0, Math.min(100, (player.hp / Math.max(1, player.stats.maxHp)) * 100));
+        this.hpBar.style.width = `${hpPct.toFixed(1)}%`;
+        this.hpBar.classList.toggle('warn', hpPct <= 55 && hpPct > 28);
+        this.hpBar.classList.toggle('low', hpPct <= 28);
 
-      // 2. Minimalist shot icon + radial reload/ammo ring
-      const reloading = player.isReloading;
-      this.shotWrap.classList.toggle('reloading', reloading);
-      this.shotRingProgress.classList.toggle('reloading', reloading);
+        // 2. Minimalist shot icon + radial reload/ammo ring
+        const reloading = player.isReloading;
+        this.shotWrap.classList.toggle('reloading', reloading);
+        this.shotRingProgress.classList.toggle('reloading', reloading);
 
-      const ringFrac = reloading
-        ? player.reloadProgress
-        : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
-      const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ringFrac)));
-      this.shotRingProgress.style.strokeDashoffset = offset.toFixed(2);
-      this.shotCount.textContent = reloading ? '…' : String(player.ammoInSalvo);
-      const sideArrow = player.aimSide === 1 ? '◄' : '►';
-      this.sideIndicator.textContent = sideArrow;
-      this.touchSideBtn.textContent = sideArrow;
-      this.touchFireBtn.classList.toggle('reloading', reloading);
+        const ringFrac = reloading
+          ? player.reloadProgress
+          : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
+        const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ringFrac)));
+        this.shotRingProgress.style.strokeDashoffset = offset.toFixed(2);
+        this.shotCount.textContent = reloading ? '…' : String(player.ammoInSalvo);
+        const sideArrow = player.aimSide === 1 ? '◄' : '►';
+        this.sideIndicator.textContent = sideArrow;
+        this.touchSideBtn.textContent = sideArrow;
+        this.touchFireBtn.classList.toggle('reloading', reloading);
 
-      // 3. Minimalist Shipyard/Grimoire button showing Gold + Faction XP earned (open to return to Shipyard & Tech Tree!)
-      const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
-      this.grimoireGoldBadge.textContent = String(totalGold);
-      this.grimoireBtn.classList.toggle('can-afford', totalGold >= 50);
-      this.grimoireGoldText.textContent = `🪙 ${totalGold} Gold · ⭐ +${player.factionXp} XP`;
+        // 3. Gold/XP badge & STRICT tech-gated skill cards inside popover
+        const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
+        this.grimoireGoldBadge.textContent = String(totalGold);
+        this.grimoireBtn.classList.toggle('can-afford', totalGold >= 50);
+        this.grimoireGoldText.textContent = `🪙 ${totalGold} Gold · ⭐ +${player.factionXp} XP`;
 
-      if (this.grimoireOpen) {
-        this.syncStoreBtn(this.buyBarrelBtn, player.hasBarrelSkill, totalGold, BARREL_SKILL_CONFIG.goldCost, '2');
-        this.syncStoreBtn(this.buyDutchmanBtn, player.hasDutchmanSkill, totalGold, DUTCHMAN_CONFIG.goldCost, '1 / F');
-        this.syncStoreBtn(this.buyGhostBtn, player.hasGhostMistSkill, totalGold, GHOST_MIST_CONFIG.goldCost, '4');
-        this.syncStoreBtn(this.buyGreekBtn, player.hasGreekFireSkill, totalGold, GREEK_FIRE_CONFIG.goldCost, '5');
-        this.syncStoreBtn(this.buyMortarBtn, player.hasMortarSkill, totalGold, MORTAR_SKILL_CONFIG.goldCost, '3');
+        const unlocked = new Set<PartId>(this.currentProfile?.unlocked_techs[player.faction] ?? []);
+        const techBarrel = unlocked.has('skill_barrel') || player.hasBarrelSkill;
+        const techDutchman = unlocked.has('skill_dutchman') || player.hasDutchmanSkill;
+        const techGhost = unlocked.has('skill_ghost') || player.hasGhostMistSkill;
+        const techGreek = unlocked.has('skill_greek') || player.hasGreekFireSkill;
+        const techMortar = unlocked.has('skill_mortar') || player.hasMortarSkill;
+
+        if (this.grimoireOpen) {
+          let shownSkills = 0;
+          if (this.syncSkillCardVisibility(this.skillCardBarrel, this.buyBarrelBtn, techBarrel, player.hasBarrelSkill, '2')) shownSkills++;
+          if (this.syncSkillCardVisibility(this.skillCardDutchman, this.buyDutchmanBtn, techDutchman, player.hasDutchmanSkill, '1 / F')) shownSkills++;
+          if (this.syncSkillCardVisibility(this.skillCardGhost, this.buyGhostBtn, techGhost, player.hasGhostMistSkill, '4')) shownSkills++;
+          if (this.syncSkillCardVisibility(this.skillCardGreek, this.buyGreekBtn, techGreek, player.hasGreekFireSkill, '5')) shownSkills++;
+          if (this.syncSkillCardVisibility(this.skillCardMortar, this.buyMortarBtn, techMortar, player.hasMortarSkill, '3')) shownSkills++;
+          this.grimoireEmptySkills.classList.toggle('hidden', shownSkills > 0);
+        }
+
+        // 4. Minimalist skill cooldown icons — ONLY shown when tech is unlocked AND module is intact!
+        this.syncSkillIcon(
+          this.dutchmanSkillBtn,
+          this.dutchmanRing,
+          this.dutchmanBadge,
+          techDutchman && player.hasDutchmanSkill,
+          player.isDutchmanActive,
+          player.dutchmanCooldown,
+          player.dutchmanCooldownProgress,
+          '1'
+        );
+        this.syncSkillIcon(
+          this.barrelSkillBtn,
+          this.barrelRing,
+          this.barrelBadge,
+          techBarrel && player.hasBarrelSkill,
+          false,
+          player.barrelCooldown,
+          player.barrelCooldownProgress,
+          '2'
+        );
+        this.syncSkillIcon(
+          this.mortarSkillBtn,
+          this.mortarRing,
+          this.mortarBadge,
+          techMortar && player.hasMortarSkill,
+          false,
+          player.mortarCooldown,
+          player.mortarCooldownProgress,
+          '3'
+        );
+        this.syncSkillIcon(
+          this.ghostSkillBtn,
+          this.ghostRing,
+          this.ghostBadge,
+          techGhost && player.hasGhostMistSkill,
+          player.isGhostMistActive,
+          player.ghostMistCooldown,
+          player.ghostMistCooldownProgress,
+          '4'
+        );
+        this.syncSkillIcon(
+          this.greekSkillBtn,
+          this.greekRing,
+          this.greekBadge,
+          techGreek && player.hasGreekFireSkill,
+          false,
+          player.greekFireCooldown,
+          player.greekFireCooldownProgress,
+          '5'
+        );
+      } else {
+        // Spectating from Waiting Queue -> hide all combat skill buttons
+        this.dutchmanSkillBtn.classList.add('hidden');
+        this.barrelSkillBtn.classList.add('hidden');
+        this.mortarSkillBtn.classList.add('hidden');
+        this.ghostSkillBtn.classList.add('hidden');
+        this.greekSkillBtn.classList.add('hidden');
       }
-
-      // 4. Minimalist skill cooldown icons (visible once bought)
-      this.syncSkillIcon(
-        this.dutchmanSkillBtn,
-        this.dutchmanRing,
-        this.dutchmanBadge,
-        player.hasDutchmanSkill,
-        player.isDutchmanActive,
-        player.dutchmanCooldown,
-        player.dutchmanCooldownProgress,
-        '1'
-      );
-      this.syncSkillIcon(
-        this.barrelSkillBtn,
-        this.barrelRing,
-        this.barrelBadge,
-        player.hasBarrelSkill,
-        false,
-        player.barrelCooldown,
-        player.barrelCooldownProgress,
-        '2'
-      );
-      this.syncSkillIcon(
-        this.mortarSkillBtn,
-        this.mortarRing,
-        this.mortarBadge,
-        player.hasMortarSkill,
-        false,
-        player.mortarCooldown,
-        player.mortarCooldownProgress,
-        '3'
-      );
-      this.syncSkillIcon(
-        this.ghostSkillBtn,
-        this.ghostRing,
-        this.ghostBadge,
-        player.hasGhostMistSkill,
-        player.isGhostMistActive,
-        player.ghostMistCooldown,
-        player.ghostMistCooldownProgress,
-        '4'
-      );
-      this.syncSkillIcon(
-        this.greekSkillBtn,
-        this.greekRing,
-        this.greekBadge,
-        player.hasGreekFireSkill,
-        false,
-        player.greekFireCooldown,
-        player.greekFireCooldownProgress,
-        '5'
-      );
 
       // 5. Real-time ship ranking leaderboard
       this.cachedLeader = this.updateRanking(player, ships);
@@ -1160,15 +1327,22 @@ export class HudController {
     // 6. GPU-composited #1 Man-o'-War skull tracker & online human captain compass pointers
     if (nowMs - this.lastTrackerUpdateMs >= trackerMinGap) {
       this.lastTrackerUpdateMs = nowMs;
-      const leader = this.cachedLeader;
-      this.updateLeaderTracker(player, leader, camera);
-      this.updateHumanTrackers(player, ships, leader, camera);
+      if (player && player.alive) {
+        const leader = this.cachedLeader;
+        this.updateLeaderTracker(player, leader, camera);
+        this.updateHumanTrackers(player, ships, leader, camera);
+      } else {
+        this.leaderTracker.classList.remove('visible');
+        for (let i = 0; i < this.humanTrackers.length; i++) {
+          this.humanTrackers[i].el.classList.remove('visible');
+        }
+      }
     }
   }
 
   private cachedLeader: ShipEntity | null = null;
 
-  private updateRanking(player: ShipEntity, ships: ShipEntity[]): ShipEntity | null {
+  private updateRanking(player: ShipEntity | null, ships: ShipEntity[]): ShipEntity | null {
     const alive = ships.filter((s) => s.alive);
     alive.sort((a, b) => {
       if (b.shipsDefeated !== a.shipsDefeated) return b.shipsDefeated - a.shipsDefeated;
@@ -1185,7 +1359,7 @@ export class HudController {
     }
 
     const isPlayerLeaderNow = leader !== null && leader.isPlayer;
-    if (isPlayerLeaderNow && !this.wasPlayerLeader && player.shipsDefeated > 0) {
+    if (isPlayerLeaderNow && !this.wasPlayerLeader && player && player.shipsDefeated > 0) {
       this.showToast("☠ VOCÊ É O MAN-O'-WAR! (#1 do Ranking)");
     }
     this.wasPlayerLeader = isPlayerLeaderNow;
@@ -1193,13 +1367,13 @@ export class HudController {
     const isCompactMobile = window.innerWidth <= 900 || window.matchMedia('(pointer: coarse)').matches;
     const rankLimit = isCompactMobile ? 5 : TOP_RANK_COUNT;
     const top = alive.slice(0, rankLimit);
-    const playerRankIdx = alive.findIndex((s) => s.id === player.id);
+    const playerRankIdx = player ? alive.findIndex((s) => s.id === player.id) : -1;
 
     let sig = `${rankLimit}|`;
     for (let i = 0; i < top.length; i++) {
       sig += `${top[i].id}:${top[i].shipsDefeated}:${top[i].metrics?.totalCpu ?? 0}|`;
     }
-    if (playerRankIdx >= rankLimit) {
+    if (player && playerRankIdx >= rankLimit) {
       sig += `P${playerRankIdx}:${player.shipsDefeated}:${player.metrics?.totalCpu ?? 0}`;
     }
     if (sig === this.lastRankingSignature) return leader;
@@ -1221,7 +1395,7 @@ export class HudController {
       );
     }
 
-    if (playerRankIdx >= rankLimit && player.alive) {
+    if (player && playerRankIdx >= rankLimit && player.alive) {
       rows.push('<li class="ranking-sep"></li>');
       rows.push(
         `<li class="ranking-row is-player">` +

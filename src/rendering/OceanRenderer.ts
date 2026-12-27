@@ -183,6 +183,7 @@ export class OceanRenderer {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
+        uWaveScale: { value: 1.0 },
         uFocusPos: { value: new THREE.Vector2(0, 0) },
         uScrollA: { value: new THREE.Vector4(0, 0, 0, 0) },
         uScrollB: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -219,6 +220,7 @@ export class OceanRenderer {
         #define MAX_WAKES ${this.maxWakes}
 
         uniform float uTime;
+        uniform float uWaveScale;
         uniform vec2 uFocusPos;
         uniform vec4 uIslands[MAX_ISLANDS];
         uniform int uIslandCount;
@@ -259,15 +261,16 @@ export class OceanRenderer {
 
           // Calm ocean swells smoothly into sheltered tropical coves around islands (18% at shore -> 100% open sea at 34m!)
           // Matches computeIslandWaveShelter() on CPU 1:1 so ships ride exact wave ramps!
-          float shoreCalm = mix(0.18, 1.0, smoothstep(0.0, 34.0, minShore));
+          // Multiplied by uWaveScale (0.0 in Shipyard drydock -> 100% flat calm basin water!)
+          float shoreCalm = mix(0.18, 1.0, smoothstep(0.0, 34.0, minShore)) * uWaveScale;
 
           GerstnerSample gw = evalGerstnerOcean(baseXZ, uTime, shoreCalm, shortFade);
           vec3 displaced = vec3(baseXZ.x + gw.disp.x, gw.disp.y, baseXZ.y + gw.disp.z);
-          vec3 surfNormal = gw.normal;
-          float crestFold = gw.crestFold;
+          vec3 surfNormal = uWaveScale < 0.01 ? vec3(0.0, 1.0, 0.0) : gw.normal;
+          float crestFold = gw.crestFold * uWaveScale;
 
           // Add dynamic aggressive radial blast waves from explosions & skills (100% synced with CPU!)
-          if (uShockCount > 0) {
+          if (uShockCount > 0 && uWaveScale > 0.01) {
             float sx = 0.0;
             float sz = 0.0;
             float shockFoam = 0.0;
@@ -304,7 +307,7 @@ export class OceanRenderer {
           // Persistent world-space curving Kelvin wake trail (matches sampleWakeTrail CPU physics 1:1!)
           // Ships leave a genuine curving V-wake with twin spreading crests + depressed keel trough,
           // and drop ZERO wake while airborne (creating a real gap in the trail during wave jumps!).
-          if (uWakeCount > 0) {
+          if (uWakeCount > 0 && uWaveScale > 0.01) {
             float wsx = 0.0;
             float wsz = 0.0;
             float wakeFoamV = 0.0;
@@ -360,7 +363,7 @@ export class OceanRenderer {
           }
 
           // Realistic parabolic curling bow wave + bow-shoulder displacement for ships moving forward in water (ZERO while airborne!)
-          if (uShipCount > 0) {
+          if (uShipCount > 0 && uWaveScale > 0.01) {
             float bsx = 0.0;
             float bsz = 0.0;
             float bowFoam = 0.0;
@@ -431,6 +434,7 @@ export class OceanRenderer {
         #define MAX_WAKES ${this.maxWakes}
 
         uniform float uTime;
+        uniform float uWaveScale;
         uniform vec4 uScrollA;
         uniform vec4 uScrollB;
         uniform sampler2D uDetailTex;
@@ -490,7 +494,7 @@ export class OceanRenderer {
           #endif
 
           // Blend multi-scale tangent ripple slopes into analytical Gerstner wave normal
-          float detailFade = smoothstep(200.0, 24.0, dist);
+          float detailFade = smoothstep(200.0, 24.0, dist) * mix(0.14, 1.0, uWaveScale);
           vec2 gradMid = (texMid.rg - 0.5) * 2.0;
           vec2 gradCross = (texCross.rg - 0.5) * 2.0;
           #ifdef MOBILE_OCEAN
@@ -507,9 +511,10 @@ export class OceanRenderer {
           waterCol = mix(waterCol, uCrestColor, smoothstep(0.45, 0.96, heightNorm) * 0.78);
           waterCol *= (0.84 + 0.28 * macroPatch);
 
-          // 2. Crystal-clear tropical shallow lagoon water around islands & sea rocks
+          // 2. Crystal-clear tropical shallow lagoon water around islands, sea rocks & sheltered Shipyard dock basin
           float shoreOrganic = vShoreDist + (texMid.a - 0.5) * 1.9 + (texCross.a - 0.5) * 0.9;
-          float shallowMask = 1.0 - smoothstep(-0.2, 13.5, shoreOrganic);
+          float harborBasinShallow = (1.0 - uWaveScale) * (1.0 - smoothstep(10.0, 34.0, length(wXZ))) * 0.65;
+          float shallowMask = max(1.0 - smoothstep(-0.2, 13.5, shoreOrganic), harborBasinShallow);
           float veryShallow = 1.0 - smoothstep(-0.2, 4.2, shoreOrganic);
           waterCol = mix(waterCol, uShallowColor, shallowMask * 0.68);
           waterCol = mix(waterCol, uSandShallowColor, veryShallow * 0.34);
@@ -641,7 +646,7 @@ export class OceanRenderer {
             shipFoam = max(shipFoam, clamp(wakeFoam, 0.0, 1.0));
           }
 
-          float totalFoam = clamp(whitecapMask * 0.78 + streakMask + shoreFoam * 0.88 + shipFoam * 0.82, 0.0, 1.0);
+          float totalFoam = clamp((whitecapMask * 0.78 + streakMask) * uWaveScale + shoreFoam * 0.88 + shipFoam * 0.82 * uWaveScale, 0.0, 1.0);
           vec3 foamShaded = uFoamColor * (0.86 + 0.16 * ndl);
           vec3 finalCol = mix(waterCol, foamShaded, totalFoam * 0.88);
 
@@ -659,6 +664,17 @@ export class OceanRenderer {
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.receiveShadow = !isTouchDevice;
     this.mesh.frustumCulled = false;
+  }
+
+  /** Switches between calm zero-wave sheltered Shipyard harbor water and full open-ocean waves */
+  setFlatCalmMode(flat: boolean): void {
+    this.material.uniforms.uWaveScale.value = flat ? 0.0 : 1.0;
+    if (flat) {
+      this.material.uniforms.uIslandCount.value = 0;
+      this.material.uniforms.uShipCount.value = 0;
+      this.material.uniforms.uShockCount.value = 0;
+      this.material.uniforms.uWakeCount.value = 0;
+    }
   }
 
   update(

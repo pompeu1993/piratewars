@@ -22,10 +22,12 @@ import {
   extractArrayBuffer,
   hashSessionId,
   NET_EVENTS,
+  type BlockDamagePayload,
   type BotWireEntry,
   type CombatPacket,
   type DecodedPlayerState,
   type NetSkillId,
+  type RoundStatePayload,
   type SeaRoomInfo,
 } from './NetProtocol';
 import { getLastRealtimeRttMs, onRealtimeHeartbeat, supabase } from './SupabaseClient';
@@ -59,6 +61,8 @@ export interface MultiplayerCallbacks {
   onRemoteDamageReq: (packet: CombatPacket) => void;
   onRemoteSkillCast: (packet: CombatPacket) => void;
   onRemoteShipSunk: (packet: CombatPacket) => void;
+  onRoundState?: (state: RoundStatePayload) => void;
+  onRemoteBlockDamage?: (payload: BlockDamagePayload) => void;
   onPeerJoined?: (peer: PeerPresenceMeta) => void;
   onPeerLeft?: (peer: PeerPresenceMeta) => void;
   onRemoteHumanSpawned?: (ship: ShipEntity) => void;
@@ -211,6 +215,16 @@ export class MultiplayerManager {
     return this.activePeerHash;
   }
 
+  /** Returns all currently connected human session IDs (local + online peers, including waiting queue!) */
+  getAllHumanSessionIds(): string[] {
+    const out: string[] = [];
+    if (this.activeSessionId) out.push(this.activeSessionId);
+    for (const [sessionKey, peer] of this.peersBySession) {
+      if (peer.identityResolved) out.push(sessionKey);
+    }
+    return out;
+  }
+
   /** Returns all currently spawned, alive remote human captain ships (for proximity spawn & compass) */
   getRemoteHumanShips(): ShipEntity[] {
     const out: ShipEntity[] = [];
@@ -353,6 +367,21 @@ export class MultiplayerManager {
       const payload = (msg as { payload?: HelloPayload } | null)?.payload;
       if (!payload || typeof payload !== 'object') return;
       this.handleHelloBroadcast(payload, ships);
+    });
+
+    // 1c. Authoritative Last-Ship-Standing Round & Waiting Queue state from Sea Host
+    ch.on('broadcast', { event: NET_EVENTS.ROUND_STATE }, (msg) => {
+      const payload = (msg as { payload?: RoundStatePayload } | null)?.payload;
+      if (!payload || typeof payload !== 'object' || typeof payload.roundNumber !== 'number') return;
+      this.callbacks.onRoundState?.(payload);
+    });
+
+    // 1d. Rare structural block-break visual sync so players see exact enemy blocks blasted off!
+    ch.on('broadcast', { event: NET_EVENTS.BLOCK_DAMAGE }, (msg) => {
+      const payload = (msg as { payload?: BlockDamagePayload } | null)?.payload;
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.deadIndices)) return;
+      if (payload.peerHash === this.activePeerHash && payload.entityBotId === 0) return;
+      this.callbacks.onRemoteBlockDamage?.(payload);
     });
 
     // 2. Binary 36-byte remote player state snapshots
@@ -772,6 +801,8 @@ export class MultiplayerManager {
     peer.lastPacketAtMs = nowMs;
 
     if (!peer.ship) {
+      // Do not spawn a phantom ship for a remote player currently in the waiting queue!
+      if (!state.alive) return;
       const ship = new ShipEntity(false, state.x, state.z, state.yaw, state.supplies, {
         name: peer.meta.captainName,
         flag: peer.meta.flag,
@@ -922,11 +953,11 @@ export class MultiplayerManager {
   /**
    * Called every fixed simulation tick:
    * 1. Smoothly interpolates all remote players & remote bots at 60Hz via Cubic Hermite Spline.
-   * 2. Sends local player binary snapshot at adaptive Hz with delta/dead-reckoning compression.
+   * 2. Sends local player binary snapshot at adaptive Hz when local ship is spawned in the round.
    * 3. If Sea Host and peers are online, sends batched binary bot fleet snapshot at 6Hz.
    * 4. Sends lightweight periodic RTT ping probe every 4s & prunes stale disconnected peers.
    */
-  tick(dt: number, playerShip: ShipEntity, ships: ShipEntity[]): void {
+  tick(dt: number, playerShip: ShipEntity | null, ships: ShipEntity[]): void {
     const nowMs = performance.now();
 
     // 1. Apply 60Hz Hermite interpolation to remote human ships + prune stale non-presence peers
@@ -980,33 +1011,35 @@ export class MultiplayerManager {
       return;
     }
 
-    // 4. Adaptive delta-compressed binary player state broadcast
-    this.playerSendAccum += dt;
-    const minInterval = 1 / this.currentSendHz;
-    const idleInterval = 0.28; // ~3.5Hz heartbeat when sailing straight or stationary
+    // 4. Adaptive delta-compressed binary player state broadcast (only when spawned as an active fighter!)
+    if (playerShip) {
+      this.playerSendAccum += dt;
+      const minInterval = 1 / this.currentSendHz;
+      const idleInterval = 0.28; // ~3.5Hz heartbeat when sailing straight or stationary
 
-    const stateChanged =
-      Math.round(playerShip.hp) !== this.lastSentHp ||
-      playerShip.supplies !== this.lastSentSupplies ||
-      playerShip.alive !== this.lastSentAlive ||
-      playerShip.dutchmanPhase !== this.lastSentPhase ||
-      playerShip.isGhostMistActive !== this.lastSentGhost;
+      const stateChanged =
+        Math.round(playerShip.hp) !== this.lastSentHp ||
+        playerShip.supplies !== this.lastSentSupplies ||
+        playerShip.alive !== this.lastSentAlive ||
+        playerShip.dutchmanPhase !== this.lastSentPhase ||
+        playerShip.isGhostMistActive !== this.lastSentGhost;
 
-    const elapsedSinceLastSec = (nowMs - this.lastSentMs) * 0.001;
-    const predX = this.lastSentX + this.lastSentVx * elapsedSinceLastSec;
-    const predZ = this.lastSentZ + this.lastSentVz * elapsedSinceLastSec;
-    const driftSq = (playerShip.x - predX) ** 2 + (playerShip.z - predZ) ** 2;
-    const yawDiff = Math.abs(
-      Math.atan2(Math.sin(playerShip.yaw - this.lastSentYaw), Math.cos(playerShip.yaw - this.lastSentYaw))
-    );
+      const elapsedSinceLastSec = (nowMs - this.lastSentMs) * 0.001;
+      const predX = this.lastSentX + this.lastSentVx * elapsedSinceLastSec;
+      const predZ = this.lastSentZ + this.lastSentVz * elapsedSinceLastSec;
+      const driftSq = (playerShip.x - predX) ** 2 + (playerShip.z - predZ) ** 2;
+      const yawDiff = Math.abs(
+        Math.atan2(Math.sin(playerShip.yaw - this.lastSentYaw), Math.cos(playerShip.yaw - this.lastSentYaw))
+      );
 
-    const needsUrgentSend = stateChanged && this.playerSendAccum >= 0.035;
-    const needsMotionSend = (driftSq > 0.14 || yawDiff > 0.04) && this.playerSendAccum >= minInterval;
-    const needsKeepalive = this.playerSendAccum >= idleInterval;
+      const needsUrgentSend = stateChanged && this.playerSendAccum >= 0.035;
+      const needsMotionSend = (driftSq > 0.14 || yawDiff > 0.04) && this.playerSendAccum >= minInterval;
+      const needsKeepalive = this.playerSendAccum >= idleInterval;
 
-    if (needsUrgentSend || needsMotionSend || needsKeepalive) {
-      this.playerSendAccum = 0;
-      this.sendLocalPlayerState(playerShip, nowMs);
+      if (needsUrgentSend || needsMotionSend || needsKeepalive) {
+        this.playerSendAccum = 0;
+        this.sendLocalPlayerState(playerShip, nowMs);
+      }
     }
 
     // 5. Sea Host broadcasts batched AI bot fleet in ONE binary frame at 6 Hz
@@ -1099,7 +1132,7 @@ export class MultiplayerManager {
     });
   }
 
-  private sendHostBotBatch(playerShip: ShipEntity, ships: ShipEntity[]): void {
+  private sendHostBotBatch(playerShip: ShipEntity | null, ships: ShipEntity[]): void {
     if (!this.channel || !this.connected) return;
 
     const entries: BotWireEntry[] = [];
@@ -1107,7 +1140,9 @@ export class MultiplayerManager {
       const s = ships[i];
       if (s.isPlayer || s.isRemotePlayer || !s.alive || s.netBotId <= 0) continue;
 
-      let nearAnyHuman = Math.hypot(s.x - playerShip.x, s.z - playerShip.z) <= REMOTE_INTEREST_RADIUS;
+      let nearAnyHuman = playerShip
+        ? Math.hypot(s.x - playerShip.x, s.z - playerShip.z) <= REMOTE_INTEREST_RADIUS
+        : Math.hypot(s.x, s.z) <= REMOTE_INTEREST_RADIUS;
       if (!nearAnyHuman) {
         for (const peer of this.peersBySession.values()) {
           if (peer.ship && Math.hypot(s.x - peer.ship.x, s.z - peer.ship.z) <= REMOTE_INTEREST_RADIUS) {
@@ -1147,6 +1182,47 @@ export class MultiplayerManager {
   }
 
   // --- Instant Binary Combat & Skill Broadcasts ---
+
+  broadcastRoundState(state: RoundStatePayload): void {
+    if (!this.connected || !this.channel || this.peersBySession.size === 0) return;
+    void this.channel.send({
+      type: 'broadcast',
+      event: NET_EVENTS.ROUND_STATE,
+      payload: state,
+    });
+  }
+
+  broadcastBlockDamage(ship: ShipEntity): void {
+    if (!this.connected || !this.channel || this.peersBySession.size === 0) return;
+    const payload: BlockDamagePayload = {
+      peerHash: ship.isPlayer ? this.activePeerHash : ship.isRemotePlayer ? ship.remotePeerHash : 0,
+      entityBotId: !ship.isPlayer && !ship.isRemotePlayer ? ship.netBotId : 0,
+      deadIndices: ship.getDeadBlockIndices(),
+    };
+    void this.channel.send({
+      type: 'broadcast',
+      event: NET_EVENTS.BLOCK_DAMAGE,
+      payload,
+    });
+  }
+
+  /** Removes all cached remote ship/bot references cleanly when a brand-new round launches */
+  resetRoundEntities(ships: ShipEntity[]): void {
+    for (const peer of this.peersBySession.values()) {
+      if (peer.ship) {
+        const idx = ships.indexOf(peer.ship);
+        if (idx !== -1) ships.splice(idx, 1);
+        peer.ship = null;
+      }
+    }
+    for (const entry of this.remoteBots.values()) {
+      const idx = ships.indexOf(entry.ship);
+      if (idx !== -1) ships.splice(idx, 1);
+    }
+    this.remoteBots.clear();
+    this.lastBotSeqReceived = -1;
+    this.lastSentHp = -1;
+  }
 
   broadcastCannonFire(ship: ShipEntity): void {
     if (!this.connected || !this.channel || this.peersBySession.size === 0) return;

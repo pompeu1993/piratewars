@@ -28,6 +28,19 @@ export interface OceanShockwave {
 }
 
 const activeShockwaves: OceanShockwave[] = [];
+let flatOceanMode = false;
+
+/** Enables completely flat, wave-free sheltered harbor water (used inside the 3D Shipyard!) */
+export function setFlatOceanMode(flat: boolean): void {
+  flatOceanMode = flat;
+  if (flat) {
+    activeShockwaves.length = 0;
+  }
+}
+
+export function isFlatOceanMode(): boolean {
+  return flatOceanMode;
+}
 
 /**
  * Spawns an UNBOUNDED physical + visual extravagant ocean shockwave ring from an explosion, skill, or cannon impact!
@@ -588,6 +601,7 @@ export function getWaveHeight(
   time: number,
   colliders?: readonly IslandCollider[]
 ): number {
+  if (flatOceanMode) return 0;
   const t = wrapOceanTime(time);
   const shelter = computeIslandWaveShelter(x, z, colliders);
 
@@ -621,6 +635,9 @@ export function sampleWave(
   time: number,
   colliders?: readonly IslandCollider[]
 ): WaveSample {
+  if (flatOceanMode) {
+    return { height: 0, slopeX: 0, slopeZ: 0, velY: 0, shelter: 0 };
+  }
   const t = wrapOceanTime(time);
   const shelter = computeIslandWaveShelter(x, z, colliders);
 

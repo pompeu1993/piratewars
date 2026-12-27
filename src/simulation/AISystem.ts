@@ -215,6 +215,95 @@ export class AISystem {
     }
   }
 
+  /** Spawns a Last-Ship-Standing round fleet of modular faction bots cleanly spaced around the arena ring */
+  spawnRoundFleet(
+    centerX: number,
+    centerZ: number,
+    ships: ShipEntity[],
+    colliders: IslandCollider[],
+    botCount: number
+  ): void {
+    this.reset();
+    const count = Math.max(0, Math.min(14, botCount));
+    for (let i = 0; i < count; i++) {
+      let placedX = centerX;
+      let placedZ = centerZ;
+      let placedYaw = 0;
+      let placed = false;
+
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const angle = (i / Math.max(1, count)) * Math.PI * 2 + (Math.random() - 0.5) * 0.45 + attempt * 0.35;
+        const dist = 56 + Math.random() * 58;
+        const x = centerX + Math.sin(angle) * dist;
+        const z = centerZ + Math.cos(angle) * dist;
+        if (this.isBlocked(x, z, 11, colliders)) continue;
+
+        let tooClose = false;
+        for (let j = 0; j < ships.length; j++) {
+          if (Math.hypot(x - ships[j].x, z - ships[j].z) < 34) {
+            tooClose = true;
+            break;
+          }
+        }
+        if (tooClose) continue;
+
+        placedX = x;
+        placedZ = z;
+        placedYaw = Math.atan2(centerX - x, centerZ - z) + (Math.random() - 0.5) * 0.6;
+        placed = true;
+        break;
+      }
+
+      if (!placed) continue;
+
+      const identity = this.allocateUniqueIdentity(ships);
+      const roll = Math.random();
+      const presetSupplies = roll < 0.45 ? 0 : roll < 0.8 ? 8 : 20;
+      const enemy = new ShipEntity(false, placedX, placedZ, placedYaw, presetSupplies, identity);
+      enemy.netBotId = this.nextNetBotId++;
+      enemy.netNameIdx = identity.nameIdx;
+      enemy.aiWaypointX = centerX + (Math.random() - 0.5) * 75;
+      enemy.aiWaypointZ = centerZ + (Math.random() - 0.5) * 75;
+      ships.push(enemy);
+    }
+  }
+
+  /**
+   * Drives AI ships in a Last-Ship-Standing round:
+   * - ZERO mid-round respawns or reinforcements (dead ships stay eliminated until the next round!)
+   * - Soft battle-arena leash keeps surviving ships hunting each other so every round finishes decisively.
+   */
+  updateRound(
+    dt: number,
+    arenaCenterX: number,
+    arenaCenterZ: number,
+    ships: ShipEntity[],
+    colliders: IslandCollider[],
+    whirlpools: readonly WhirlpoolHazard[]
+  ): void {
+    // 1. Clean up only fully sunk AI wrecks (never despawn alive round fighters!)
+    for (let i = ships.length - 1; i >= 0; i--) {
+      const s = ships[i];
+      if (s.isPlayer || s.isRemotePlayer || s.isRemoteControlled) continue;
+      if (!s.alive && s.sinkProgress >= 1) {
+        ships.splice(i, 1);
+      }
+    }
+
+    // 2. Drive surviving local AI ships with arena-wide hunting & soft 135m ring containment
+    for (const ship of ships) {
+      if (ship.isPlayer || ship.isRemotePlayer || ship.isRemoteControlled || !ship.alive) continue;
+      this.driveShip(ship, ships, [], dt, colliders, whirlpools);
+      const distFromCenter = Math.hypot(ship.x - arenaCenterX, ship.z - arenaCenterZ);
+      if (distFromCenter > 135) {
+        const pullYaw = Math.atan2(arenaCenterX - ship.x, arenaCenterZ - ship.z);
+        const diff = normalizeAngle(pullYaw - ship.yaw);
+        ship.inputSteer = Math.max(-1, Math.min(1, diff * 2.2));
+        ship.inputThrottle = 0.95;
+      }
+    }
+  }
+
   update(
     dt: number,
     player: ShipEntity,
@@ -304,7 +393,7 @@ export class AISystem {
   }
 
   private selectTarget(ship: ShipEntity, ships: ShipEntity[]): ShipEntity | null {
-    const aggroRange = 80 + ship.stats.effectiveLength * 2.8;
+    const aggroRange = 220 + ship.stats.effectiveLength * 2.8;
     let bestTarget: ShipEntity | null = null;
     let bestScore = Infinity;
 
