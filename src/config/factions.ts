@@ -11,6 +11,16 @@ export type PartId =
   | 'prow_wood'
   | 'sail_basic'
   | 'cannon_light'
+  // Faction Captain Helms (determine ship CPU capacity & built-in faction skills!)
+  | 'helm_corsair_raider'
+  | 'helm_corsair_tempest'
+  | 'helm_corsair_sovereign'
+  | 'helm_imperial_guard'
+  | 'helm_imperial_admiral'
+  | 'helm_imperial_dreadnought'
+  | 'helm_cursed_wraith'
+  | 'helm_cursed_alchemist'
+  | 'helm_cursed_abyss'
   // Corsairs Tech Tree
   | 'hull_light'
   | 'sail_corsair'
@@ -73,12 +83,18 @@ export interface PartSpec {
   ramDamageBonus?: number;
   cannon?: CannonBlockSpec;
   skill?: SkillModuleKey;
+  /** True for all Captain's Helm cores (max 1 per ship; defines CPU budget & built-in skills!) */
+  isHelm?: boolean;
+  /** Maximum ship CPU budget provided by this Captain's Helm */
+  cpuCapacity?: number;
+  /** Faction skill(s) granted automatically while this Helm is mounted intact */
+  grantedSkills?: SkillModuleKey[];
 }
 
 export interface FactionTechNode {
   partId: PartId;
   tier: 1 | 2 | 3 | 4;
-  lane: 0 | 1 | 2; // Visual branch column in Tech Tree (0=Casco/Proa, 1=Velas/Movimento, 2=Armas/Módulos)
+  lane: 0 | 1 | 2 | 3; // 0=Casco/Proa, 1=Velas/Movimento, 2=Armas/Módulos, 3=Lemes do Capitão (CPU & Skills)
   requires: PartId[];
   unlockGold: number;
   unlockXp: number;
@@ -112,19 +128,193 @@ export const STARTER_PART_IDS: readonly PartId[] = [
 ];
 
 export const PARTS_CATALOG: Record<PartId, PartSpec> = {
-  // ---- TIER 1 STARTERS ----
+  // ---- TIER 1 STARTER & FACTION CAPTAIN HELMS (Define Ship CPU Capacity & Built-in Skills!) ----
   core_helm: {
     id: 'core_helm',
-    name: 'Leme do Capitão',
-    shortDesc: 'Núcleo vital do navio. Se for destruído, o navio afunda!',
+    name: 'Leme de Madeira',
+    shortDesc: 'Leme básico com o Capitão apoiado. Fornece 145 CPU. Se for destruído, o navio inteiro se despedaça!',
     category: 'core',
     tier: 1,
-    hp: 190,
+    hp: 210,
     mass: 1.4,
-    cpu: 10,
-    color: '#c9973e',
+    cpu: 0,
+    cpuCapacity: 145,
+    isHelm: true,
+    color: '#8c5a32',
     accentColor: '#ffd54f',
     icon: '☸',
+    directional: true,
+    maxPerShip: 1,
+  },
+  // Corsairs Faction Helms
+  helm_corsair_raider: {
+    id: 'helm_corsair_raider',
+    name: 'Leme Saqueador',
+    shortDesc: 'Leme Corsário ágil: 245 CPU + Skill Barris de Bombas (Tecla 2) inclusa!',
+    category: 'core',
+    tier: 2,
+    hp: 290,
+    mass: 1.5,
+    cpu: 0,
+    cpuCapacity: 245,
+    isHelm: true,
+    grantedSkills: ['barrel'],
+    accelBonus: 0.45,
+    turnBonus: 0.1,
+    color: '#9e5c34',
+    accentColor: '#00e5c3',
+    icon: '☸',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_corsair_tempest: {
+    id: 'helm_corsair_tempest',
+    name: 'Leme da Tempestade',
+    shortDesc: 'Leme avançado Corsário: 390 CPU + Barris de Bombas e Holandês Voador!',
+    category: 'core',
+    tier: 3,
+    hp: 380,
+    mass: 1.7,
+    cpu: 0,
+    cpuCapacity: 390,
+    isHelm: true,
+    grantedSkills: ['barrel', 'dutchman'],
+    accelBonus: 0.9,
+    turnBonus: 0.16,
+    color: '#0f766e',
+    accentColor: '#ffd54f',
+    icon: '⚓',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_corsair_sovereign: {
+    id: 'helm_corsair_sovereign',
+    name: 'Leme Soberano',
+    shortDesc: 'Leme ápice dos Corsários: 580 CPU, bônus de manobra + Barris e Holandês Voador!',
+    category: 'core',
+    tier: 4,
+    hp: 500,
+    mass: 1.9,
+    cpu: 0,
+    cpuCapacity: 580,
+    isHelm: true,
+    grantedSkills: ['barrel', 'dutchman'],
+    accelBonus: 1.6,
+    turnBonus: 0.24,
+    color: '#b45309',
+    accentColor: '#2dd4bf',
+    icon: '👑',
+    directional: true,
+    maxPerShip: 1,
+  },
+  // Imperial Armada Faction Helms
+  helm_imperial_guard: {
+    id: 'helm_imperial_guard',
+    name: 'Leme Guarda Real',
+    shortDesc: 'Leme reforçado Imperial: 260 CPU + Skill Barris de Bombas (Tecla 2) inclusa!',
+    category: 'core',
+    tier: 2,
+    hp: 360,
+    mass: 2.0,
+    cpu: 0,
+    cpuCapacity: 260,
+    isHelm: true,
+    grantedSkills: ['barrel'],
+    color: '#475569',
+    accentColor: '#60a5fa',
+    icon: '☸',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_imperial_admiral: {
+    id: 'helm_imperial_admiral',
+    name: 'Leme do Almirante',
+    shortDesc: 'Ponte blindada Imperial: 430 CPU + Barris de Bombas e Morteiros (Tecla 3)!',
+    category: 'core',
+    tier: 3,
+    hp: 500,
+    mass: 2.5,
+    cpu: 0,
+    cpuCapacity: 430,
+    isHelm: true,
+    grantedSkills: ['barrel', 'mortar'],
+    color: '#1e3a5f',
+    accentColor: '#f59e0b',
+    icon: '⚜️',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_imperial_dreadnought: {
+    id: 'helm_imperial_dreadnought',
+    name: 'Leme Encouraçado',
+    shortDesc: 'Cidadela suprema Imperial: 640 CPU, casco ultra-resistente + Barris e Morteiros!',
+    category: 'core',
+    tier: 4,
+    hp: 680,
+    mass: 3.1,
+    cpu: 0,
+    cpuCapacity: 640,
+    isHelm: true,
+    grantedSkills: ['barrel', 'mortar'],
+    color: '#1e293b',
+    accentColor: '#fbbf24',
+    icon: '🏰',
+    directional: true,
+    maxPerShip: 1,
+  },
+  // Cursed Fleet Faction Helms
+  helm_cursed_wraith: {
+    id: 'helm_cursed_wraith',
+    name: 'Leme Espectral',
+    shortDesc: 'Leme assombrado: 250 CPU + Skill Névoa Fantasma (Tecla 4) inclusa!',
+    category: 'core',
+    tier: 2,
+    hp: 300,
+    mass: 1.5,
+    cpu: 0,
+    cpuCapacity: 250,
+    isHelm: true,
+    grantedSkills: ['ghost'],
+    color: '#1f2937',
+    accentColor: '#34d399',
+    icon: '☸',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_cursed_alchemist: {
+    id: 'helm_cursed_alchemist',
+    name: 'Leme Fogo Abissal',
+    shortDesc: 'Leme alquímico da Frota Amaldiçoada: 410 CPU + Névoa Fantasma e Fogo Grego!',
+    category: 'core',
+    tier: 3,
+    hp: 420,
+    mass: 1.8,
+    cpu: 0,
+    cpuCapacity: 410,
+    isHelm: true,
+    grantedSkills: ['ghost', 'greek'],
+    color: '#1e1b4b',
+    accentColor: '#22c55e',
+    icon: '☠️',
+    directional: true,
+    maxPerShip: 1,
+  },
+  helm_cursed_abyss: {
+    id: 'helm_cursed_abyss',
+    name: 'Leme do Holandês',
+    shortDesc: 'Leme lendário abissal: 610 CPU + Névoa, Fogo Grego e Holandês Voador!',
+    category: 'core',
+    tier: 4,
+    hp: 560,
+    mass: 2.1,
+    cpu: 0,
+    cpuCapacity: 610,
+    isHelm: true,
+    grantedSkills: ['ghost', 'greek', 'dutchman'],
+    color: '#0f172a',
+    accentColor: '#c084fc',
+    icon: '🌊',
+    directional: true,
     maxPerShip: 1,
   },
   hull_wood: {
@@ -706,6 +896,11 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.0,
     fireRateMult: 1.12,
     techTree: [
+      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
+      { partId: 'helm_corsair_raider', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
+      { partId: 'helm_corsair_tempest', tier: 3, lane: 3, requires: ['helm_corsair_raider'], unlockGold: 210, unlockXp: 130 },
+      { partId: 'helm_corsair_sovereign', tier: 4, lane: 3, requires: ['helm_corsair_tempest'], unlockGold: 380, unlockXp: 280 },
       // Tier 1 (Starter)
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -741,6 +936,11 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.05,
     fireRateMult: 0.98,
     techTree: [
+      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
+      { partId: 'helm_imperial_guard', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
+      { partId: 'helm_imperial_admiral', tier: 3, lane: 3, requires: ['helm_imperial_guard'], unlockGold: 220, unlockXp: 135 },
+      { partId: 'helm_imperial_dreadnought', tier: 4, lane: 3, requires: ['helm_imperial_admiral'], unlockGold: 400, unlockXp: 300 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -776,6 +976,11 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.25,
     fireRateMult: 1.02,
     techTree: [
+      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
+      { partId: 'helm_cursed_wraith', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
+      { partId: 'helm_cursed_alchemist', tier: 3, lane: 3, requires: ['helm_cursed_wraith'], unlockGold: 215, unlockXp: 135 },
+      { partId: 'helm_cursed_abyss', tier: 4, lane: 3, requires: ['helm_cursed_alchemist'], unlockGold: 390, unlockXp: 290 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -809,6 +1014,48 @@ export function isFactionId(v: unknown): v is FactionId {
 export function isPartId(v: unknown): v is PartId {
   return typeof v === 'string' && Object.prototype.hasOwnProperty.call(PARTS_CATALOG, v);
 }
+
+/** True when a PartId is any Captain's Helm core (starter or faction upgrade) */
+export function isHelmPart(partId: PartId): boolean {
+  return Boolean(PARTS_CATALOG[partId]?.isHelm);
+}
+
+/** Returns the CPU capacity granted by the mounted Captain's Helm (0 if ship has no helm!) */
+export function getHelmCpuCapacity(
+  blocks: ReadonlyArray<{ partId: PartId; alive?: boolean }>
+): number {
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.alive === false) continue;
+    const spec = PARTS_CATALOG[b.partId];
+    if (spec?.isHelm) {
+      return spec.cpuCapacity ?? 145;
+    }
+  }
+  return 0;
+}
+
+/** Collects every skill unlocked through either standalone skill modules OR unlocked Faction Helms! */
+export function getUnlockedSkillKeys(unlocked: readonly PartId[]): Set<SkillModuleKey> {
+  const out = new Set<SkillModuleKey>();
+  for (let i = 0; i < unlocked.length; i++) {
+    const spec = PARTS_CATALOG[unlocked[i]];
+    if (!spec) continue;
+    if (spec.skill) out.add(spec.skill);
+    if (spec.grantedSkills) {
+      for (const sk of spec.grantedSkills) out.add(sk);
+    }
+  }
+  return out;
+}
+
+export const SKILL_SHORT_BADGES: Record<SkillModuleKey, { icon: string; name: string; key: string }> = {
+  dutchman: { icon: '🌊', name: 'Holandês', key: '1' },
+  barrel: { icon: '💣', name: 'Barris', key: '2' },
+  mortar: { icon: '🎯', name: 'Morteiros', key: '3' },
+  ghost: { icon: '👻', name: 'Névoa', key: '4' },
+  greek: { icon: '🔥', name: 'Fogo Grego', key: '5' },
+};
 
 /** Computes captain's Faction Rank & allowed Ship CPU Budget from cumulative Faction XP */
 export function computeFactionRank(factionXp: number): {

@@ -1,5 +1,5 @@
 import { type ShipStats } from '../config/balance';
-import { FACTIONS, PARTS_CATALOG, type FactionId, type PartId } from '../config/factions';
+import { FACTIONS, isHelmPart, PARTS_CATALOG, type FactionId, type PartId } from '../config/factions';
 import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
 import {
   blockKey,
@@ -299,8 +299,10 @@ export class ShipEntity {
   }
 
   /** Replaces this ship's modular voxel blueprint and resets all blocks to 100% intact HP */
-  setBlueprint(bp: ShipBlueprint): void {
-    const clean = sanitizeShipBlueprint(bp, bp.faction);
+  setBlueprint(bp: ShipBlueprint, rawPreview = false): void {
+    const clean = rawPreview
+      ? { faction: bp.faction, blocks: bp.blocks.map((b) => ({ ...b })) }
+      : sanitizeShipBlueprint(bp, bp.faction);
     this.faction = clean.faction;
     this.blueprint = clean;
     this.blueprintVersion++;
@@ -536,7 +538,7 @@ export class ShipEntity {
         b.hp = 0;
         b.alive = false;
         anyBlockDestroyed = true;
-        if (b.partId === 'core_helm') coreDestroyed = true;
+        if (isHelmPart(b.partId)) coreDestroyed = true;
         pushDestroyed(b, false);
       }
     }
@@ -565,7 +567,7 @@ export class ShipEntity {
           nb.hp = 0;
           nb.alive = false;
           anyBlockDestroyed = true;
-          if (nb.partId === 'core_helm') coreDestroyed = true;
+          if (isHelmPart(nb.partId)) coreDestroyed = true;
           pushDestroyed(nb, false);
         }
       }
@@ -573,9 +575,19 @@ export class ShipEntity {
 
     this.hitFlash = 1.0;
 
-    // Robocraft 6-neighbor BFS connectivity check from Captain Core at (0,0,0)!
-    // Any surviving sails/cannons/wings cut off from the Core snap right off into the sea!
-    if (anyBlockDestroyed && !coreDestroyed) {
+    // Classic Robocraft / Crossout rule: destroying the Captain's Helm shatters the ENTIRE ship!
+    const coreAlive = !coreDestroyed && this.blocks.some((b) => b.alive && isHelmPart(b.partId));
+    if (!coreAlive) {
+      for (let i = 0; i < this.blocks.length; i++) {
+        const b = this.blocks[i];
+        if (!b.alive) continue;
+        b.alive = false;
+        b.hp = 0;
+        pushDestroyed(b, true);
+      }
+    } else if (anyBlockDestroyed) {
+      // 6-neighbor BFS connectivity check from the mounted Captain's Helm!
+      // Any surviving sails/cannons/wings cut off from the Helm snap right off into the sea!
       const connected = computeConnectedKeys(this.blocks);
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
@@ -590,9 +602,7 @@ export class ShipEntity {
 
     this.recomputeModularStats(false);
 
-    // Classic Robocraft / Crossout rule: ship ONLY loses when the Captain Core (core_helm) is destroyed!
-    const coreAlive = this.blocks.some((b) => b.alive && b.partId === 'core_helm');
-    const sunk = coreDestroyed || !coreAlive;
+    const sunk = !coreAlive;
     if (sunk) {
       this.hp = 0;
       this.alive = false;

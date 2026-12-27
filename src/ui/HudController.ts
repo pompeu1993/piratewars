@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { computeFactionRank, FACTIONS, type PartId } from '../config/factions';
+import { computeFactionRank, FACTIONS, getUnlockedSkillKeys, type PartId } from '../config/factions';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
@@ -1243,12 +1243,13 @@ export class HudController {
         this.grimoireBtn.classList.toggle('can-afford', totalGold >= 50);
         this.grimoireGoldText.textContent = `🪙 ${totalGold} Gold · ⭐ +${player.factionXp} XP`;
 
-        const unlocked = new Set<PartId>(this.currentProfile?.unlocked_techs[player.faction] ?? []);
-        const techBarrel = unlocked.has('skill_barrel') || player.hasBarrelSkill;
-        const techDutchman = unlocked.has('skill_dutchman') || player.hasDutchmanSkill;
-        const techGhost = unlocked.has('skill_ghost') || player.hasGhostMistSkill;
-        const techGreek = unlocked.has('skill_greek') || player.hasGreekFireSkill;
-        const techMortar = unlocked.has('skill_mortar') || player.hasMortarSkill;
+        const unlocked: PartId[] = this.currentProfile?.unlocked_techs[player.faction] ?? [];
+        const unlockedSkills = getUnlockedSkillKeys(unlocked);
+        const techBarrel = unlockedSkills.has('barrel') || player.hasBarrelSkill;
+        const techDutchman = unlockedSkills.has('dutchman') || player.hasDutchmanSkill;
+        const techGhost = unlockedSkills.has('ghost') || player.hasGhostMistSkill;
+        const techGreek = unlockedSkills.has('greek') || player.hasGreekFireSkill;
+        const techMortar = unlockedSkills.has('mortar') || player.hasMortarSkill;
 
         if (this.grimoireOpen) {
           let shownSkills = 0;

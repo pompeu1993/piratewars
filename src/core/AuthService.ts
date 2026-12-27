@@ -1,7 +1,6 @@
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import {
   canUnlockTechNode,
-  computeFactionRank,
   getDefaultFactionXpMap,
   getDefaultUnlockedTechsMap,
   isFactionId,
@@ -14,6 +13,7 @@ import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGene
 import {
   createStarterBlueprint,
   sanitizeShipBlueprint,
+  validateShipBlueprint,
   type ShipBlueprint,
 } from './ShipBlueprint';
 import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
@@ -67,16 +67,14 @@ const PROFILE_SELECT_COLS =
 
 function sanitizeBlueprintsMap(
   raw: unknown,
-  unlocked: Record<FactionId, PartId[]>,
-  factionXp: Record<FactionId, number>
+  unlocked: Record<FactionId, PartId[]>
 ): Partial<Record<FactionId, ShipBlueprint>> {
   const out: Partial<Record<FactionId, ShipBlueprint>> = {};
   if (!raw || typeof raw !== 'object') return out;
   const o = raw as Record<string, unknown>;
   for (const id of ['corsairs', 'imperial', 'cursed'] as FactionId[]) {
     if (o[id]) {
-      const rankInfo = computeFactionRank(factionXp[id]);
-      out[id] = sanitizeShipBlueprint(o[id], id, unlocked[id], rankInfo.maxCpu);
+      out[id] = sanitizeShipBlueprint(o[id], id, unlocked[id]);
     }
   }
   return out;
@@ -84,9 +82,8 @@ function sanitizeBlueprintsMap(
 
 export function getActiveBlueprintForProfile(profile: CaptainProfile, faction = profile.faction_id): ShipBlueprint {
   const saved = profile.ship_blueprints[faction];
-  if (saved && saved.blocks.length >= 2) {
-    const rankInfo = computeFactionRank(profile.faction_xp[faction] ?? 0);
-    return sanitizeShipBlueprint(saved, faction, profile.unlocked_techs[faction], rankInfo.maxCpu);
+  if (saved && saved.blocks.length >= 1) {
+    return sanitizeShipBlueprint(saved, faction, profile.unlocked_techs[faction]);
   }
   return createStarterBlueprint(faction);
 }
@@ -95,7 +92,7 @@ function mapRow(row: ProfileRow): CaptainProfile {
   const faction_id: FactionId = isFactionId(row.faction_id) ? row.faction_id : 'corsairs';
   const faction_xp = sanitizeFactionXpMap(row.faction_xp);
   const unlocked_techs = sanitizeUnlockedTechsMap(row.unlocked_techs);
-  const ship_blueprints = sanitizeBlueprintsMap(row.ship_blueprints, unlocked_techs, faction_xp);
+  const ship_blueprints = sanitizeBlueprintsMap(row.ship_blueprints, unlocked_techs);
   const goldRaw = Number(row.gold_bank);
 
   return {
@@ -276,14 +273,20 @@ export class AuthService {
     const nextFaction: FactionId = factionId ?? profile.faction_id;
     const safeFlag = sanitizeShipFlag(flagConfig);
     const safeShip = sanitizeShipStyle(shipConfig);
-    const rankInfo = computeFactionRank(profile.faction_xp[nextFaction] ?? 0);
     const nextBlueprints: Partial<Record<FactionId, ShipBlueprint>> = { ...profile.ship_blueprints };
     if (blueprint) {
+      const check = validateShipBlueprint(blueprint, profile.unlocked_techs[nextFaction]);
+      if (!check.valid) {
+        return {
+          ok: false,
+          profile,
+          message: check.reason ?? 'Navio inválido: verifique o Leme do Capitão e a CPU.',
+        };
+      }
       nextBlueprints[nextFaction] = sanitizeShipBlueprint(
         blueprint,
         nextFaction,
-        profile.unlocked_techs[nextFaction],
-        rankInfo.maxCpu
+        profile.unlocked_techs[nextFaction]
       );
     }
 

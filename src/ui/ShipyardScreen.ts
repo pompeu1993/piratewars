@@ -4,7 +4,10 @@ import {
   FACTION_LIST,
   FACTIONS,
   getFactionPartList,
+  getHelmCpuCapacity,
+  isHelmPart,
   PARTS_CATALOG,
+  SKILL_SHORT_BADGES,
   type FactionId,
   type PartCategory,
   type PartId,
@@ -30,6 +33,7 @@ import {
   createStarterBlueprint,
   rotateFacing,
   sanitizeShipBlueprint,
+  validateShipBlueprint,
   type BlockFacing,
   type ShipBlueprint,
 } from '../core/ShipBlueprint';
@@ -92,6 +96,7 @@ const FACING_ARROWS: Record<BlockFacing, string> = {
 };
 
 const CATEGORY_ORDER: Array<{ key: PartCategory; label: string }> = [
+  { key: 'core', label: '☸ Leme do Capitão (Máx. 1 · CPU)' },
   { key: 'hull', label: 'Casco & Blindagem' },
   { key: 'sail', label: 'Velas & Propulsão' },
   { key: 'weapon', label: 'Canhões & Aríetes' },
@@ -143,6 +148,7 @@ export class ShipyardScreen {
   private readonly flagEmblemRow: HTMLDivElement;
 
   private readonly statusBanner: HTMLDivElement;
+  private readonly invalidShipBanner: HTMLDivElement;
   private readonly sailBtn: HTMLButtonElement;
 
   private profile: CaptainProfile | null = null;
@@ -187,10 +193,10 @@ export class ShipyardScreen {
           <div class="shipyard-economy-strip">
             <span class="shipyard-econ-pill gold" data-el="goldPill">🪙 80 Gold</span>
             <span class="shipyard-econ-pill xp" data-el="xpPill">⭐ 30 XP · Pat. 1</span>
-            <div class="shipyard-cpu-box" title="Capacidade de blocos (CPU) do navio — sobe com XP da Facção">
-              <span data-el="cpuText">64 / 135 CPU</span>
+            <div class="shipyard-cpu-box" title="Capacidade de blocos (CPU) definida pelo Leme do Capitão montado no navio — evolua o Leme na Tech Tree!">
+              <span data-el="cpuText">58 / 145 CPU</span>
               <div class="shipyard-cpu-track">
-                <div class="shipyard-cpu-fill" data-el="cpuFill" style="width:45%"></div>
+                <div class="shipyard-cpu-fill" data-el="cpuFill" style="width:40%"></div>
               </div>
             </div>
           </div>
@@ -280,6 +286,7 @@ export class ShipyardScreen {
           </div>
         </div>
 
+        <div class="shipyard-invalid-banner hidden" data-el="invalidShipBanner" role="alert"></div>
         <div class="auth-status hidden" data-el="statusBanner" role="alert"></div>
 
         <div class="shipyard-actions">
@@ -352,6 +359,7 @@ export class ShipyardScreen {
     this.flagPatternRow = q('flagPatternRow');
     this.flagEmblemRow = q('flagEmblemRow');
 
+    this.invalidShipBanner = q('invalidShipBanner');
     this.statusBanner = q('statusBanner');
     this.sailBtn = q('sailBtn');
 
@@ -617,19 +625,20 @@ export class ShipyardScreen {
   }
 
   getCurrentMaxCpu(): number {
-    if (!this.profile) return 135;
-    return computeFactionRank(this.profile.faction_xp[this.faction] ?? 0).maxCpu;
+    return getHelmCpuCapacity(this.blueprint.blocks);
   }
 
   private renderPartsPalette(): void {
     if (!this.profile) return;
     const unlocked = new Set<PartId>(this.profile.unlocked_techs[this.faction] ?? []);
-    const factionParts = getFactionPartList(this.faction).filter((id) => id !== 'core_helm');
+    const factionParts = getFactionPartList(this.faction);
 
-    // Count currently placed pieces per partId
+    // Count currently placed pieces per partId + total mounted Helms (max 1 across all helm types!)
     const usedCounts = new Map<PartId, number>();
+    let totalHelmsMounted = 0;
     for (const b of this.blueprint.blocks) {
       usedCounts.set(b.partId, (usedCounts.get(b.partId) ?? 0) + 1);
+      if (isHelmPart(b.partId)) totalHelmsMounted++;
     }
 
     this.partsContainer.innerHTML = '';
@@ -655,28 +664,45 @@ export class ShipyardScreen {
 
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `builder-part-card${this.selectedPart === pid && this.toolMode === 'build' ? ' selected' : ''}${!isUnlocked ? ' locked' : ''}`;
+        btn.className = `builder-part-card${spec.isHelm ? ' helm-card' : ''}${this.selectedPart === pid && this.toolMode === 'build' ? ' selected' : ''}${!isUnlocked ? ' locked' : ''}`;
         btn.title = `${spec.name}: ${spec.shortDesc}`;
 
-        const statPill = spec.cannon
-          ? `⚔ ${spec.cannon.damage}×${spec.cannon.barrels}`
-          : spec.sailArea
-            ? `⛵ +${spec.sailArea}`
-            : spec.ramDamageBonus
-              ? `🗡 +${Math.round(spec.ramDamageBonus * 100)}%`
-              : spec.skill
-                ? `✨ Skill`
-                : `❤️ ${spec.hp}`;
+        const helmSkillTags = spec.grantedSkills?.length
+          ? spec.grantedSkills.map((sk) => `${SKILL_SHORT_BADGES[sk].icon} ${SKILL_SHORT_BADGES[sk].name}`).join(' · ')
+          : '';
+
+        const statPill = spec.isHelm
+          ? `❤️ ${spec.hp}`
+          : spec.cannon
+            ? `⚔ ${spec.cannon.damage}×${spec.cannon.barrels}`
+            : spec.sailArea
+              ? `⛵ +${spec.sailArea}`
+              : spec.ramDamageBonus
+                ? `🗡 +${Math.round(spec.ramDamageBonus * 100)}%`
+                : spec.skill
+                  ? `✨ Skill`
+                  : `❤️ ${spec.hp}`;
+
+        const cpuBadgeText = spec.isHelm
+          ? `⚡ ${spec.cpuCapacity ?? 145} CPU`
+          : `${spec.cpu} CPU`;
+
+        const countBadge = spec.isHelm
+          ? `${used > 0 ? '✓' : totalHelmsMounted}/1`
+          : spec.maxPerShip
+            ? `${used}/${spec.maxPerShip}`
+            : '';
 
         btn.innerHTML = `
           <div class="bpart-top">
             <span class="bpart-icon" style="border-color:${spec.accentColor}">${spec.icon}</span>
-            <span class="bpart-cpu">${spec.cpu} CPU</span>
+            <span class="bpart-cpu${spec.isHelm ? ' helm-cpu' : ''}">${cpuBadgeText}</span>
           </div>
           <div class="bpart-name">${spec.name}</div>
+          ${helmSkillTags ? `<div class="bpart-helm-skills">${helmSkillTags}</div>` : ''}
           <div class="bpart-meta">
             <span>${statPill}</span>
-            ${spec.maxPerShip ? `<span>${used}/${spec.maxPerShip}</span>` : ''}
+            ${countBadge ? `<span>${countBadge}</span>` : ''}
           </div>
           ${!isUnlocked ? `<div class="bpart-lock-tag">🔒 Tech Tree</div>` : ''}
         `;
@@ -689,7 +715,6 @@ export class ShipyardScreen {
           }
           this.selectedPart = pid;
           this.toolMode = 'build';
-          // Default sensible facing for cannons & prows
           if (spec.cannon) this.facing = 1;
           else if (spec.directional) this.facing = 0;
           this.syncToolbar();
@@ -717,15 +742,94 @@ export class ShipyardScreen {
         <span class="tech-tree-banner-icon">${fDef.badgeIcon}</span>
         <div>
           <strong style="color:${fDef.primaryColor}">${fDef.name}</strong>
-          <div class="tech-tree-banner-sub">Desbloqueie peças com 🪙 Ouro e ⭐ XP da Facção ganhos em batalha</div>
+          <div class="tech-tree-banner-sub">Evolua o Leme do Capitão para aumentar a CPU e liberar habilidades exclusivas!</div>
         </div>
       </div>
-      <div class="tech-lane-headers">
-        <span>Casco / Defesa</span>
-        <span>Velas / Especial</span>
-        <span>Armas / Poder</span>
-      </div>
     `;
+
+    // Dedicated Faction Helm Progression Section (Lane 3: T1 -> T2 -> T3 -> T4)
+    const helmNodes = fDef.techTree
+      .filter((n) => n.lane === 3)
+      .sort((a, b) => a.tier - b.tier);
+
+    if (helmNodes.length > 0) {
+      const helmSec = document.createElement('div');
+      helmSec.className = 'tech-helm-section';
+      helmSec.innerHTML = `<div class="tech-helm-title">☸ Lemes do Capitão — CPU & Habilidades da Facção</div>`;
+      const strip = document.createElement('div');
+      strip.className = 'tech-helm-strip';
+
+      for (const node of helmNodes) {
+        const spec = PARTS_CATALOG[node.partId];
+        const isUnlocked = unlocked.includes(node.partId);
+        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
+        const skillLine = spec.grantedSkills?.length
+          ? spec.grantedSkills.map((sk) => `${SKILL_SHORT_BADGES[sk].icon} ${SKILL_SHORT_BADGES[sk].name}`).join(' + ')
+          : 'Sem skill inclusa';
+
+        const card = document.createElement('div');
+        card.className = `tech-node-card tech-helm-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
+        card.title = spec.shortDesc;
+
+        const costLine = isUnlocked
+          ? `<span class="tech-node-owned">✓ Liberado</span>`
+          : `<div class="tech-node-cost">
+               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
+               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
+             </div>`;
+
+        card.innerHTML = `
+          <div class="tech-node-head">
+            <span class="tech-node-icon">${spec.icon} T${node.tier}</span>
+            <span class="tech-node-cpu helm-cpu">⚡${spec.cpuCapacity ?? 145} CPU</span>
+          </div>
+          <div class="tech-node-name">${spec.name}</div>
+          <div class="tech-helm-skills">${skillLine}</div>
+          ${costLine}
+        `;
+
+        if (!isUnlocked) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tech-unlock-btn';
+          btn.disabled = !check.ok || this.busy;
+          btn.textContent = check.ok ? 'Desbloquear' : (check.reason ?? 'Bloqueado');
+          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
+          card.appendChild(btn);
+        } else {
+          const equipBtn = document.createElement('button');
+          equipBtn.type = 'button';
+          equipBtn.className = 'tech-use-btn';
+          equipBtn.textContent = 'Equipar Leme';
+          equipBtn.addEventListener('click', () => {
+            this.selectedPart = node.partId;
+            this.toolMode = 'build';
+            this.facing = 0;
+            this.setTab('build');
+            this.syncToolbar();
+            this.renderPartsPalette();
+            this.emitEditorState();
+            if (this.blueprint.blocks.some((b) => isHelmPart(b.partId))) {
+              this.showStatus('success', `Remova o Leme atual (botão direito) e clique para posicionar o ${spec.name}!`);
+            }
+          });
+          card.appendChild(equipBtn);
+        }
+        strip.appendChild(card);
+      }
+
+      helmSec.appendChild(strip);
+      this.techTreeContainer.appendChild(helmSec);
+    }
+
+    const headers = document.createElement('div');
+    headers.className = 'tech-lane-headers';
+    headers.innerHTML = `
+      <span>Casco / Defesa</span>
+      <span>Velas / Especial</span>
+      <span>Armas / Poder</span>
+    `;
+    this.techTreeContainer.appendChild(headers);
 
     for (const tier of [1, 2, 3, 4] as const) {
       const row = document.createElement('div');
@@ -932,14 +1036,35 @@ export class ShipyardScreen {
     const gold = this.profile?.gold_bank ?? 80;
     const rankInfo = computeFactionRank(xp);
     const metrics = compileBlocksMetrics(this.blueprint.blocks, this.faction);
+    const validation = validateShipBlueprint(
+      this.blueprint,
+      this.profile?.unlocked_techs[this.faction]
+    );
 
     this.factionPill.innerHTML = `<span style="color:${fDef.primaryColor}">${fDef.badgeIcon} ${fDef.name}</span> · Trocar`;
     this.goldPill.textContent = `🪙 ${gold} Gold`;
     this.xpPill.textContent = `⭐ ${xp} XP · Pat. ${rankInfo.rank}`;
-    this.cpuText.textContent = `${metrics.totalCpu} / ${rankInfo.maxCpu} CPU`;
-    const cpuPct = Math.min(100, (metrics.totalCpu / Math.max(1, rankInfo.maxCpu)) * 100);
-    this.cpuFill.style.width = `${cpuPct.toFixed(1)}%`;
-    this.cpuFill.classList.toggle('high', cpuPct > 85);
+
+    if (validation.helmCount === 0) {
+      this.cpuText.textContent = `⚠ SEM LEME (${validation.usedCpu} / 0 CPU)`;
+      this.cpuFill.style.width = '100%';
+      this.cpuFill.classList.add('high');
+    } else {
+      this.cpuText.textContent = `${validation.usedCpu} / ${validation.maxCpu} CPU`;
+      const cpuPct = Math.min(100, (validation.usedCpu / Math.max(1, validation.maxCpu)) * 100);
+      this.cpuFill.style.width = `${cpuPct.toFixed(1)}%`;
+      this.cpuFill.classList.toggle('high', cpuPct > 85 || validation.usedCpu > validation.maxCpu);
+    }
+
+    if (!validation.valid) {
+      this.invalidShipBanner.textContent = `⚠ ${validation.reason ?? 'Navio inválido!'}`;
+      this.invalidShipBanner.classList.remove('hidden');
+      this.sailBtn.disabled = true;
+    } else {
+      this.invalidShipBanner.textContent = '';
+      this.invalidShipBanner.classList.add('hidden');
+      if (!this.busy) this.sailBtn.disabled = false;
+    }
 
     this.statHp.textContent = String(metrics.maxHp);
     this.statSpeed.textContent = `${metrics.maxSpeed.toFixed(1)} m/s`;
@@ -1057,12 +1182,20 @@ export class ShipyardScreen {
       return;
     }
 
-    const rankInfo = computeFactionRank(this.profile.faction_xp[this.faction] ?? 0);
+    const validation = validateShipBlueprint(
+      this.blueprint,
+      this.profile.unlocked_techs[this.faction]
+    );
+    if (!validation.valid) {
+      this.setTab('build');
+      this.showStatus('error', validation.reason ?? 'Navio inválido: posicione 1 Leme do Capitão!');
+      return;
+    }
+
     const cleanBp = sanitizeShipBlueprint(
       this.blueprint,
       this.faction,
-      this.profile.unlocked_techs[this.faction],
-      rankInfo.maxCpu
+      this.profile.unlocked_techs[this.faction]
     );
 
     this.busy = true;

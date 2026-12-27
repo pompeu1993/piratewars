@@ -2740,6 +2740,66 @@ canvas {
   border-radius: 999px;
 }
 
+.bpart-cpu.helm-cpu,
+.tech-node-cpu.helm-cpu {
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.16);
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.builder-part-card.helm-card {
+  border-color: rgba(250, 204, 21, 0.34);
+  background: rgba(34, 28, 12, 0.65);
+}
+
+.bpart-helm-skills,
+.tech-helm-skills {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+  line-height: 1.25;
+}
+
+.tech-helm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(250, 204, 21, 0.06);
+  border: 1px solid rgba(250, 204, 21, 0.25);
+}
+
+.tech-helm-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #fde047;
+}
+
+.tech-helm-strip {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.shipyard-invalid-banner {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.62);
+  color: #fecaca;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.shipyard-invalid-banner.hidden {
+  display: none;
+}
+
 .bpart-name {
   font-size: 12px;
   font-weight: 700;

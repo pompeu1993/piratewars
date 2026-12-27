@@ -672,7 +672,7 @@ async function bootstrap(): Promise<void> {
     onPreviewChange: (captainName, flag, shipStyle, blueprint) => {
       if (gameMode !== 'customize' || !showcaseShip) return;
       if (JSON.stringify(showcaseShip.blueprint) !== JSON.stringify(blueprint)) {
-        showcaseShip.setBlueprint(blueprint);
+        showcaseShip.setBlueprint(blueprint, true);
       }
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
       shipyardDock?.setFaction(blueprint.faction);

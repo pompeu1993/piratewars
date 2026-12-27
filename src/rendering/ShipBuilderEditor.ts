@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { PARTS_CATALOG, type PartId } from '../config/factions';
+import { getHelmCpuCapacity, isHelmPart, PARTS_CATALOG, type PartId } from '../config/factions';
 import {
   blockKey,
-  computeConnectedKeys,
   GRID_BOUNDS,
   isWithinGridBounds,
   mirrorFacingX,
@@ -50,6 +49,8 @@ export class ShipBuilderEditor {
   private readonly invShipMat = new THREE.Matrix4();
   private readonly localNormal = new THREE.Vector3();
   private readonly normalMat = new THREE.Matrix3();
+  private readonly floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private readonly floorHit = new THREE.Vector3();
 
   private active = false;
   private mode: BuilderToolMode = 'build';
@@ -209,7 +210,7 @@ export class ShipBuilderEditor {
     maxCpu: number,
     forceRemove = false
   ): BuilderHoverResult | null {
-    if (!this.active || pickMeshes.length === 0) {
+    if (!this.active) {
       this.hideGhost();
       return null;
     }
@@ -223,8 +224,41 @@ export class ShipBuilderEditor {
     );
     this.raycaster.setFromCamera(this.ndc, camera);
 
-    const hits = this.raycaster.intersectObjects(pickMeshes as THREE.Object3D[], false);
+    const activeMode: BuilderToolMode = forceRemove ? 'remove' : this.mode;
+    const spec = PARTS_CATALOG[this.selectedPart];
+
+    const hits = pickMeshes.length > 0 ? this.raycaster.intersectObjects(pickMeshes as THREE.Object3D[], false) : [];
     if (hits.length === 0) {
+      // Fallback: when building on an empty dock (0 blocks left), allow snapping onto the y=0 build grid!
+      if (activeMode === 'build' && blueprint.blocks.length === 0) {
+        if (this.raycaster.ray.intersectPlane(this.floorPlane, this.floorHit)) {
+          shipHullPivot.updateMatrixWorld(true);
+          this.invShipMat.copy(shipHullPivot.matrixWorld).invert();
+          const localPt = this.floorHit.clone().applyMatrix4(this.invShipMat);
+          const gx = Math.round(localPt.x / S);
+          const gz = Math.round(localPt.z / S);
+          if (isWithinGridBounds(gx, 0, gz)) {
+            const validation = this.validatePlacement(blueprint, gx, 0, gz, this.selectedPart, this.facing, maxCpu);
+            const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, gx);
+            this.ghostPrimary.position.set(gx * S, 0.5 * S, gz * S);
+            this.ghostPrimary.rotation.set(0, facingToYaw(autoFacing), 0);
+            this.ghostPrimaryMat.color.setHex(validation.ok ? 0x34d399 : 0xff4455);
+            (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x6ee7b7 : 0xff7788);
+            this.arrowPrimary.visible = Boolean(spec.directional);
+            this.ghostPrimary.visible = true;
+            this.ghostMirror.visible = false;
+            return {
+              valid: validation.ok,
+              mode: 'build',
+              targetX: gx,
+              targetY: 0,
+              targetZ: gz,
+              mirrorX: null,
+              reason: validation.reason,
+            };
+          }
+        }
+      }
       this.hideGhost();
       return null;
     }
@@ -236,21 +270,24 @@ export class ShipBuilderEditor {
       return null;
     }
 
-    const activeMode: BuilderToolMode = forceRemove ? 'remove' : this.mode;
-    const spec = PARTS_CATALOG[this.selectedPart];
-
     if (activeMode === 'remove') {
-      const canRemove = !(grid.x === 0 && grid.y === 0 && grid.z === 0);
-      const showMirror = this.mirrorX && grid.x !== 0;
+      // Captain's Helm CAN now be removed so players can relocate or swap to a higher-tier Faction Helm!
+      const removingHelm = isHelmPart(grid.partId);
+      const showMirror = this.mirrorX && !removingHelm && grid.x !== 0;
 
       this.ghostPrimary.position.set(grid.x * S, (grid.y + 0.5) * S, grid.z * S);
       this.ghostPrimary.rotation.set(0, 0, 0);
-      this.ghostPrimaryMat.color.setHex(canRemove ? 0xff4455 : 0x64748b);
-      (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(canRemove ? 0xff7788 : 0x94a3b8);
+      this.ghostPrimaryMat.color.setHex(0xff4455);
+      (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(0xff7788);
       this.arrowPrimary.visible = false;
       this.ghostPrimary.visible = true;
 
-      if (showMirror && blueprint.blocks.some((b) => b.x === -grid.x && b.y === grid.y && b.z === grid.z)) {
+      if (
+        showMirror &&
+        blueprint.blocks.some(
+          (b) => b.x === -grid.x && b.y === grid.y && b.z === grid.z && !isHelmPart(b.partId)
+        )
+      ) {
         this.ghostMirror.position.set(-grid.x * S, (grid.y + 0.5) * S, grid.z * S);
         this.ghostMirror.rotation.set(0, 0, 0);
         this.ghostMirrorMat.color.setHex(0xff4455);
@@ -262,13 +299,12 @@ export class ShipBuilderEditor {
       }
 
       return {
-        valid: canRemove,
+        valid: true,
         mode: 'remove',
         targetX: grid.x,
         targetY: grid.y,
         targetZ: grid.z,
         mirrorX: showMirror ? -grid.x : null,
-        reason: canRemove ? undefined : 'O Leme do Capitão não pode ser removido!',
       };
     }
 
@@ -360,9 +396,6 @@ export class ShipBuilderEditor {
     if (!isWithinGridBounds(tx, ty, tz)) {
       return { ok: false, willMirror: false, reason: 'Fora dos limites do estaleiro.' };
     }
-    if (partId === 'core_helm') {
-      return { ok: false, willMirror: false, reason: 'Você já possui o Leme do Capitão.' };
-    }
 
     const occupied = new Set(blueprint.blocks.map((b) => blockKey(b.x, b.y, b.z)));
     if (occupied.has(blockKey(tx, ty, tz))) {
@@ -370,6 +403,30 @@ export class ShipBuilderEditor {
     }
 
     const spec = PARTS_CATALOG[partId];
+    void facing;
+
+    // Captain's Helm rule: strictly MAX 1 per ship across ALL helm types, never mirrored, defines CPU!
+    if (isHelmPart(partId)) {
+      const alreadyHasHelm = blueprint.blocks.some((b) => isHelmPart(b.partId));
+      if (alreadyHasHelm) {
+        return {
+          ok: false,
+          willMirror: false,
+          reason: 'Cada navio só pode ter 1 Leme! Remova o Leme atual para reposicionar ou trocar.',
+        };
+      }
+      return { ok: true, willMirror: false };
+    }
+
+    const effectiveMaxCpu = maxCpu > 0 ? maxCpu : getHelmCpuCapacity(blueprint.blocks);
+    if (effectiveMaxCpu <= 0) {
+      return {
+        ok: false,
+        willMirror: false,
+        reason: 'Posicione 1 Leme do Capitão primeiro para liberar a CPU do navio!',
+      };
+    }
+
     const currentCpu = blueprint.blocks.reduce((sum, b) => sum + (PARTS_CATALOG[b.partId]?.cpu ?? 0), 0);
     const currentPartCount = blueprint.blocks.filter((b) => b.partId === partId).length;
 
@@ -379,20 +436,23 @@ export class ShipBuilderEditor {
       isWithinGridBounds(-tx, ty, tz) &&
       !occupied.has(blockKey(-tx, ty, tz)) &&
       (!spec.maxPerShip || currentPartCount + 2 <= spec.maxPerShip) &&
-      currentCpu + spec.cpu * 2 <= maxCpu;
+      currentCpu + spec.cpu * 2 <= effectiveMaxCpu;
 
     const addCount = canMirrorSpot ? 2 : 1;
     if (spec.maxPerShip && currentPartCount + addCount > spec.maxPerShip) {
       return { ok: false, willMirror: false, reason: `Limite de ${spec.maxPerShip}x ${spec.name} atingido.` };
     }
-    if (currentCpu + spec.cpu * addCount > maxCpu) {
-      return { ok: false, willMirror: false, reason: `CPU insuficiente (máx. ${maxCpu}). Evolua sua facção!` };
+    if (currentCpu + spec.cpu * addCount > effectiveMaxCpu) {
+      return {
+        ok: false,
+        willMirror: false,
+        reason: `CPU insuficiente (máx. ${effectiveMaxCpu}). Evolua o Leme na Tech Tree!`,
+      };
     }
-    void facing;
     return { ok: true, willMirror: canMirrorSpot };
   }
 
-  /** Applies a validated click/tap edit onto a cloned ShipBlueprint (supports both Place & Remove + Mirror X!) */
+  /** Applies a validated click/tap edit onto a cloned ShipBlueprint (supports moving/swapping the Helm freely!) */
   applyAction(
     blueprint: ShipBlueprint,
     hover: BuilderHoverResult,
@@ -403,22 +463,18 @@ export class ShipBuilderEditor {
     }
 
     if (hover.mode === 'remove') {
-      const toRemove = new Set<string>([blockKey(hover.targetX, hover.targetY, hover.targetZ)]);
-      if (hover.mirrorX !== null) {
-        toRemove.add(blockKey(hover.mirrorX, hover.targetY, hover.targetZ));
-      }
-      toRemove.delete(blockKey(0, 0, 0));
-
-      const remaining = blueprint.blocks.filter((b) => !toRemove.has(blockKey(b.x, b.y, b.z)));
-      // Keep only blocks still connected to Captain Core (classic Robocraft structural rule!)
-      const connected = computeConnectedKeys(remaining);
-      const pruned = remaining.filter((b) => connected.has(blockKey(b.x, b.y, b.z)));
-      if (pruned.length < 1) {
-        return { ok: false, nextBlueprint: blueprint, message: 'Não é possível remover o núcleo.' };
-      }
+      const primaryKey = blockKey(hover.targetX, hover.targetY, hover.targetZ);
+      const mirrorKey = hover.mirrorX !== null ? blockKey(hover.mirrorX, hover.targetY, hover.targetZ) : null;
+      const remaining = blueprint.blocks.filter((b) => {
+        const k = blockKey(b.x, b.y, b.z);
+        if (k === primaryKey) return false;
+        if (mirrorKey && k === mirrorKey && !isHelmPart(b.partId)) return false;
+        return true;
+      });
+      // Keep remaining blocks intact during Shipyard editing so players can relocate/swap the Helm cleanly!
       return {
         ok: true,
-        nextBlueprint: { faction: blueprint.faction, blocks: pruned },
+        nextBlueprint: { faction: blueprint.faction, blocks: remaining },
       };
     }
 

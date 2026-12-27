@@ -1,6 +1,8 @@
 import {
   FACTIONS,
+  getHelmCpuCapacity,
   isFactionId,
+  isHelmPart,
   isPartId,
   PARTS_CATALOG,
   type CannonBlockSpec,
@@ -50,6 +52,8 @@ export interface MountedCannonRuntime {
 export interface CompiledShipMetrics {
   blockCount: number;
   totalCpu: number;
+  maxCpu: number;
+  helmPartId: PartId | null;
   maxHp: number;
   mass: number;
   sailArea: number;
@@ -116,20 +120,29 @@ const NEIGHBORS_6: ReadonlyArray<[number, number, number]> = [
   [0, 0, -1],
 ];
 
-/** Returns the set of grid keys reachable from the Captain Core at (0,0,0) via 6-neighbor connectivity */
-export function computeConnectedKeys(blocks: ReadonlyArray<{ x: number; y: number; z: number; alive?: boolean }>): Set<string> {
+/** Returns the set of grid keys reachable from the mounted Captain's Helm via 6-neighbor connectivity */
+export function computeConnectedKeys(
+  blocks: ReadonlyArray<{ x: number; y: number; z: number; partId?: PartId; alive?: boolean }>
+): Set<string> {
   const byKey = new Map<string, { x: number; y: number; z: number }>();
+  let helmRootKey: string | null = null;
+
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.alive === false) continue;
-    byKey.set(blockKey(b.x, b.y, b.z), b);
+    const k = blockKey(b.x, b.y, b.z);
+    byKey.set(k, b);
+    if (!helmRootKey && b.partId && isHelmPart(b.partId)) {
+      helmRootKey = k;
+    }
   }
-  const visited = new Set<string>();
-  const coreKey = blockKey(0, 0, 0);
-  if (!byKey.has(coreKey)) return visited;
 
-  const queue: Array<{ x: number; y: number; z: number }> = [byKey.get(coreKey)!];
-  visited.add(coreKey);
+  const visited = new Set<string>();
+  const rootKey = helmRootKey ?? blockKey(0, 0, 0);
+  if (!byKey.has(rootKey)) return visited;
+
+  const queue: Array<{ x: number; y: number; z: number }> = [byKey.get(rootKey)!];
+  visited.add(rootKey);
 
   let head = 0;
   while (head < queue.length) {
@@ -148,6 +161,111 @@ export function computeConnectedKeys(blocks: ReadonlyArray<{ x: number; y: numbe
     }
   }
   return visited;
+}
+
+export interface BlueprintValidationResult {
+  valid: boolean;
+  helmCount: number;
+  helmPartId: PartId | null;
+  maxCpu: number;
+  usedCpu: number;
+  disconnectedCount: number;
+  reason?: string;
+}
+
+/** Validates whether a ShipBlueprint is legal to sail (exactly 1 Helm, all blocks connected to Helm, CPU <= Helm capacity) */
+export function validateShipBlueprint(
+  bp: ShipBlueprint,
+  unlockedTechs?: readonly PartId[]
+): BlueprintValidationResult {
+  const unlockedSet = unlockedTechs ? new Set<PartId>(unlockedTechs) : null;
+  let helmCount = 0;
+  let helmPartId: PartId | null = null;
+  let maxCpu = 0;
+  let usedCpu = 0;
+
+  for (let i = 0; i < bp.blocks.length; i++) {
+    const b = bp.blocks[i];
+    const spec = PARTS_CATALOG[b.partId];
+    if (!spec) continue;
+    if (unlockedSet && !unlockedSet.has(b.partId)) {
+      return {
+        valid: false,
+        helmCount,
+        helmPartId,
+        maxCpu,
+        usedCpu,
+        disconnectedCount: 0,
+        reason: `Peça bloqueada: ${spec.name}`,
+      };
+    }
+    if (spec.isHelm) {
+      helmCount++;
+      if (!helmPartId) {
+        helmPartId = b.partId;
+        maxCpu = spec.cpuCapacity ?? 145;
+      }
+    }
+    usedCpu += spec.cpu;
+  }
+
+  if (helmCount === 0) {
+    return {
+      valid: false,
+      helmCount: 0,
+      helmPartId: null,
+      maxCpu: 0,
+      usedCpu,
+      disconnectedCount: bp.blocks.length,
+      reason: 'Navio inválido: posicione 1 Leme do Capitão!',
+    };
+  }
+  if (helmCount > 1) {
+    return {
+      valid: false,
+      helmCount,
+      helmPartId,
+      maxCpu,
+      usedCpu,
+      disconnectedCount: 0,
+      reason: 'Navio inválido: cada navio só pode ter 1 Leme do Capitão!',
+    };
+  }
+
+  const connected = computeConnectedKeys(bp.blocks);
+  const disconnectedCount = Math.max(0, bp.blocks.length - connected.size);
+  if (disconnectedCount > 0) {
+    return {
+      valid: false,
+      helmCount,
+      helmPartId,
+      maxCpu,
+      usedCpu,
+      disconnectedCount,
+      reason: `Navio inválido: ${disconnectedCount} bloco(s) soltos não conectados ao Leme!`,
+    };
+  }
+
+  if (usedCpu > maxCpu) {
+    return {
+      valid: false,
+      helmCount,
+      helmPartId,
+      maxCpu,
+      usedCpu,
+      disconnectedCount: 0,
+      reason: `Navio inválido: CPU excedida (${usedCpu}/${maxCpu})! Evolua seu Leme ou remova blocos.`,
+    };
+  }
+
+  return {
+    valid: true,
+    helmCount: 1,
+    helmPartId,
+    maxCpu,
+    usedCpu,
+    disconnectedCount: 0,
+  };
 }
 
 /** Basic starter ship for any faction (~68 CPU, buoyant hull, prow, starter sail, 2 side cannons) */
@@ -234,7 +352,26 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
     blocks.push({ x, y, z, partId, facing });
   };
 
-  add(0, 0, 0, 'core_helm', 0);
+  const helmPart: PartId =
+    faction === 'corsairs'
+      ? tier >= 4
+        ? 'helm_corsair_sovereign'
+        : tier >= 3
+          ? 'helm_corsair_tempest'
+          : 'helm_corsair_raider'
+      : faction === 'imperial'
+        ? tier >= 4
+          ? 'helm_imperial_dreadnought'
+          : tier >= 3
+            ? 'helm_imperial_admiral'
+            : 'helm_imperial_guard'
+        : tier >= 4
+          ? 'helm_cursed_abyss'
+          : tier >= 3
+            ? 'helm_cursed_alchemist'
+            : 'helm_cursed_wraith';
+
+  add(0, 0, 0, helmPart, 0);
 
   if (tier === 2) {
     // Nimble Raider / Armored Corvette / Cursed Rammer (length 7, width 3)
@@ -334,12 +471,12 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
   return { faction, blocks };
 }
 
-/** Validates, sanitizes, and enforces connectivity & optional unlock/CPU caps on a ShipBlueprint */
+/** Validates, sanitizes, and enforces single-Helm, connectivity & Helm CPU caps on a ShipBlueprint */
 export function sanitizeShipBlueprint(
   raw: unknown,
   fallbackFaction: FactionId,
   unlockedTechs?: readonly PartId[],
-  maxCpu?: number
+  maxCpuOverride?: number
 ): ShipBlueprint {
   if (!raw || typeof raw !== 'object') return createStarterBlueprint(fallbackFaction);
   const obj = raw as Record<string, unknown>;
@@ -349,14 +486,9 @@ export function sanitizeShipBlueprint(
   const unlockedSet = unlockedTechs ? new Set<PartId>(unlockedTechs) : null;
   const counts = new Map<PartId, number>();
   const byKey = new Map<string, BlueprintBlock>();
-  let cpuSum = 0;
 
-  // Always reserve Captain Core at (0,0,0)
-  const coreBlock: BlueprintBlock = { x: 0, y: 0, z: 0, partId: 'core_helm', facing: 0 };
-  byKey.set(blockKey(0, 0, 0), coreBlock);
-  counts.set('core_helm', 1);
-  cpuSum += PARTS_CATALOG.core_helm.cpu;
-
+  // Pass 1: Locate the first valid Captain's Helm (at whatever position the player placed it!)
+  let helmBlock: BlueprintBlock | null = null;
   for (const item of obj.blocks) {
     if (!item || typeof item !== 'object') continue;
     const b = item as Record<string, unknown>;
@@ -364,17 +496,46 @@ export function sanitizeShipBlueprint(
     const y = Math.round(Number(b.y));
     const z = Math.round(Number(b.z));
     if (!isWithinGridBounds(x, y, z)) continue;
-    if (x === 0 && y === 0 && z === 0) continue;
+    if (!isPartId(b.partId) || !isHelmPart(b.partId)) continue;
+    if (unlockedSet && !unlockedSet.has(b.partId)) continue;
+    const rawFacing = Math.round(Number(b.facing));
+    const facing: BlockFacing =
+      rawFacing === 1 || rawFacing === 2 || rawFacing === 3 ? rawFacing : 0;
+    helmBlock = { x, y, z, partId: b.partId, facing };
+    break;
+  }
+
+  // Fallback if legacy/corrupt saved blueprint lacked a helm
+  if (!helmBlock) {
+    return createStarterBlueprint(faction);
+  }
+
+  const helmSpec = PARTS_CATALOG[helmBlock.partId];
+  const effectiveMaxCpu =
+    typeof maxCpuOverride === 'number' ? maxCpuOverride : (helmSpec.cpuCapacity ?? 145);
+
+  byKey.set(blockKey(helmBlock.x, helmBlock.y, helmBlock.z), helmBlock);
+  counts.set(helmBlock.partId, 1);
+  let cpuSum = helmSpec.cpu;
+
+  // Pass 2: Add non-helm blocks up to the mounted Helm's CPU capacity!
+  for (const item of obj.blocks) {
+    if (!item || typeof item !== 'object') continue;
+    const b = item as Record<string, unknown>;
+    const x = Math.round(Number(b.x));
+    const y = Math.round(Number(b.y));
+    const z = Math.round(Number(b.z));
+    if (!isWithinGridBounds(x, y, z)) continue;
 
     if (!isPartId(b.partId)) continue;
     const partId: PartId = b.partId;
-    if (partId === 'core_helm') continue;
+    if (isHelmPart(partId)) continue; // Strictly 1 Helm per ship!
     if (unlockedSet && !unlockedSet.has(partId)) continue;
 
     const spec = PARTS_CATALOG[partId];
     const usedCount = counts.get(partId) ?? 0;
     if (spec.maxPerShip && usedCount >= spec.maxPerShip) continue;
-    if (typeof maxCpu === 'number' && cpuSum + spec.cpu > maxCpu) continue;
+    if (cpuSum + spec.cpu > effectiveMaxCpu) continue;
 
     const k = blockKey(x, y, z);
     if (byKey.has(k)) continue;
@@ -392,8 +553,7 @@ export function sanitizeShipBlueprint(
   const connected = computeConnectedKeys(allBlocks);
   const pruned = allBlocks.filter((b) => connected.has(blockKey(b.x, b.y, b.z)));
 
-  // If corrupted down to only the core, restore starter ship cleanly
-  if (pruned.length < 2) return createStarterBlueprint(faction);
+  if (pruned.length < 1) return createStarterBlueprint(faction);
   return { faction, blocks: pruned };
 }
 
@@ -406,6 +566,8 @@ export function compileBlocksMetrics(
 
   let blockCount = 0;
   let totalCpu = 0;
+  let maxCpu = 0;
+  let helmPartId: PartId | null = null;
   let maxHp = 0;
   let mass = 0;
   let sailArea = 0;
@@ -448,11 +610,20 @@ export function compileBlocksMetrics(
     if (b.z < minZ) minZ = b.z;
     if (b.z > maxZ) maxZ = b.z;
 
+    if (spec.isHelm && !helmPartId) {
+      helmPartId = b.partId;
+      maxCpu = spec.cpuCapacity ?? 145;
+    }
     if (spec.sailArea) sailArea += spec.sailArea;
     if (spec.turnBonus) turnBonus += spec.turnBonus;
     if (spec.accelBonus) accelBonus += spec.accelBonus;
     if (spec.ramDamageBonus) ramDamageBonus += spec.ramDamageBonus;
     if (spec.skill) skills[spec.skill] = true;
+    if (spec.grantedSkills) {
+      for (let sk = 0; sk < spec.grantedSkills.length; sk++) {
+        skills[spec.grantedSkills[sk]] = true;
+      }
+    }
 
     if (spec.cannon) {
       // Determine effective broadside side from block facing (facing 1=+X port, 3=-X starboard; bow/stern guns default to side of hull!)
@@ -525,11 +696,14 @@ export function compileBlocksMetrics(
   const avgProjectileSpeed = allCannons.length > 0 ? sumSpeed / allCannons.length : 40;
   const shotsPerSalvo = Math.min(12, Math.max(2, Math.round(ammoSum * 0.75)));
   const reloadDuration = Math.max(1.25, 2.05 - Math.min(0.6, allCannons.length * 0.05));
-  const powerRating = Math.max(1, Math.round(totalCpu / 18));
+  const maxCpuResolved = maxCpu > 0 ? maxCpu : getHelmCpuCapacity(blocks);
+  const powerRating = Math.max(1, Math.round((totalCpu + maxCpuResolved * 0.12) / 18));
 
   return {
     blockCount,
     totalCpu,
+    maxCpu: maxCpuResolved,
+    helmPartId,
     maxHp: Math.max(100, Math.round(maxHp)),
     mass: safeMass,
     sailArea,
