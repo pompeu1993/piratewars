@@ -471,7 +471,7 @@ export class AISystem {
     const nearbyChest = this.findNearbyChest(ship, drops);
 
     if (onCastSkill && ship.aiSkillTimer <= 0 && target && !target.isUntouchable && ship.dutchmanPhase === 'none') {
-      if (this.tryCastTacticalSkill(ship, target, whirlpools, onCastSkill)) {
+      if (this.tryCastTacticalSkill(ship, target, colliders, whirlpools, onCastSkill)) {
         ship.aiSkillTimer = 4.6 + Math.random() * 4.4;
       } else {
         ship.aiSkillTimer = 0.65;
@@ -626,6 +626,7 @@ export class AISystem {
   private tryCastTacticalSkill(
     ship: ShipEntity,
     target: ShipEntity,
+    colliders: IslandCollider[],
     whirlpools: readonly WhirlpoolHazard[],
     onCastSkill: AiSkillCastCallback
   ): boolean {
@@ -677,16 +678,19 @@ export class AISystem {
       return true;
     }
 
-    // 5. Explosive Bomb Barrels (close-quarters trap or minefield dropped in front of pursuing enemy!)
-    if (ship.barrelReady && dist <= 38) {
+    // 5. Explosive Bomb Barrels — ALWAYS deployed in open sea behind the NPC's own stern (never tossed onto enemies!)
+    if (ship.barrelReady && dist >= 10 && dist <= 46) {
       const fx = Math.sin(ship.yaw);
       const fz = Math.cos(ship.yaw);
       const dotFwd = (dx * fx + dz * fz) / dist;
-      // If chased from behind, drop behind stern; otherwise toss across enemy bow path!
-      const dropX = dotFwd < 0.1 ? ship.x - fx * (ship.stats.effectiveLength * 0.65) : target.x + target.vx * 0.65;
-      const dropZ = dotFwd < 0.1 ? ship.z - fz * (ship.stats.effectiveLength * 0.65) : target.z + target.vz * 0.65;
-      onCastSkill(ship, 'barrel', dropX, dropZ, ship.yaw);
-      return true;
+      const sternDist = ship.stats.effectiveLength * 0.62 + 2.4;
+      const sternX = ship.x - fx * sternDist;
+      const sternZ = ship.z - fz * sternDist;
+      // Deploy behind stern when an enemy is trailing or flanking in open water (clear of islands!)
+      if (dotFwd < 0.35 && !this.isBlocked(sternX, sternZ, 5.5, colliders)) {
+        onCastSkill(ship, 'barrel', 0, 0, ship.yaw);
+        return true;
+      }
     }
 
     return false;

@@ -213,8 +213,10 @@ export class SkillSystem {
       const sideOffset = spreadFrac * (caster.stats.effectiveWidth * 1.45 + 4.8);
       const backOffset = Math.abs(spreadFrac) * 1.9;
 
-      const bx = centerX + lineAxisX * sideOffset - driftDirX * backOffset;
-      const bz = centerZ + lineAxisZ * sideOffset - driftDirZ * backOffset;
+      // When deployed behind stern, fan barrels backward into open sea behind the wake; when aimed, curve forward slightly
+      const trailSign = hasCustomTarget ? -1 : 1;
+      const bx = centerX + lineAxisX * sideOffset + driftDirX * backOffset * trailSign;
+      const bz = centerZ + lineAxisZ * sideOffset + driftDirZ * backOffset * trailSign;
 
       const group = new THREE.Group();
       const body = new THREE.Mesh(this.barrelBodyGeom, this.barrelWoodMat);

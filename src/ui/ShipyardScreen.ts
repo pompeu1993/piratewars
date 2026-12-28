@@ -6,8 +6,10 @@ import {
   FACTION_LIST,
   FACTIONS,
   getFactionPartList,
+  getHighestOwnedHullSize,
   getPartLoadoutSlot,
   isCrewTechPart,
+  isHullUpgradePart,
   PARTS_CATALOG,
   SKILL_SHORT_BADGES,
   type FactionId,
@@ -17,10 +19,9 @@ import {
 import {
   buildLoadoutModules,
   compileLoadoutMetrics,
-  getFactionHulls,
+  getDefaultHullForFaction,
   HULL_MODELS,
   sanitizeShipLoadout,
-  type HullModelSpec,
   type HullSizeClass,
   type ShipLoadout,
 } from '../config/shipLoadout';
@@ -67,7 +68,7 @@ export interface ShipyardCallbacks {
   onSignOut: () => void;
 }
 
-type ShipyardStage = 'select_hull' | 'garage';
+type ShipyardStage = 'select_faction' | 'garage';
 type GarageTab = LoadoutSlotKey | 'paint';
 
 const PATTERN_LABELS: Record<FlagPattern, string> = {
@@ -95,16 +96,16 @@ const TIER_ROMAN: Record<1 | 2 | 3 | 4, string> = {
 };
 
 const CLASS_BADGES: Record<HullSizeClass, { label: string; tone: string }> = {
-  P: { label: 'CLASSE P · ÁGIL', tone: 'p' },
-  M: { label: 'CLASSE M · VERSÁTIL', tone: 'm' },
-  G: { label: 'CLASSE G · COLOSSO', tone: 'g' },
+  P: { label: 'CASCO P · INICIAL', tone: 'p' },
+  M: { label: 'CASCO M · VELEIRO', tone: 'm' },
+  G: { label: 'CASCO G · GALEÃO', tone: 'g' },
 };
 
 const GARAGE_TABS: Array<{ key: GarageTab; icon: string; label: string; cameraLabel: string }> = [
   { key: 'cannons', icon: '💣', label: 'Armas', cameraLabel: 'Canhões Laterais' },
   { key: 'ram', icon: '🗡️', label: 'Aríete', cameraLabel: 'Proa & Aríete' },
   { key: 'sail', icon: '⛵', label: 'Velas', cameraLabel: 'Mastros & Velas' },
-  { key: 'armor', icon: '🛡️', label: 'Casco', cameraLabel: 'Blindagem Lateral' },
+  { key: 'armor', icon: '🛡️', label: 'Casco', cameraLabel: 'Blindagem & Casco' },
   { key: 'helm', icon: '☸', label: 'Leme', cameraLabel: 'Ponte do Capitão' },
   { key: 'skill', icon: '✨', label: 'Skill', cameraLabel: 'Relíquia Especial' },
   { key: 'accessory', icon: '🏮', label: 'Extras', cameraLabel: 'Acessórios de Convés' },
@@ -114,17 +115,14 @@ const GARAGE_TABS: Array<{ key: GarageTab; icon: string; label: string; cameraLa
 export class ShipyardScreen {
   private readonly root: HTMLDivElement;
   private readonly dragZone: HTMLDivElement;
-  private readonly factionModal: HTMLDivElement;
-  private readonly factionGrid: HTMLDivElement;
 
   private readonly factionPill: HTMLButtonElement;
-  private readonly backToHullsBtn: HTMLButtonElement;
   private readonly openDiabloTreeBtn: HTMLButtonElement;
   private readonly treeBadgeEl: HTMLSpanElement;
   private readonly goldPill: HTMLSpanElement;
   private readonly xpPill: HTMLSpanElement;
 
-  // Vigilante 8 / Twisted Metal Hull Selector (Stage 2)
+  // Stage 1: Vigilante 8 / Twisted Metal 3D Turntable Faction Ship Selector
   private readonly v8ControlsWrap: HTMLDivElement;
   private readonly v8PrevBtn: HTMLButtonElement;
   private readonly v8NextBtn: HTMLButtonElement;
@@ -144,13 +142,15 @@ export class ShipyardScreen {
   private readonly v8ValFire: HTMLSpanElement;
   private readonly v8ValHandling: HTMLSpanElement;
   private readonly v8Hardpoints: HTMLDivElement;
-  private readonly v8CustomizeBtn: HTMLButtonElement;
+  private readonly v8ConfirmBtn: HTMLButtonElement;
   private readonly v8SailBtn: HTMLButtonElement;
 
-  // Need for Speed Modular Garage (Stage 3)
+  // Stage 2: Need for Speed Modular Garage + Non-Selectable P -> M -> G Hull Upgrade Track
   private readonly garageFocusPill: HTMLDivElement;
   private readonly garagePanel: HTMLElement;
   private readonly garageHullBadge: HTMLSpanElement;
+  private readonly garageHullNameSub: HTMLParagraphElement;
+  private readonly hullUpgradeBox: HTMLDivElement;
   private readonly statHp: HTMLSpanElement;
   private readonly statSpeed: HTMLSpanElement;
   private readonly statGuns: HTMLSpanElement;
@@ -186,6 +186,7 @@ export class ShipyardScreen {
   private flag: ShipFlag = { ...DEFAULT_PLAYER_FLAG };
   private shipStyle: ShipStyle = { ...DEFAULT_SHIP_STYLE };
   private faction: FactionId = 'corsairs';
+  private previewFaction: FactionId = 'corsairs';
   private loadout: ShipLoadout = {
     version: 2,
     faction: 'corsairs',
@@ -201,7 +202,7 @@ export class ShipyardScreen {
     },
   };
   private hoverLoadout: ShipLoadout | null = null;
-  private stage: ShipyardStage = 'select_hull';
+  private stage: ShipyardStage = 'garage';
   private garageTab: GarageTab = 'cannons';
 
   private visible = false;
@@ -222,11 +223,8 @@ export class ShipyardScreen {
       <div class="shipyard-drag-zone" data-el="dragZone">
         <div class="shipyard-top-bar">
           <div class="shipyard-top-left-btns">
-            <button type="button" class="shipyard-faction-pill" data-el="factionPill" title="Trocar de Facção">
-              ⚔️ Corsários · Trocar
-            </button>
-            <button type="button" class="shipyard-faction-pill back-hulls hidden" data-el="backToHullsBtn" title="Voltar à Seleção de Cascos P / M / G">
-              ◀ Cascos P / M / G
+            <button type="button" class="shipyard-faction-pill" data-el="factionPill" title="Trocar de Facção (Palco 3D)">
+              ⚔️ Corsários · Trocar Facção
             </button>
             <button type="button" class="shipyard-diablo-btn" data-el="openDiabloTreeBtn" title="Abrir Árvore de Tecnologias Completa (Tecla T)">
               🌳 Árvore de Techs
@@ -240,29 +238,29 @@ export class ShipyardScreen {
           </div>
         </div>
 
-        <!-- Stage 2: Vigilante 8 / Twisted Metal 3D Turntable Controls -->
-        <div class="v8-viewport-controls" data-el="v8ControlsWrap">
-          <button type="button" class="v8-arrow-btn left" data-el="v8PrevBtn" aria-label="Casco Anterior" title="Casco Anterior (←)">◀</button>
-          <button type="button" class="v8-arrow-btn right" data-el="v8NextBtn" aria-label="Próximo Casco" title="Próximo Casco (→)">▶</button>
+        <!-- Stage 1: Vigilante 8 / Twisted Metal 3D Turntable Faction Selection -->
+        <div class="v8-viewport-controls hidden" data-el="v8ControlsWrap">
+          <button type="button" class="v8-arrow-btn left" data-el="v8PrevBtn" aria-label="Facção Anterior" title="Facção Anterior (←)">◀</button>
+          <button type="button" class="v8-arrow-btn right" data-el="v8NextBtn" aria-label="Próxima Facção" title="Próxima Facção (→)">▶</button>
           <div class="v8-hull-strip" data-el="v8Strip"></div>
         </div>
 
-        <!-- Stage 3: Need for Speed Camera Focus Indicator -->
-        <div class="nfs-focus-pill hidden" data-el="garageFocusPill">
+        <!-- Stage 2: Need for Speed Camera Focus Indicator -->
+        <div class="nfs-focus-pill" data-el="garageFocusPill">
           Arraste para girar 360° · Roda do mouse dá zoom
         </div>
       </div>
 
-      <!-- Stage 2 Right Panel: Vigilante 8 / Twisted Metal Hull Spec Sheet -->
-      <aside class="shipyard-panel v8-spec-panel" data-el="v8Panel" role="dialog" aria-label="Seleção de Casco">
+      <!-- Stage 1 Right Panel: Vigilante 8 / Twisted Metal Faction Spec Sheet -->
+      <aside class="shipyard-panel v8-spec-panel hidden" data-el="v8Panel" role="dialog" aria-label="Seleção de Facção">
         <div class="v8-spec-header">
           <div class="v8-kicker-row">
-            <span class="v8-class-badge" data-el="v8ClassBadge">CLASSE P · ÁGIL</span>
+            <span class="v8-class-badge" data-el="v8ClassBadge">CASCO P · INICIAL</span>
             <span class="v8-faction-tag" data-el="v8FactionTag">⚔️ Corsários</span>
           </div>
-          <h2 class="v8-hull-name" data-el="v8HullName">Escuna Relâmpago</h2>
-          <p class="v8-hull-sub" data-el="v8HullSub">Casco P · Bote Corsário Rápido</p>
-          <p class="v8-hull-motto" data-el="v8HullMotto">Corta ondas como navalha.</p>
+          <h2 class="v8-hull-name" data-el="v8HullName">Corsários do Caribe</h2>
+          <p class="v8-hull-sub" data-el="v8HullSub">Escuna Relâmpago · Casco P</p>
+          <p class="v8-hull-motto" data-el="v8HullMotto">Vento nas velas, rajada na lateral.</p>
         </div>
 
         <div class="v8-bars-box">
@@ -285,15 +283,15 @@ export class ShipyardScreen {
         </div>
 
         <div class="v8-hardpoints-section">
-          <div class="v8-section-lbl">ESTRUTURA MODULAR DO CASCO</div>
+          <div class="v8-section-lbl">BÔNUS DA FACÇÃO & EVOLUÇÃO DO CASCO</div>
           <div class="v8-hardpoints-grid" data-el="v8Hardpoints"></div>
         </div>
 
         <div class="auth-status hidden" data-el="v8StatusBanner" role="alert"></div>
 
         <div class="shipyard-actions">
-          <button type="button" class="v8-customize-cta" data-el="v8CustomizeBtn">
-            🔧 Customizar na Garagem ▶
+          <button type="button" class="v8-customize-cta" data-el="v8ConfirmBtn">
+            ✓ Escolher Facção & Ir à Garagem ▶
           </button>
           <button type="button" class="auth-submit-btn shipyard-sail-btn" data-el="v8SailBtn">
             <span class="auth-btn-label">⚓ Zarpar Agora</span>
@@ -304,15 +302,15 @@ export class ShipyardScreen {
         </div>
       </aside>
 
-      <!-- Stage 3 Right Panel: Need for Speed Modular Garage -->
-      <aside class="shipyard-panel nfs-garage-panel hidden" data-el="garagePanel" role="dialog" aria-label="Garagem Modular">
+      <!-- Stage 2 Right Panel: Need for Speed Modular Garage -->
+      <aside class="shipyard-panel nfs-garage-panel" data-el="garagePanel" role="dialog" aria-label="Garagem Modular">
         <div class="shipyard-header">
           <div>
             <div class="nfs-title-row">
               <h2 class="shipyard-title">GARAGEM MODULAR</h2>
               <span class="nfs-hull-pill" data-el="garageHullBadge">Casco P</span>
             </div>
-            <p class="shipyard-sub">Desbloqueie na Árvore, compre com Gold e equipe</p>
+            <p class="shipyard-sub" data-el="garageHullNameSub">Escuna Relâmpago · Evolua P → M → G na Árvore</p>
           </div>
           <button type="button" class="auth-random-flag-btn" data-el="randomAllBtn" title="Sortear cores e bandeira">
             🎲
@@ -346,6 +344,9 @@ export class ShipyardScreen {
             <span class="nfs-stat-delta"></span>
           </button>
         </div>
+
+        <!-- Non-Selectable Hull Evolution Ladder: Casco P -> Casco M -> Casco G (Upgrades ONLY!) -->
+        <div class="hull-upgrade-track-box" data-el="hullUpgradeBox"></div>
 
         <div class="nfs-cat-tabs" data-el="garageTabsRow" role="tablist"></div>
 
@@ -403,17 +404,6 @@ export class ShipyardScreen {
           </button>
         </div>
       </aside>
-
-      <!-- Stage 1: Faction Selector Modal -->
-      <div class="faction-select-modal hidden" data-el="factionModal" role="dialog" aria-label="Escolher Facção">
-        <div class="faction-select-card">
-          <div class="faction-select-header">
-            <h2>ESCOLHA SUA FACÇÃO NAVAL</h2>
-            <p>1º Escolha sua facção · 2º Selecione o casco (P, M ou G) · 3º Customize armas, aríete e acessórios na Garagem</p>
-          </div>
-          <div class="faction-cards-grid" data-el="factionGrid"></div>
-        </div>
-      </div>
     `;
     container.appendChild(this.root);
 
@@ -424,11 +414,8 @@ export class ShipyardScreen {
     };
 
     this.dragZone = q('dragZone');
-    this.factionModal = q('factionModal');
-    this.factionGrid = q('factionGrid');
 
     this.factionPill = q('factionPill');
-    this.backToHullsBtn = q('backToHullsBtn');
     this.openDiabloTreeBtn = q('openDiabloTreeBtn');
     this.treeBadgeEl = q('treeBadge');
     this.goldPill = q('goldPill');
@@ -453,12 +440,14 @@ export class ShipyardScreen {
     this.v8ValFire = q('v8ValFire');
     this.v8ValHandling = q('v8ValHandling');
     this.v8Hardpoints = q('v8Hardpoints');
-    this.v8CustomizeBtn = q('v8CustomizeBtn');
+    this.v8ConfirmBtn = q('v8ConfirmBtn');
     this.v8SailBtn = q('v8SailBtn');
 
     this.garageFocusPill = q('garageFocusPill');
     this.garagePanel = q('garagePanel');
     this.garageHullBadge = q('garageHullBadge');
+    this.garageHullNameSub = q('garageHullNameSub');
+    this.hullUpgradeBox = q('hullUpgradeBox');
     this.statHp = q('statHp');
     this.statSpeed = q('statSpeed');
     this.statGuns = q('statGuns');
@@ -543,7 +532,7 @@ export class ShipyardScreen {
     this.dragZone.addEventListener('pointerup', endDrag);
     this.dragZone.addEventListener('pointercancel', endDrag);
 
-    // Keyboard shortcuts inside Shipyard (Left/Right cycle P/M/G hulls, T opens Diablo Tech Tree)
+    // Keyboard shortcuts inside Shipyard (Left/Right cycle Factions on turntable, T opens Diablo Tech Tree)
     window.addEventListener('keydown', (e) => {
       if (!this.visible) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -553,41 +542,38 @@ export class ShipyardScreen {
         else this.openFullTechTree();
         return;
       }
-      if (this.diabloTree.isVisible || !this.factionModal.classList.contains('hidden')) return;
-      if (this.stage === 'select_hull') {
+      if (this.diabloTree.isVisible) return;
+      if (this.stage === 'select_faction') {
         if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
           e.preventDefault();
-          this.stepHull(-1);
+          this.stepPreviewFaction(-1);
         } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
           e.preventDefault();
-          this.stepHull(1);
+          this.stepPreviewFaction(1);
         } else if (e.code === 'Enter') {
           e.preventDefault();
-          this.setStage('garage');
+          this.confirmSelectedFaction(false);
         }
       }
     });
 
     // Top bar actions
-    this.factionPill.addEventListener('click', () => this.openFactionModal());
-    this.backToHullsBtn.addEventListener('click', () => this.setStage('select_hull'));
-    this.openDiabloTreeBtn.addEventListener('click', () => this.openFullTechTree());
-    this.factionModal.addEventListener('click', (e) => {
-      if (e.target === this.factionModal && this.profile?.faction_selected) {
-        this.factionModal.classList.add('hidden');
-      }
+    this.factionPill.addEventListener('click', () => {
+      this.previewFaction = this.faction;
+      this.setStage('select_faction');
     });
+    this.openDiabloTreeBtn.addEventListener('click', () => this.openFullTechTree());
 
-    // Vigilante 8 Hull Selector actions
-    this.v8PrevBtn.addEventListener('click', () => this.stepHull(-1));
-    this.v8NextBtn.addEventListener('click', () => this.stepHull(1));
-    this.v8CustomizeBtn.addEventListener('click', () => this.setStage('garage'));
-    this.v8SailBtn.addEventListener('click', () => void this.handleSail());
+    // Stage 1: Vigilante 8 Faction Turntable actions
+    this.v8PrevBtn.addEventListener('click', () => this.stepPreviewFaction(-1));
+    this.v8NextBtn.addEventListener('click', () => this.stepPreviewFaction(1));
+    this.v8ConfirmBtn.addEventListener('click', () => this.confirmSelectedFaction(false));
+    this.v8SailBtn.addEventListener('click', () => this.confirmSelectedFaction(true));
     q<HTMLButtonElement>('v8LogoutBtn').addEventListener('click', () => {
       if (!this.busy) this.callbacks.onSignOut();
     });
 
-    // Need for Speed Garage actions
+    // Stage 2: Need for Speed Garage actions
     q<HTMLButtonElement>('crewStatBtn').addEventListener('click', () => {
       const nextCrew = FACTIONS[this.faction].techTree.find(
         (n) => isCrewTechPart(n.partId) && !(this.profile?.owned_parts[this.faction] ?? []).includes(n.partId)
@@ -614,7 +600,7 @@ export class ShipyardScreen {
       if (!this.busy) this.callbacks.onSignOut();
     });
 
-    // Diablo Full Tech Tree Modal (Stage 1: Research with XP -> Stage 2: Buy with Gold -> Equip in Garage!)
+    // Diablo Full Tech Tree Modal (1º Libera com XP -> 2º Compra / Evolui com Gold -> Equipa na Garagem!)
     this.diabloTree = new DiabloTechTreeModal(this.root, {
       onResearch: async (partId) => {
         await this.handleResearchTech(partId);
@@ -629,7 +615,10 @@ export class ShipyardScreen {
         this.setStage('garage', slot);
         this.showStatus('success', `${PARTS_CATALOG[partId].icon} ${PARTS_CATALOG[partId].name} equipado na Garagem!`);
       },
-      onSwitchFaction: () => this.openFactionModal(),
+      onSwitchFaction: () => {
+        this.previewFaction = this.faction;
+        this.setStage('select_faction');
+      },
       onClose: () => {
         // Keep current stage active
       },
@@ -637,7 +626,6 @@ export class ShipyardScreen {
 
     this.buildGarageTabs();
     this.buildStylePickers();
-    this.buildFactionCards();
   }
 
   private buildGarageTabs(): void {
@@ -654,52 +642,26 @@ export class ShipyardScreen {
     }
   }
 
-  private buildFactionCards(): void {
-    this.factionGrid.innerHTML = '';
-    for (const f of FACTION_LIST) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = `faction-card faction-${f.id}`;
-      card.dataset.faction = f.id;
-      const tier4Names = f.techTree
-        .filter((n) => n.tier === 4)
-        .map((n) => `${PARTS_CATALOG[n.partId].icon} ${PARTS_CATALOG[n.partId].name}`)
-        .join(' · ');
-
-      card.innerHTML = `
-        <div class="faction-card-top">
-          <span class="faction-card-icon">${f.badgeIcon}</span>
-          <div>
-            <div class="faction-card-name" style="color:${f.primaryColor}">${f.name}</div>
-            <div class="faction-card-motto">${f.motto}</div>
-          </div>
-        </div>
-        <p class="faction-card-desc">${f.description}</p>
-        <div class="faction-card-perks">
-          <span>Vel. ${Math.round(f.speedMult * 100)}%</span>
-          <span>Casco ${Math.round(f.hpMult * 100)}%</span>
-          <span>Cadência ${Math.round(f.fireRateMult * 100)}%</span>
-          <span>Aríete ${Math.round(f.ramMult * 100)}%</span>
-        </div>
-        <div class="faction-card-apex">Ápice: ${tier4Names}</div>
-        <span class="faction-card-cta">Escolher ${f.name}</span>
-      `;
-      card.addEventListener('click', () => this.selectFaction(f.id));
-      this.factionGrid.appendChild(card);
-    }
+  private stepPreviewFaction(dir: -1 | 1): void {
+    const idx = Math.max(
+      0,
+      FACTION_LIST.findIndex((f) => f.id === this.previewFaction)
+    );
+    const next = FACTION_LIST[(idx + dir + FACTION_LIST.length) % FACTION_LIST.length];
+    this.setPreviewFaction(next.id);
   }
 
-  private openFactionModal(): void {
-    this.factionGrid.querySelectorAll<HTMLButtonElement>('[data-faction]').forEach((el) => {
-      el.classList.toggle('current', el.dataset.faction === this.faction);
-    });
-    this.factionModal.classList.remove('hidden');
+  private setPreviewFaction(fid: FactionId): void {
+    this.previewFaction = fid;
+    this.renderVigilanteFactionSelector();
+    this.emitPreview();
   }
 
-  private selectFaction(nextFaction: FactionId): void {
-    this.factionModal.classList.add('hidden');
+  private confirmSelectedFaction(sailImmediately: boolean): void {
     if (!this.profile) return;
+    const nextFaction = this.previewFaction;
 
+    // Save current faction's draft loadout before switching
     const nextBlueprints = { ...this.profile.ship_blueprints, [this.faction]: this.loadout };
     this.profile = {
       ...this.profile,
@@ -711,7 +673,7 @@ export class ShipyardScreen {
     this.loadout = getActiveLoadoutForProfile(this.profile, nextFaction);
     this.hoverLoadout = null;
 
-    // Apply signature faction palette if player is still on defaults
+    // Apply signature faction palette if player is still on default stripe
     const fDef = FACTIONS[nextFaction];
     if (this.shipStyle.sailStripe === DEFAULT_SHIP_STYLE.sailStripe) {
       this.shipStyle = {
@@ -722,9 +684,17 @@ export class ShipyardScreen {
       };
     }
 
-    // After selecting Faction -> land straight in Stage 2: Vigilante 8 Hull Selector (P / M / G)!
-    this.setStage('select_hull');
-    this.showStatus('success', `${fDef.badgeIcon} ${fDef.name}! Escolha seu Casco (P, M ou G) e customize na Garagem.`);
+    if (sailImmediately) {
+      this.setStage('garage', this.garageTab);
+      void this.handleSail();
+      return;
+    }
+
+    this.setStage('garage', 'cannons');
+    this.showStatus(
+      'success',
+      `${fDef.badgeIcon} ${fDef.name} selecionada! Customize armas, aríete e evolua seu casco (P → M → G).`
+    );
 
     const snapshot = this.profile;
     void this.auth
@@ -743,14 +713,13 @@ export class ShipyardScreen {
       this.garageTab = focusGarageTab;
     }
 
-    const isSelect = nextStage === 'select_hull';
-    this.v8ControlsWrap.classList.toggle('hidden', !isSelect);
-    this.v8Panel.classList.toggle('hidden', !isSelect);
-    this.garagePanel.classList.toggle('hidden', isSelect);
-    this.garageFocusPill.classList.toggle('hidden', isSelect);
-    this.backToHullsBtn.classList.toggle('hidden', isSelect);
+    const isSelectFaction = nextStage === 'select_faction';
+    this.v8ControlsWrap.classList.toggle('hidden', !isSelectFaction);
+    this.v8Panel.classList.toggle('hidden', !isSelectFaction);
+    this.garagePanel.classList.toggle('hidden', isSelectFaction);
+    this.garageFocusPill.classList.toggle('hidden', isSelectFaction);
 
-    if (isSelect) {
+    if (isSelectFaction) {
       this.callbacks.onCameraFocusChange('turntable');
     } else {
       this.callbacks.onCameraFocusChange(this.garageTab);
@@ -778,27 +747,6 @@ export class ShipyardScreen {
     if (!isPaint) {
       this.renderGarageSlotCards(tab);
     }
-    this.emitPreview();
-  }
-
-  private stepHull(dir: -1 | 1): void {
-    const hulls = getFactionHulls(this.faction);
-    const curIdx = Math.max(
-      0,
-      hulls.findIndex((h) => h.id === this.loadout.hullId)
-    );
-    const nextHull = hulls[(curIdx + dir + hulls.length) % hulls.length];
-    this.selectHull(nextHull);
-  }
-
-  private selectHull(hull: HullModelSpec): void {
-    if (this.loadout.hullId === hull.id) return;
-    this.loadout = {
-      ...this.loadout,
-      hullId: hull.id,
-    };
-    this.persistDraftLoadoutInMemory();
-    this.syncAll();
     this.emitPreview();
   }
 
@@ -833,60 +781,163 @@ export class ShipyardScreen {
     };
   }
 
-  private renderVigilanteHullSelector(): void {
-    const fDef = FACTIONS[this.faction];
-    const hulls = getFactionHulls(this.faction);
-    const activeHull = HULL_MODELS[this.loadout.hullId] ?? hulls[0];
-    const badge = CLASS_BADGES[activeHull.sizeClass];
+  /** Stage 1 (Vigilante 8 / Twisted Metal Turntable): Compare and pick Faction — hull class is strictly your earned tier! */
+  private renderVigilanteFactionSelector(): void {
+    const fDef = FACTIONS[this.previewFaction];
+    const ownedForF = this.profile?.owned_parts[this.previewFaction] ?? [];
+    const hullSize = getHighestOwnedHullSize(ownedForF);
+    const hull = HULL_MODELS[getDefaultHullForFaction(this.previewFaction, hullSize)];
+    const badge = CLASS_BADGES[hullSize];
 
     this.v8ClassBadge.textContent = badge.label;
     this.v8ClassBadge.className = `v8-class-badge size-${badge.tone}`;
     this.v8FactionTag.innerHTML = `<span style="color:${fDef.primaryColor}">${fDef.badgeIcon} ${fDef.name}</span>`;
-    this.v8HullName.textContent = activeHull.name;
-    this.v8HullSub.textContent = activeHull.subtitle;
-    this.v8HullMotto.textContent = activeHull.motto;
+    this.v8HullName.textContent = fDef.name;
+    this.v8HullSub.textContent = `${hull.name} · Casco ${hullSize} (${hull.cannonPairs * 2} Canhões · ${hull.mastCount} Mastro${hull.mastCount > 1 ? 's' : ''})`;
+    this.v8HullMotto.textContent = fDef.description;
 
-    this.v8BarSpeed.style.width = `${activeHull.showroomBars.speed}%`;
-    this.v8BarArmor.style.width = `${activeHull.showroomBars.armor}%`;
-    this.v8BarFire.style.width = `${activeHull.showroomBars.firepower}%`;
-    this.v8BarHandling.style.width = `${activeHull.showroomBars.handling}%`;
-    this.v8ValSpeed.textContent = String(activeHull.showroomBars.speed);
-    this.v8ValArmor.textContent = String(activeHull.showroomBars.armor);
-    this.v8ValFire.textContent = String(activeHull.showroomBars.firepower);
-    this.v8ValHandling.textContent = String(activeHull.showroomBars.handling);
+    this.v8BarSpeed.style.width = `${hull.showroomBars.speed}%`;
+    this.v8BarArmor.style.width = `${hull.showroomBars.armor}%`;
+    this.v8BarFire.style.width = `${hull.showroomBars.firepower}%`;
+    this.v8BarHandling.style.width = `${hull.showroomBars.handling}%`;
+    this.v8ValSpeed.textContent = String(hull.showroomBars.speed);
+    this.v8ValArmor.textContent = String(hull.showroomBars.armor);
+    this.v8ValFire.textContent = String(hull.showroomBars.firepower);
+    this.v8ValHandling.textContent = String(hull.showroomBars.handling);
 
-    const gunCount = activeHull.cannonPairs * 2;
-    const baseMetrics = compileLoadoutMetrics(this.loadout, buildLoadoutModules(this.loadout));
+    const tier4Apex = fDef.techTree
+      .filter((n) => n.tier === 4 && !isHullUpgradePart(n.partId) && !isCrewTechPart(n.partId))
+      .slice(0, 2)
+      .map((n) => `${PARTS_CATALOG[n.partId].icon} ${PARTS_CATALOG[n.partId].name}`)
+      .join(' · ');
+
     this.v8Hardpoints.innerHTML = `
-      <div class="v8-hp-chip"><span>💣 Canhões</span><strong>${gunCount} Laterais</strong></div>
-      <div class="v8-hp-chip"><span>⛵ Velas</span><strong>${activeHull.mastCount} Mastro${activeHull.mastCount > 1 ? 's' : ''}</strong></div>
-      <div class="v8-hp-chip"><span>❤️ HP Atual</span><strong>${baseMetrics.maxHp}</strong></div>
-      <div class="v8-hp-chip"><span>⚖ Peso</span><strong>${baseMetrics.mass.toFixed(1)}t</strong></div>
-      <div class="v8-hp-chip"><span>🗡️ Proa</span><strong>Aríete Livre</strong></div>
-      <div class="v8-hp-chip"><span>🏮 Slots</span><strong>Leme · Skill · Extra</strong></div>
+      <div class="v8-hp-chip"><span>⚡ Velocidade</span><strong>${Math.round(fDef.speedMult * 100)}%</strong></div>
+      <div class="v8-hp-chip"><span>🛡️ Resistência</span><strong>${Math.round(fDef.hpMult * 100)}%</strong></div>
+      <div class="v8-hp-chip"><span>💣 Cadência</span><strong>${Math.round(fDef.fireRateMult * 100)}%</strong></div>
+      <div class="v8-hp-chip"><span>🗡️ Aríete</span><strong>${Math.round(fDef.ramMult * 100)}%</strong></div>
+      <div class="v8-hp-chip"><span>⬆ Evolução</span><strong>Casco P → M → G</strong></div>
+      <div class="v8-hp-chip"><span>👑 Ápice</span><strong>${tier4Apex}</strong></div>
     `;
 
-    // Bottom Vigilante 8 P / M / G selector strip
+    // Bottom Vigilante 8 Faction Selector Strip (Corsários / Armada Imperial / Frota Amaldiçoada)
     this.v8Strip.innerHTML = '';
-    for (const h of hulls) {
-      const isSelected = h.id === activeHull.id;
+    for (const f of FACTION_LIST) {
+      const fOwned = this.profile?.owned_parts[f.id] ?? [];
+      const fSize = getHighestOwnedHullSize(fOwned);
+      const isSelected = f.id === this.previewFaction;
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = `v8-hull-card size-${h.sizeClass.toLowerCase()}${isSelected ? ' active' : ''}`;
+      card.className = `v8-hull-card size-${fSize.toLowerCase()}${isSelected ? ' active' : ''}`;
       card.innerHTML = `
         <div class="v8-card-top">
-          <span class="v8-card-size">CASCO ${h.sizeClass}</span>
-          <span class="v8-card-model">${h.sizeClass === 'P' ? 'Bote' : h.sizeClass === 'M' ? 'Veleiro' : 'Galeão'}</span>
+          <span class="v8-card-size">${f.badgeIcon} FACÇÃO</span>
+          <span class="v8-card-model">Casco ${fSize}</span>
         </div>
-        <div class="v8-card-name">${h.name}</div>
+        <div class="v8-card-name" style="color:${f.primaryColor}">${f.name}</div>
         <div class="v8-card-specs">
-          <span>💣 ${h.cannonPairs * 2}</span>
-          <span>⛵ ${h.mastCount}</span>
-          <span>❤️ ${h.baseHp}</span>
+          <span>⚡${Math.round(f.speedMult * 100)}%</span>
+          <span>🛡️${Math.round(f.hpMult * 100)}%</span>
+          <span>🗡️${Math.round(f.ramMult * 100)}%</span>
         </div>
       `;
-      card.addEventListener('click', () => this.selectHull(h));
+      card.addEventListener('click', () => this.setPreviewFaction(f.id));
       this.v8Strip.appendChild(card);
+    }
+  }
+
+  /** Renders the non-selectable P -> M -> G permanent Hull Upgrade Ladder inside the Need for Speed Garage! */
+  private renderHullUpgradeLadder(): void {
+    if (!this.profile) return;
+    const unlocked = this.profile.unlocked_techs[this.faction] ?? [];
+    const owned = this.profile.owned_parts[this.faction] ?? [];
+    const gold = this.profile.gold_bank;
+    const xp = this.profile.faction_xp[this.faction] ?? 0;
+    const curSize = getHighestOwnedHullSize(owned);
+
+    const stepState = (sz: HullSizeClass): string => {
+      if (sz === curSize) return 'current';
+      if (sz === 'P' || (sz === 'M' && curSize === 'G')) return 'done';
+      return 'locked';
+    };
+
+    const nextUpgradeId: PartId | null =
+      curSize === 'P' ? 'hull_class_m' : curSize === 'M' ? 'hull_class_g' : null;
+
+    let actionHtml = '';
+    if (!nextUpgradeId) {
+      actionHtml = `<div class="hull-upgrade-max-ribbon">👑 CASCO MÁXIMO ATINGIDO · CLASSE G (6 CANHÕES · 3 MASTROS)</div>`;
+    } else {
+      const nextSize: HullSizeClass = nextUpgradeId === 'hull_class_m' ? 'M' : 'G';
+      const nextHull = HULL_MODELS[getDefaultHullForFaction(this.faction, nextSize)];
+      const node = FACTIONS[this.faction].techTree.find((n) => n.partId === nextUpgradeId);
+      const isResearched = unlocked.includes(nextUpgradeId);
+      const researchCheck = canResearchTechNode(this.faction, nextUpgradeId, unlocked, xp);
+      const buyCheck = canBuyGaragePart(this.faction, nextUpgradeId, unlocked, owned, gold);
+
+      if (isResearched) {
+        const price = node?.unlockGold ?? buyCheck.price;
+        const canAfford = buyCheck.ok && !this.busy;
+        actionHtml = `
+          <button type="button" class="nfs-btn buy hull-up-cta" data-act="buy-hull" ${canAfford ? '' : 'disabled'}>
+            ${
+              canAfford
+                ? `⬆ Evoluir p/ Casco ${nextSize} (${nextHull.cannonPairs * 2} Canhões · ${nextHull.mastCount} Mastros) · 🪙 ${price}`
+                : `⬆ Casco ${nextSize}: 🪙 ${price} Gold (${buyCheck.reason ?? 'Gold insuficiente'})`
+            }
+          </button>
+        `;
+      } else {
+        const reqXp = node?.unlockXp ?? 340;
+        const reqGold = node?.unlockGold ?? 480;
+        actionHtml = `
+          <button type="button" class="nfs-btn tree hull-up-cta${researchCheck.ok ? ' ready' : ''}" data-act="tree-hull">
+            ${
+              researchCheck.ok
+                ? `🌳 Liberar Upgrade Casco ${nextSize} na Árvore (⭐ ${reqXp} XP)`
+                : `🔒 Evoluir p/ Casco ${nextSize} na Árvore · ⭐ ${reqXp} XP → 🪙 ${reqGold}`
+            }
+          </button>
+        `;
+      }
+    }
+
+    this.hullUpgradeBox.innerHTML = `
+      <div class="hull-up-head">
+        <span class="hull-up-title">⬆ EVOLUÇÃO DO CASCO</span>
+        <span class="hull-up-sub">Upgrade permanente</span>
+      </div>
+      <div class="hull-up-steps" aria-label="Progresso de Upgrade do Casco">
+        <span class="hull-step ${stepState('P')}"><strong>P</strong><small>2 Canhões</small></span>
+        <span class="hull-step-arrow">→</span>
+        <span class="hull-step ${stepState('M')}"><strong>M</strong><small>4 Canhões</small></span>
+        <span class="hull-step-arrow">→</span>
+        <span class="hull-step ${stepState('G')}"><strong>G</strong><small>6 Canhões</small></span>
+      </div>
+      ${actionHtml}
+    `;
+
+    const cta = this.hullUpgradeBox.querySelector<HTMLButtonElement>('[data-act]');
+    if (cta && nextUpgradeId) {
+      const nextSize: HullSizeClass = nextUpgradeId === 'hull_class_m' ? 'M' : 'G';
+      // Hovering the upgrade CTA previews the stat jump (+HP, +Canhões, +Peso) without letting you select it!
+      cta.addEventListener('pointerenter', () => {
+        const previewUpgradeLo: ShipLoadout = {
+          ...this.loadout,
+          hullId: getDefaultHullForFaction(this.faction, nextSize),
+        };
+        this.syncStatsWithDelta(previewUpgradeLo);
+      });
+      cta.addEventListener('pointerleave', () => {
+        this.syncStatsWithDelta(this.hoverLoadout);
+      });
+      cta.addEventListener('click', () => {
+        if (cta.dataset.act === 'buy-hull') {
+          void this.handleBuyPart(nextUpgradeId, true);
+        } else {
+          this.openFullTechTree(nextUpgradeId);
+        }
+      });
     }
   }
 
@@ -996,7 +1047,7 @@ export class ShipyardScreen {
 
       let actionHtml = '';
       if (isEquipped) {
-        actionHtml = `<span class="nfs-equipped-note">Montado neste casco</span>`;
+        actionHtml = `<span class="nfs-equipped-note">Montado no navio</span>`;
       } else if (isOwned) {
         actionHtml = `<button type="button" class="nfs-btn equip" data-act="equip">🔧 Equipar</button>`;
       } else if (isResearched) {
@@ -1119,12 +1170,13 @@ export class ShipyardScreen {
   }
 
   private getDiabloTreeState(): DiabloTechTreeState {
+    const activeFaction = this.stage === 'select_faction' ? this.previewFaction : this.faction;
     return {
-      faction: this.faction,
-      unlocked: this.profile?.unlocked_techs[this.faction] ?? [],
-      owned: this.profile?.owned_parts[this.faction] ?? [],
+      faction: activeFaction,
+      unlocked: this.profile?.unlocked_techs[activeFaction] ?? [],
+      owned: this.profile?.owned_parts[activeFaction] ?? [],
       gold: this.profile?.gold_bank ?? 0,
-      xp: this.profile?.faction_xp[this.faction] ?? 0,
+      xp: this.profile?.faction_xp[activeFaction] ?? 0,
       busy: this.busy,
     };
   }
@@ -1136,11 +1188,12 @@ export class ShipyardScreen {
 
   private async handleResearchTech(partId: PartId): Promise<void> {
     if (this.busy || !this.profile) return;
+    const activeFaction = this.stage === 'select_faction' ? this.previewFaction : this.faction;
     this.busy = true;
     this.diabloTree.update(this.getDiabloTreeState());
     this.clearStatus();
     try {
-      const res = await this.auth.researchFactionTech(this.profile, this.faction, partId);
+      const res = await this.auth.researchFactionTech(this.profile, activeFaction, partId);
       if (!res.ok) {
         this.showStatus('error', res.message ?? 'Não foi possível liberar na Árvore.');
         return;
@@ -1148,7 +1201,12 @@ export class ShipyardScreen {
       this.profile = res.profile;
       this.syncAll();
       const spec = PARTS_CATALOG[partId];
-      this.showStatus('success', `${spec.icon} ${spec.name} liberado na Árvore! Agora pode comprar com Gold na Garagem.`);
+      this.showStatus(
+        'success',
+        isHullUpgradePart(partId)
+          ? `${spec.icon} ${spec.name} liberado! Agora você pode evoluir seu casco com Gold na Garagem.`
+          : `${spec.icon} ${spec.name} liberado na Árvore! Agora pode comprar com Gold na Garagem.`
+      );
     } finally {
       this.busy = false;
       this.diabloTree.update(this.getDiabloTreeState());
@@ -1157,18 +1215,40 @@ export class ShipyardScreen {
 
   private async handleBuyPart(partId: PartId, autoEquip: boolean): Promise<void> {
     if (this.busy || !this.profile) return;
+    const activeFaction = this.stage === 'select_faction' ? this.previewFaction : this.faction;
     this.busy = true;
     this.diabloTree.update(this.getDiabloTreeState());
     this.clearStatus();
     try {
-      const res = await this.auth.buyGaragePart(this.profile, this.faction, partId);
+      const res = await this.auth.buyGaragePart(this.profile, activeFaction, partId);
       if (!res.ok) {
         this.showStatus('error', res.message ?? 'Não foi possível comprar este acessório.');
         return;
       }
       this.profile = res.profile;
       const spec = PARTS_CATALOG[partId];
-      if (autoEquip) {
+
+      if (isHullUpgradePart(partId)) {
+        // Permanently evolve the faction's hull class (P -> M -> G) and persist immediately!
+        const nextSize = getHighestOwnedHullSize(res.profile.owned_parts[activeFaction]);
+        const nextHullId = getDefaultHullForFaction(activeFaction, nextSize);
+        if (activeFaction === this.faction) {
+          this.loadout = {
+            ...this.loadout,
+            hullId: nextHullId,
+          };
+          this.persistDraftLoadoutInMemory();
+        }
+        const saved = await this.auth.saveCustomization(
+          this.profile,
+          this.captainName,
+          this.flag,
+          this.shipStyle,
+          this.faction,
+          this.loadout
+        );
+        if (saved.ok) this.profile = saved.profile;
+      } else if (autoEquip && activeFaction === this.faction) {
         const slot = getPartLoadoutSlot(partId);
         if (slot) {
           this.loadout = {
@@ -1181,13 +1261,16 @@ export class ShipyardScreen {
           this.persistDraftLoadoutInMemory();
         }
       }
+
       this.syncAll();
       this.emitPreview();
       this.showStatus(
         'success',
-        isCrewTechPart(partId)
-          ? `${spec.icon} ${spec.name} recrutada! Regeneração do navio aumentada.`
-          : `${spec.icon} ${spec.name} comprado e equipado no navio!`
+        isHullUpgradePart(partId)
+          ? `🚢 Casco evoluído permanentemente para Classe ${spec.isHullUpgrade}!`
+          : isCrewTechPart(partId)
+            ? `${spec.icon} ${spec.name} recrutada! Regeneração do navio aumentada.`
+            : `${spec.icon} ${spec.name} comprado e equipado no navio!`
       );
     } finally {
       this.busy = false;
@@ -1281,10 +1364,11 @@ export class ShipyardScreen {
   }
 
   private syncTopEconomyBar(): void {
-    const fDef = FACTIONS[this.faction];
-    const xp = this.profile?.faction_xp[this.faction] ?? 0;
+    const shownFaction = this.stage === 'select_faction' ? this.previewFaction : this.faction;
+    const fDef = FACTIONS[shownFaction];
+    const xp = this.profile?.faction_xp[shownFaction] ?? 0;
     const gold = this.profile?.gold_bank ?? 0;
-    const unlocked = this.profile?.unlocked_techs[this.faction] ?? [];
+    const unlocked = this.profile?.unlocked_techs[shownFaction] ?? [];
     const rankInfo = computeFactionRank(xp);
 
     this.factionPill.innerHTML = `<span style="color:${fDef.primaryColor}">${fDef.badgeIcon} ${fDef.name}</span> · Trocar`;
@@ -1292,7 +1376,7 @@ export class ShipyardScreen {
     this.xpPill.textContent = `⭐ ${xp} XP · Pat. ${rankInfo.rank}`;
 
     const readyResearch = fDef.techTree.filter(
-      (n) => !unlocked.includes(n.partId) && canResearchTechNode(this.faction, n.partId, unlocked, xp).ok
+      (n) => !unlocked.includes(n.partId) && canResearchTechNode(shownFaction, n.partId, unlocked, xp).ok
     ).length;
     if (readyResearch > 0) {
       this.treeBadgeEl.textContent = String(readyResearch);
@@ -1303,6 +1387,7 @@ export class ShipyardScreen {
 
     const hull = HULL_MODELS[this.loadout.hullId];
     this.garageHullBadge.textContent = `Casco ${hull.sizeClass}`;
+    this.garageHullNameSub.textContent = `${hull.name} · Evolua seu casco P → M → G na Árvore`;
   }
 
   private syncStylePickers(): void {
@@ -1335,7 +1420,8 @@ export class ShipyardScreen {
   private syncAll(): void {
     this.syncTopEconomyBar();
     this.syncStylePickers();
-    this.renderVigilanteHullSelector();
+    this.renderVigilanteFactionSelector();
+    this.renderHullUpgradeLadder();
     this.syncStatsWithDelta(this.hoverLoadout);
     this.syncGarageFocusPill();
 
@@ -1356,6 +1442,23 @@ export class ShipyardScreen {
 
   private emitPreview(): void {
     if (!this.visible) return;
+    if (this.stage === 'select_faction' && this.profile) {
+      const fLoadout = getActiveLoadoutForProfile(this.profile, this.previewFaction);
+      const fOwned = this.profile.owned_parts[this.previewFaction] ?? [];
+      const fDef = FACTIONS[this.previewFaction];
+      const previewStyle: ShipStyle =
+        this.previewFaction === this.faction
+          ? this.shipStyle
+          : {
+              ...this.shipStyle,
+              hullTint: fDef.defaultHullTint,
+              sailColor: fDef.defaultSailColor,
+              sailStripe: fDef.defaultSailStripe,
+            };
+      this.callbacks.onPreviewChange(this.captainName, this.flag, previewStyle, fLoadout, fOwned);
+      return;
+    }
+
     const owned = this.profile?.owned_parts[this.faction] ?? [];
     const activeLo = this.hoverLoadout ?? this.loadout;
     this.callbacks.onPreviewChange(this.captainName, this.flag, this.shipStyle, activeLo, owned);
@@ -1367,6 +1470,7 @@ export class ShipyardScreen {
     this.flag = { ...profile.flag_config };
     this.shipStyle = { ...profile.ship_config };
     this.faction = profile.faction_id;
+    this.previewFaction = profile.faction_id;
     this.loadout = getActiveLoadoutForProfile(profile, this.faction);
     this.hoverLoadout = null;
     this.nickInput.value = profile.captain_name;
@@ -1380,13 +1484,11 @@ export class ShipyardScreen {
     this.clearStatus();
     this.root.classList.remove('hidden');
 
-    // Stage 1 (if new captain) -> Stage 2 (Vigilante 8 P/M/G Turntable) -> Stage 3 (NFS Modular Garage)
-    this.setStage('select_hull', 'cannons');
-
+    // Stage 1: Vigilante 8 3D Faction Showcase if not chosen yet; otherwise straight to Stage 2: NFS Modular Garage!
     if (!profile.faction_selected) {
-      this.openFactionModal();
+      this.setStage('select_faction');
     } else {
-      this.factionModal.classList.add('hidden');
+      this.setStage('garage', 'cannons');
     }
   }
 
@@ -1395,7 +1497,6 @@ export class ShipyardScreen {
     this.pointerDown = false;
     this.hoverLoadout = null;
     this.diabloTree.close();
-    this.factionModal.classList.add('hidden');
     this.root.classList.add('hidden');
   }
 

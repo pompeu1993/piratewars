@@ -546,9 +546,10 @@ async function bootstrap(): Promise<void> {
         });
       }
     } else if (skill === 'barrel') {
-      if (skills.triggerBombBarrels(caster, false, targetX, targetZ)) {
+      // NPC bomb barrels ALWAYS deploy behind the NPC's own stern in open sea (no aim override!)
+      if (skills.triggerBombBarrels(caster, false)) {
         if (shouldBroadcast) {
-          mp.broadcastSkillCast(NetSkillId.BARRELS, targetX, targetZ, caster.yaw, caster.netBotId);
+          mp.broadcastSkillCast(NetSkillId.BARRELS, 0, 0, caster.yaw, caster.netBotId);
         }
       }
     } else if (skill === 'mortar') {

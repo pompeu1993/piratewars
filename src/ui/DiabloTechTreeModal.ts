@@ -4,6 +4,7 @@ import {
   FACTIONS,
   isCrewTechPart,
   isHelmPart,
+  isHullUpgradePart,
   PARTS_CATALOG,
   SKILL_SHORT_BADGES,
   type FactionId,
@@ -54,16 +55,16 @@ const TIER_TITLES: Record<1 | 2 | 3 | 4, string> = {
  */
 const BRANCH_COORDS: Record<number, Record<1 | 2 | 3 | 4, { x: number; y: number }>> = {
   0: {
-    1: { x: 205, y: 232 },
-    2: { x: 205, y: 382 },
-    3: { x: 185, y: 545 },
-    4: { x: 200, y: 710 },
+    1: { x: 222, y: 232 },
+    2: { x: 222, y: 382 },
+    3: { x: 222, y: 545 },
+    4: { x: 222, y: 710 },
   },
   1: {
-    1: { x: 465, y: 218 },
-    2: { x: 445, y: 370 },
-    3: { x: 428, y: 535 },
-    4: { x: 445, y: 710 },
+    1: { x: 472, y: 218 },
+    2: { x: 458, y: 370 },
+    3: { x: 444, y: 535 },
+    4: { x: 458, y: 710 },
   },
   3: {
     1: { x: 720, y: 206 },
@@ -72,25 +73,25 @@ const BRANCH_COORDS: Record<number, Record<1 | 2 | 3 | 4, { x: number; y: number
     4: { x: 720, y: 710 },
   },
   4: {
-    1: { x: 975, y: 234 },
-    2: { x: 995, y: 388 },
-    3: { x: 1008, y: 548 },
-    4: { x: 990, y: 712 },
+    1: { x: 970, y: 234 },
+    2: { x: 988, y: 388 },
+    3: { x: 1002, y: 548 },
+    4: { x: 984, y: 712 },
   },
   2: {
-    1: { x: 1235, y: 232 },
-    2: { x: 1235, y: 382 },
-    3: { x: 1255, y: 545 },
-    4: { x: 1240, y: 710 },
+    1: { x: 1225, y: 232 },
+    2: { x: 1225, y: 382 },
+    3: { x: 1245, y: 545 },
+    4: { x: 1230, y: 710 },
   },
 };
 
 const BRANCH_HEADERS: Array<{ x: number; y: number; icon: string; label: string; lane: number }> = [
-  { x: 205, y: 152, icon: '🛡️', label: 'CASCO & EXTRAS', lane: 0 },
-  { x: 465, y: 142, icon: '⛵', label: 'VELAS & RELÍQUIAS', lane: 1 },
+  { x: 222, y: 152, icon: '🛡️', label: 'CASCO (P→M→G)', lane: 0 },
+  { x: 472, y: 142, icon: '⛵', label: 'VELAS & RELÍQUIAS', lane: 1 },
   { x: 720, y: 148, icon: '☸', label: 'LEME · CAPITÃO', lane: 3 },
-  { x: 975, y: 158, icon: '👥', label: 'TRIPULAÇÃO', lane: 4 },
-  { x: 1235, y: 152, icon: '⚔️', label: 'ARMAS & ARÍETE', lane: 2 },
+  { x: 970, y: 158, icon: '👥', label: 'TRIPULAÇÃO', lane: 4 },
+  { x: 1225, y: 152, icon: '⚔️', label: 'ARMAS & ARÍETE', lane: 2 },
 ];
 
 type NodeVisualState = 'owned' | 'researched' | 'available' | 'prereq-met' | 'locked';
@@ -591,9 +592,10 @@ export class DiabloTechTreeModal {
       const isApex = node.tier === 4;
       const isHelm = isHelmPart(node.partId);
       const isCrew = isCrewTechPart(node.partId);
+      const isHullUp = isHullUpgradePart(node.partId);
       const isSkill = Boolean(spec.skill);
 
-      const shapeClass = isApex
+      const shapeClass = isApex || isHullUp
         ? 'shape-keystone'
         : isHelm
           ? 'shape-helm'
@@ -615,7 +617,9 @@ export class DiabloTechTreeModal {
         vState === 'owned'
           ? isCrew
             ? `✓ +${spec.regenPerSec ?? 4}/s`
-            : `✓ Na Garagem`
+            : isHullUp
+              ? `✓ Casco ${spec.isHullUpgrade}`
+              : `✓ Na Garagem`
           : vState === 'researched'
             ? `🛒 🪙${node.unlockGold}`
             : `⭐${node.unlockXp} XP`;
@@ -657,7 +661,7 @@ export class DiabloTechTreeModal {
           void this.callbacks.onResearch(node.partId);
         } else if (vState === 'researched' && st.gold >= node.unlockGold) {
           void this.callbacks.onBuy(node.partId);
-        } else if (vState === 'owned' && !isCrew) {
+        } else if (vState === 'owned' && !isCrew && !isHullUp) {
           this.close();
           this.callbacks.onEquipPart(node.partId);
         }
@@ -678,25 +682,48 @@ export class DiabloTechTreeModal {
     const buyCheck = canBuyGaragePart(st.faction, node.partId, st.unlocked, st.owned, st.gold);
     const isHelm = isHelmPart(node.partId);
     const isCrew = isCrewTechPart(node.partId);
+    const isHullUp = isHullUpgradePart(node.partId);
 
-    const categoryLabel = isHelm
-      ? 'Leme do Capitão · Comando'
-      : isCrew
-        ? 'Tripulação · Regeneração Passiva'
-        : spec.skill
-          ? 'Relíquia · Habilidade Especial'
-          : spec.ramDamageBonus
-            ? 'Aríete de Proa · Abalroamento'
-            : spec.category === 'accessory'
-              ? 'Acessório de Convés (FreeSample)'
-              : spec.category === 'hull'
-                ? 'Blindagem Lateral do Casco'
-                : spec.category === 'sail'
-                  ? 'Velas & Propulsão'
-                  : 'Armamento Naval';
+    const categoryLabel = isHullUp
+      ? `Evolução Permanente do Casco · Classe ${spec.isHullUpgrade}`
+      : isHelm
+        ? 'Leme do Capitão · Comando'
+        : isCrew
+          ? 'Tripulação · Regeneração Passiva'
+          : spec.skill
+            ? 'Relíquia · Habilidade Especial'
+            : spec.ramDamageBonus
+              ? 'Aríete de Proa · Abalroamento'
+              : spec.category === 'accessory'
+                ? 'Acessório de Convés (FreeSample)'
+                : spec.category === 'hull'
+                  ? 'Blindagem Lateral do Casco'
+                  : spec.category === 'sail'
+                    ? 'Velas & Propulsão'
+                    : 'Armamento Naval';
 
     const stats: Array<{ lbl: string; val: string; highlight?: boolean }> = [];
-    if (isHelm) {
+    if (isHullUp) {
+      const isG = spec.isHullUpgrade === 'G';
+      stats.push({
+        lbl: 'Evolução do Casco',
+        val: isG ? 'Casco M → Casco G (Galeão)' : 'Casco P → Casco M (Veleiro)',
+        highlight: true,
+      });
+      stats.push({
+        lbl: 'Canhões Laterais',
+        val: isG ? '💣 6 Canhões (3 pares)' : '💣 4 Canhões (2 pares)',
+        highlight: true,
+      });
+      stats.push({
+        lbl: 'Mastros & Velas',
+        val: isG ? '⛵ 3 Mastros Completos' : '⛵ 2 Mastros',
+      });
+      stats.push({
+        lbl: 'Tipo de Upgrade',
+        val: '⬆ Permanente (substitui o casco)',
+      });
+    } else if (isHelm) {
       stats.push({ lbl: 'Limite de Tripulação', val: `👥 até ${spec.crewCapacity ?? 2} trip.`, highlight: true });
       stats.push({ lbl: 'Resistência do Leme', val: `❤️ ${spec.hp} HP` });
       stats.push({ lbl: 'Peso', val: `⚖ ${spec.mass}t` });
@@ -878,12 +905,19 @@ export class DiabloTechTreeModal {
       btn.textContent = st.busy
         ? 'Comprando...'
         : buyCheck.ok
-          ? isCrew
-            ? `👥 Recrutar Tripulação · 🪙 ${node.unlockGold}`
-            : `🛒 Comprar & Equipar · 🪙 ${node.unlockGold}`
+          ? isHullUp
+            ? `⬆ Evoluir p/ Casco ${spec.isHullUpgrade} · 🪙 ${node.unlockGold}`
+            : isCrew
+              ? `👥 Recrutar Tripulação · 🪙 ${node.unlockGold}`
+              : `🛒 Comprar & Equipar · 🪙 ${node.unlockGold}`
           : (buyCheck.reason ?? 'Gold insuficiente');
       btn.addEventListener('click', () => void this.callbacks.onBuy(node.partId));
       actionSlot.appendChild(btn);
+    } else if (isHullUp) {
+      const note = document.createElement('div');
+      note.className = 'diablo-passive-note';
+      note.textContent = `Evolução permanente concluída! Seu navio já opera com Casco Classe ${spec.isHullUpgrade}.`;
+      actionSlot.appendChild(note);
     } else if (!isCrew) {
       const btn = document.createElement('button');
       btn.type = 'button';

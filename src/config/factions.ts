@@ -58,6 +58,9 @@ export type PartId =
   // Pre-built FreeSample Deck Accessories
   | 'acc_oars'
   | 'acc_treasure'
+  // Permanent Hull Class Upgrades (P -> M -> G: NOT freely selectable!)
+  | 'hull_class_m'
+  | 'hull_class_g'
   // Equipable Skill Relics
   | 'skill_barrel'
   | 'skill_mortar'
@@ -105,6 +108,8 @@ export interface PartSpec {
   grantedSkills?: SkillModuleKey[];
   /** True for passive Crew Roster tech nodes (not placed as blocks; boosts crew count & HP/s repair!) */
   isCrewTech?: boolean;
+  /** Permanent Hull Class upgrade tier ('M' or 'G') — cannot be freely selected, only upgraded! */
+  isHullUpgrade?: 'M' | 'G';
   /** Total crew roster unlocked by this crew tech tier */
   crewProvided?: number;
   /** Passive hull/block repair rate (HP/s) granted at this crew tier */
@@ -958,6 +963,36 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
     ramDamageBonus: 0.55,
   },
 
+  // ---- PERMANENT HULL CLASS UPGRADES (Casco P -> Casco M -> Casco G!) ----
+  hull_class_m: {
+    id: 'hull_class_m',
+    name: 'Upgrade: Casco Classe M',
+    shortDesc: 'Evolui permanentemente seu barco para Casco M (Veleiro FreeSample · 4 Canhões Laterais · 2 Mastros · Casco reforçado).',
+    category: 'hull',
+    tier: 3,
+    hp: 450,
+    mass: 6.0,
+    cpu: 0,
+    color: '#0d9488',
+    accentColor: '#5eead4',
+    icon: '⛵',
+    isHullUpgrade: 'M',
+  },
+  hull_class_g: {
+    id: 'hull_class_g',
+    name: 'Upgrade: Casco Classe G',
+    shortDesc: 'Evolui permanentemente seu navio para Casco G (Galeão de Guerra · 6 Canhões Laterais · 3 Mastros · Castelo de Popa).',
+    category: 'hull',
+    tier: 4,
+    hp: 900,
+    mass: 14.0,
+    cpu: 0,
+    color: '#b45309',
+    accentColor: '#fde047',
+    icon: '🚢',
+    isHullUpgrade: 'G',
+  },
+
   // ---- EQUIPABLE SKILL MODULES (Must be mounted intact on ship to use!) ----
   skill_barrel: {
     id: 'skill_barrel',
@@ -1076,11 +1111,13 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'ram_iron', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 155, unlockXp: 105 },
       // Tier 3
       { partId: 'skill_barrel', tier: 3, lane: 0, requires: ['hull_light'], unlockGold: 360, unlockXp: 260 },
+      { partId: 'hull_class_m', tier: 3, lane: 0, requires: ['hull_light'], unlockGold: 480, unlockXp: 340 },
       { partId: 'sail_grand_corsair', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 440, unlockXp: 320 },
       { partId: 'cannon_twin', tier: 3, lane: 2, requires: ['cannon_swivel'], unlockGold: 500, unlockXp: 360 },
       { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 410, unlockXp: 290 },
       // Tier 4
       { partId: 'rudder_turbo', tier: 4, lane: 0, requires: ['skill_barrel'], unlockGold: 780, unlockXp: 560 },
+      { partId: 'hull_class_g', tier: 4, lane: 0, requires: ['hull_class_m'], unlockGold: 1300, unlockXp: 950 },
       { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['sail_grand_corsair'], unlockGold: 1020, unlockXp: 760 },
       { partId: 'cannon_volley', tier: 4, lane: 2, requires: ['cannon_twin'], unlockGold: 1120, unlockXp: 840 },
     ],
@@ -1123,11 +1160,13 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'ram_iron', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 165, unlockXp: 110 },
       // Tier 3
       { partId: 'armor_iron', tier: 3, lane: 0, requires: ['hull_oak'], unlockGold: 400, unlockXp: 285 },
+      { partId: 'hull_class_m', tier: 3, lane: 0, requires: ['hull_oak'], unlockGold: 480, unlockXp: 340 },
       { partId: 'skill_mortar', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 480, unlockXp: 345 },
       { partId: 'cannon_imperial_twin', tier: 3, lane: 2, requires: ['cannon_heavy'], unlockGold: 540, unlockXp: 390 },
       { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 420, unlockXp: 300 },
       // Tier 4
       { partId: 'hull_citadel', tier: 4, lane: 0, requires: ['armor_iron'], unlockGold: 860, unlockXp: 640 },
+      { partId: 'hull_class_g', tier: 4, lane: 0, requires: ['hull_class_m'], unlockGold: 1300, unlockXp: 950 },
       { partId: 'sail_galleon', tier: 4, lane: 1, requires: ['skill_mortar'], unlockGold: 960, unlockXp: 720 },
       { partId: 'cannon_colossus', tier: 4, lane: 2, requires: ['cannon_imperial_twin'], unlockGold: 1200, unlockXp: 900 },
     ],
@@ -1170,11 +1209,13 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'acc_oars', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 145, unlockXp: 95 },
       // Tier 3
       { partId: 'cannon_cursed', tier: 3, lane: 0, requires: ['hull_cursed'], unlockGold: 380, unlockXp: 270 },
+      { partId: 'hull_class_m', tier: 3, lane: 0, requires: ['hull_cursed'], unlockGold: 480, unlockXp: 340 },
       { partId: 'skill_ghost', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 460, unlockXp: 335 },
       { partId: 'ram_leviathan', tier: 3, lane: 2, requires: ['ram_spike'], unlockGold: 520, unlockXp: 375 },
       { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 420, unlockXp: 300 },
       // Tier 4
       { partId: 'skill_greek', tier: 4, lane: 0, requires: ['cannon_cursed'], unlockGold: 840, unlockXp: 620 },
+      { partId: 'hull_class_g', tier: 4, lane: 0, requires: ['hull_class_m'], unlockGold: 1300, unlockXp: 950 },
       { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['skill_ghost'], unlockGold: 1020, unlockXp: 760 },
       { partId: 'cannon_hellfire', tier: 4, lane: 2, requires: ['ram_leviathan'], unlockGold: 1140, unlockXp: 860 },
     ],
@@ -1218,6 +1259,19 @@ export function getHelmCpuCapacity(
 /** True when a PartId is a passive Crew Roster Tech upgrade */
 export function isCrewTechPart(partId: PartId): boolean {
   return Boolean(PARTS_CATALOG[partId]?.isCrewTech);
+}
+
+/** True when a PartId is a permanent Hull Class Upgrade (Casco P -> Casco M -> Casco G) */
+export function isHullUpgradePart(partId: PartId): boolean {
+  return Boolean(PARTS_CATALOG[partId]?.isHullUpgrade);
+}
+
+/** Returns the captain's current permanent Hull Size Class ('P' starter -> 'M' -> 'G') from owned upgrades! */
+export function getHighestOwnedHullSize(owned: readonly PartId[] | undefined): 'P' | 'M' | 'G' {
+  if (!owned || owned.length === 0) return 'P';
+  if (owned.includes('hull_class_g')) return 'G';
+  if (owned.includes('hull_class_m')) return 'M';
+  return 'P';
 }
 
 /** Computes active crew count & HP/s repair regeneration from unlocked Crew Techs capped by the mounted Helm! */
@@ -1349,10 +1403,10 @@ export function getFactionPartList(faction: FactionId): PartId[] {
   return Array.from(set);
 }
 
-/** Maps any equipable PartId to its Need-for-Speed Garage modular slot (null for passive crew techs) */
+/** Maps any equipable PartId to its Need-for-Speed Garage modular slot (null for passive crew & permanent hull upgrades) */
 export function getPartLoadoutSlot(partId: PartId): LoadoutSlotKey | null {
   const spec = PARTS_CATALOG[partId];
-  if (!spec || spec.isCrewTech) return null;
+  if (!spec || spec.isCrewTech || spec.isHullUpgrade) return null;
   if (spec.isHelm) return 'helm';
   if (spec.cannon) return 'cannons';
   if (spec.ramDamageBonus || partId === 'prow_wood') return 'ram';

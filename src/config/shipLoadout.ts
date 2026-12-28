@@ -1,5 +1,6 @@
 import {
   FACTIONS,
+  getHighestOwnedHullSize,
   getPartLoadoutSlot,
   isFactionId,
   isPartId,
@@ -589,17 +590,23 @@ export function sanitizeShipLoadout(
   };
 
   if (!raw || typeof raw !== 'object') {
-    return createStarterLoadout(fallbackFaction, 'P');
+    const size = ownedParts ? getHighestOwnedHullSize(ownedParts) : 'P';
+    return createStarterLoadout(fallbackFaction, size);
   }
   const obj = raw as Record<string, unknown>;
   const faction: FactionId = isFactionId(obj.faction) ? obj.faction : fallbackFaction;
-  const starter = createStarterLoadout(faction, 'P');
+  const enforcedSize = ownedParts ? getHighestOwnedHullSize(ownedParts) : null;
+  const starter = createStarterLoadout(faction, enforcedSize ?? 'P');
 
   if (obj.version === 2 && obj.slots && typeof obj.slots === 'object') {
     const s = obj.slots as Record<string, unknown>;
-    let hullId: HullId = isHullId(obj.hullId) ? obj.hullId : starter.hullId;
+    let hullId: HullId = enforcedSize
+      ? getDefaultHullForFaction(faction, enforcedSize)
+      : isHullId(obj.hullId)
+        ? obj.hullId
+        : starter.hullId;
     if (HULL_MODELS[hullId].faction !== faction) {
-      hullId = getDefaultHullForFaction(faction, HULL_MODELS[hullId].sizeClass);
+      hullId = getDefaultHullForFaction(faction, enforcedSize ?? HULL_MODELS[hullId].sizeClass);
     }
     return {
       version: 2,
@@ -617,10 +624,10 @@ export function sanitizeShipLoadout(
     };
   }
 
-  // Graceful migration from legacy voxel-block ShipBlueprint: pick matching P/M/G hull & highest-tier parts!
+  // Graceful migration from legacy voxel-block ShipBlueprint: strictly respect owned hull upgrade tier!
   if (Array.isArray(obj.blocks)) {
     const blocks = obj.blocks as Array<{ partId?: unknown }>;
-    const size: HullSizeClass = blocks.length >= 44 ? 'G' : blocks.length >= 24 ? 'M' : 'P';
+    const size: HullSizeClass = enforcedSize ?? (blocks.length >= 44 ? 'G' : blocks.length >= 24 ? 'M' : 'P');
     const migrated = createStarterLoadout(faction, size);
     for (const b of blocks) {
       if (!isPartId(b.partId)) continue;

@@ -4,6 +4,7 @@ import {
   canResearchTechNode,
   getDefaultFactionXpMap,
   getDefaultUnlockedTechsMap,
+  getHighestOwnedHullSize,
   isFactionId,
   sanitizeFactionXpMap,
   sanitizeUnlockedTechsMap,
@@ -86,11 +87,12 @@ function sanitizeLoadoutsMap(
 }
 
 export function getActiveLoadoutForProfile(profile: CaptainProfile, faction = profile.faction_id): ShipLoadout {
+  const owned = profile.owned_parts[faction];
   const saved = profile.ship_blueprints[faction];
   if (saved) {
-    return sanitizeShipLoadout(saved, faction, profile.owned_parts[faction]);
+    return sanitizeShipLoadout(saved, faction, owned);
   }
-  return createStarterLoadout(faction, 'P');
+  return createStarterLoadout(faction, getHighestOwnedHullSize(owned));
 }
 
 function mapRow(row: ProfileRow): CaptainProfile {
