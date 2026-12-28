@@ -1,7 +1,6 @@
-// Physically-dispersed 6-component AGGRESSIVE Gerstner (trochoidal) ocean wave field
-// inspired by Dead in the Water (PS1): towering open-ocean swells that physically shove & launch boats,
-// while calming smoothly into serene sheltered water around islands and reefs â€” PLUS dynamic radial
-// shockwave swells triggered by ship explosions, mortars, bomb barrels, Greek fire, and Dutchman breaches!
+// Physically-dispersed 6-component Gerstner (trochoidal) ocean wave field
+// with sheltered calm water around islands, weight-scaled Kelvin wakes, and realistic AAA-proportioned
+// normal impact ripples scaled by ship mass (no exaggerated high-impact tsunami walls).
 // Synchronized 100% between CPU ship buoyancy/physics and GPU vertex shader.
 
 import type { IslandCollider } from './ChunkGenerator';
@@ -13,7 +12,10 @@ const BASE_OMEGA = (Math.PI * 2) / OCEAN_WAVE_CYCLE_SEC;
 export const ISLAND_SHELTER_DIST = 34.0;
 export const ISLAND_MIN_WAVE_SCALE = 0.18;
 
-export const MAX_OCEAN_SHOCKWAVES = 40;
+export const MAX_OCEAN_SHOCKWAVES = 24;
+/** AAA physical cap so impact waves always remain grounded, realistic ocean swells (never giant tsunami spikes) */
+const MAX_NORMAL_IMPACT_AMPLITUDE = 0.95;
+const MAX_NORMAL_IMPACT_RADIUS = 44.0;
 
 export interface OceanShockwave {
   x: number;
@@ -43,9 +45,8 @@ export function isFlatOceanMode(): boolean {
 }
 
 /**
- * Spawns an UNBOUNDED physical + visual extravagant ocean shockwave ring from an explosion, skill, or cannon impact!
- * Every impact ALWAYS creates a brand-new independent wave that superimposes (sums) on top of existing ones â€”
- * existing waves are never merged, moved, or restarted, so their animation never resets.
+ * Spawns a realistic AAA-proportioned normal ocean impact wave (capped cleanly at natural sea swell heights).
+ * Every impact creates an independent ripple that superimposes smoothly on top of existing waves without resetting them.
  */
 export function triggerOceanShockwave(opts: {
   x: number;
@@ -56,13 +57,15 @@ export function triggerOceanShockwave(opts: {
   maxRadius?: number;
   duration?: number;
 }): void {
-  const amplitude = Number.isFinite(opts.amplitude) ? Math.max(0.15, opts.amplitude) : 0.8;
-  // Scale wavelength naturally with amplitude so extravagant 8m-30m+ waves look like majestic ocean walls (never jagged spikes)
-  const rawWavelength = opts.wavelength ?? 15;
-  const wavelength = Math.max(rawWavelength, amplitude * 3.8 + 5.2);
-  const speed = opts.speed ?? (24 + amplitude * 2.2);
-  const maxRadius = Math.max(opts.maxRadius ?? 85, wavelength * 3.4);
-  const duration = opts.duration ?? Math.max(2.1, maxRadius / Math.max(10, speed) + 0.65);
+  const rawAmp = Number.isFinite(opts.amplitude) ? opts.amplitude : 0.45;
+  const amplitude = Math.max(0.14, Math.min(MAX_NORMAL_IMPACT_AMPLITUDE, rawAmp));
+  const wavelength = Math.max(7.5, Math.min(18.0, opts.wavelength ?? 9.5 + amplitude * 6.5));
+  const speed = Math.max(12.0, Math.min(22.0, opts.speed ?? 14.5 + amplitude * 6.0));
+  const maxRadius = Math.max(14.0, Math.min(MAX_NORMAL_IMPACT_RADIUS, opts.maxRadius ?? 18.0 + amplitude * 24.0));
+  const duration = Math.max(
+    1.1,
+    Math.min(2.8, opts.duration ?? maxRadius / Math.max(10, speed) + 0.45)
+  );
 
   const entry: OceanShockwave = {
     x: opts.x,
@@ -72,12 +75,12 @@ export function triggerOceanShockwave(opts: {
     speed,
     amplitude,
     k: (Math.PI * 2) / wavelength,
-    ringSigma: wavelength * 0.94,
+    ringSigma: wavelength * 0.82,
     maxRadius,
   };
 
   if (activeShockwaves.length >= MAX_OCEAN_SHOCKWAVES) {
-    // Pool full: retire only the wave with the least REMAINING energy (one that is already almost gone)
+    // Pool full: retire only the ripple with the least remaining energy
     let replaceIdx = 0;
     let lowestEnergy = Infinity;
     for (let i = 0; i < activeShockwaves.length; i++) {
@@ -90,7 +93,6 @@ export function triggerOceanShockwave(opts: {
       }
     }
     if (amplitude < lowestEnergy) return;
-    // Swap-remove the faded wave and append the new one (other waves keep their exact age & position)
     activeShockwaves[replaceIdx] = activeShockwaves[activeShockwaves.length - 1];
     activeShockwaves[activeShockwaves.length - 1] = entry;
   } else {
@@ -99,103 +101,74 @@ export function triggerOceanShockwave(opts: {
 }
 
 /**
- * Generates an UNBOUNDED extravagant ocean wave scaled by cannonball size (radius), shot level, and bullet damage!
- * No artificial upper limit: higher-level giant cannonballs unleash colossal roaring waves across the sea.
+ * Generates a realistic AAA normal impact wave scaled smoothly by ship weight (`mass`).
+ * Light skiffs (~6t) leave crisp modest ripples; heavy ironclad galleons (35t-60t+) displace
+ * grounded, heavier normal swells without any exaggerated high-impact tsunami walls.
  */
-export function triggerCannonImpactWave(
-  x: number,
-  z: number,
-  projectileRadius: number,
-  level: number,
-  damage = 0,
-  isHullHit = false
-): void {
-  const safeRadius = Number.isFinite(projectileRadius) ? Math.max(0.2, projectileRadius) : 0.25;
-  const safeLevel = Number.isFinite(level) ? Math.max(1, level) : 1;
-  const safeDamage = Number.isFinite(damage) ? Math.max(0, damage) : 0;
-
-  // Uncapped bullet power combining caliber, level, and raw damage
-  const sizePower = Math.max(0.15, (safeRadius - 0.16) / 0.52);
-  const levelPower = Math.max(0, safeLevel - 1) * 0.2;
-  const damagePower = safeDamage / 90;
-  const totalPower = 0.25 + sizePower * 0.62 + levelPower + damagePower * 0.48;
-
-  const hullScale = isHullHit ? 0.72 : 1.0;
-  const amplitude = (0.38 + totalPower * 1.18) * hullScale;
-  const wavelength = (7.2 + totalPower * 3.4) * (isHullHit ? 0.92 : 1.0);
-  const speed = 18.5 + totalPower * 4.4;
-  const maxRadius = (24 + totalPower * 21) * (isHullHit ? 0.8 : 1.0);
-
-  triggerOceanShockwave({
-    x,
-    z,
-    amplitude,
-    speed,
-    wavelength,
-    maxRadius,
-  });
-}
-
-/**
- * Generates an UNBOUNDED extravagant skill or ship-explosion ocean tsunami scaled by caster level, ship scale, and damage!
- */
-export function triggerSkillWave(opts: {
+export function triggerShipWeightImpactWave(opts: {
   x: number;
   z: number;
-  baseAmplitude: number;
-  level?: number;
-  scale?: number;
-  damage?: number;
-  speedBase?: number;
-  wavelengthBase?: number;
-  maxRadiusBase?: number;
+  mass?: number;
+  intensity?: number;
+  kind?: 'collision' | 'crush' | 'sunk' | 'emerge' | 'submerge' | 'blast';
 }): void {
-  const lvl = Math.max(1, opts.level ?? 1);
-  const scl = Math.max(0.8, opts.scale ?? 1);
-  const dmg = Math.max(0, opts.damage ?? 0);
+  const mass = Math.max(3, Number.isFinite(opts.mass) ? (opts.mass as number) : 12);
+  const intensity = Math.max(0.25, Math.min(1.25, opts.intensity ?? 1.0));
+  // Smooth displacement-weight curve: ~0.68 for 6t boat -> 1.0 for 12t -> ~1.95 for 45t+ dreadnought
+  const weightFactor = Math.max(0.45, Math.min(1.95, Math.pow(mass / 12.0, 0.56)));
 
-  // Uncapped power multiplier so giant high-level ships trigger truly extravagant waves!
-  const powerMult = 1 + (lvl - 1) * 0.19 + Math.max(0, scl - 1) * 0.48 + dmg / 260;
-  const amplitude = opts.baseAmplitude * powerMult;
-  const wavelength = (opts.wavelengthBase ?? 14) + (powerMult - 1) * 6.8;
-  const speed = (opts.speedBase ?? 26) + (powerMult - 1) * 5.2;
-  const maxRadius = (opts.maxRadiusBase ?? 76) + (powerMult - 1) * 34;
+  let baseAmp = 0.42;
+  let baseRadius = 24;
+  let baseWave = 10.5;
+  let baseSpeed = 16.5;
 
-  triggerOceanShockwave({
-    x: opts.x,
-    z: opts.z,
-    amplitude,
-    speed,
-    wavelength,
-    maxRadius,
-  });
-}
+  switch (opts.kind) {
+    case 'sunk':
+      baseAmp = 0.54;
+      baseRadius = 30;
+      baseWave = 12.5;
+      baseSpeed = 17.5;
+      break;
+    case 'emerge':
+      baseAmp = 0.56;
+      baseRadius = 32;
+      baseWave = 12.0;
+      baseSpeed = 18.5;
+      break;
+    case 'submerge':
+      baseAmp = 0.36;
+      baseRadius = 24;
+      baseWave = 10.5;
+      baseSpeed = 16.0;
+      break;
+    case 'crush':
+      baseAmp = 0.5;
+      baseRadius = 28;
+      baseWave = 11.5;
+      baseSpeed = 17.5;
+      break;
+    case 'blast':
+      baseAmp = 0.38;
+      baseRadius = 24;
+      baseWave = 9.8;
+      baseSpeed = 17.0;
+      break;
+    case 'collision':
+    default:
+      baseAmp = 0.38;
+      baseRadius = 22;
+      baseWave = 9.5;
+      baseSpeed = 15.8;
+      break;
+  }
 
-/**
- * Generates an UNBOUNDED water-impact wave when a ship plunges back into the ocean from height!
- * Scales directly with fallHeight (meters plunged), downward impactSpeed, and ship mass/level.
- */
-export function triggerLandingWave(opts: {
-  x: number;
-  z: number;
-  fallHeight: number;
-  impactSpeed: number;
-  shipMass?: number;
-  shipLevel?: number;
-  crushBoost?: number;
-}): void {
-  const fh = Math.max(0.2, opts.fallHeight);
-  const spd = Math.max(1.5, opts.impactSpeed);
-  const massFactor = Math.pow(Math.max(0.7, opts.shipMass ?? 1), 0.32);
-  const lvlFactor = 1 + Math.max(0, (opts.shipLevel ?? 1) - 1) * 0.08;
-  const boost = opts.crushBoost ?? 1.0;
-
-  // Higher fall height + heavier ship -> dramatically larger slamming splash tsunami!
-  const dropEnergy = (0.35 + fh * 0.44 + spd * 0.075) * massFactor * lvlFactor * boost;
-  const amplitude = 0.34 + dropEnergy * 0.84;
-  const wavelength = Math.max(amplitude * 3.8 + 5.5, 7.8 + dropEnergy * 2.6);
-  const speed = 18.5 + dropEnergy * 3.2;
-  const maxRadius = 26 + dropEnergy * 18;
+  const amplitude = Math.min(MAX_NORMAL_IMPACT_AMPLITUDE, baseAmp * weightFactor * intensity);
+  const maxRadius = Math.min(
+    MAX_NORMAL_IMPACT_RADIUS,
+    baseRadius + (weightFactor - 0.6) * 11.0 + intensity * 4.5
+  );
+  const wavelength = Math.min(17.5, baseWave + (weightFactor - 0.6) * 3.8);
+  const speed = Math.min(21.5, baseSpeed + (weightFactor - 0.6) * 2.2);
 
   triggerOceanShockwave({
     x: opts.x,
@@ -299,11 +272,11 @@ function refreshWakeStamp(w: WakeStamp): void {
 
 function emitWakeStamp(ship: WakeEmitterShip, bowX: number, bowZ: number, fwdSpeed: number, spacing: number): void {
   // Waves created by a moving ship obey its real displacement WEIGHT (mass)!
-  // Light corsair sloops skim cleanly; heavy ironclad galleons carve towering wakes!
+  // Light corsair sloops skim cleanly; heavy ironclad galleons carve deeper, fuller AAA wakes!
   const mass = Math.max(2, ship.stats.mass || 10);
-  const weightNorm = Math.pow(mass / 12.0, 0.72); // ~0.45 for light 4t boat -> 1.0 for 12t -> 2.8+ for 50t+ dreadnought
+  const weightNorm = Math.min(2.15, Math.pow(mass / 12.0, 0.65)); // ~0.50 for light 4t boat -> 1.0 for 12t -> ~2.15 for 45t+ dreadnought
   const hullR = ship.stats.hullRadius;
-  const speedF = Math.min(1.9, fwdSpeed / 13);
+  const speedF = Math.min(1.65, fwdSpeed / 13);
   const w: WakeStamp = {
     ownerId: ship.id,
     x: bowX,
@@ -312,14 +285,14 @@ function emitWakeStamp(ship: WakeEmitterShip, bowX: number, bowZ: number, fwdSpe
     sinY: Math.sin(ship.yaw),
     cosY: Math.cos(ship.yaw),
     age: 0,
-    life: 3.4 + Math.min(6.5, weightNorm * 2.2) + hullR * 0.1,
+    life: 3.0 + Math.min(5.2, weightNorm * 1.9) + hullR * 0.08,
     r0: hullR * 0.55,
     spreadSpeed: fwdSpeed * KELVIN_TAN,
-    // Directly proportional to hull displacement weight!
-    amp0: (0.14 + weightNorm * 0.34 + hullR * 0.04) * speedF * 0.82,
-    sigma0: spacing * (0.75 + Math.min(0.45, weightNorm * 0.12)),
-    armW0: 0.75 + hullR * 0.25 + Math.min(3.2, weightNorm * 0.72),
-    foam0: Math.min(1.4, 0.32 + speedF * 0.32 + weightNorm * 0.28),
+    // Directly proportional to hull displacement weight, cleanly capped to AAA sea proportions!
+    amp0: Math.min(0.74, (0.12 + weightNorm * 0.27 + hullR * 0.03) * speedF * 0.78),
+    sigma0: spacing * (0.75 + Math.min(0.4, weightNorm * 0.11)),
+    armW0: 0.75 + hullR * 0.22 + Math.min(2.6, weightNorm * 0.62),
+    foam0: Math.min(1.15, 0.28 + speedF * 0.28 + weightNorm * 0.24),
     spread: 0,
     amp: 0,
     sigma: 0,
@@ -728,8 +701,8 @@ export function sampleWave(
       slopeZ += dHdR * (dz * invD);
     }
 
-    // Outward moving wavefront vertical velocity dh/dt = -speed * dh/dr -> launches boats airborne!
-    velY += -dHdR * sw.speed;
+    // Outward moving wavefront vertical velocity dh/dt = -speed * dh/dr (moderated for natural AAA swells)
+    velY += -dHdR * sw.speed * 0.55;
   }
 
   return {

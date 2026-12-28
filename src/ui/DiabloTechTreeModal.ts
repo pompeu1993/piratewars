@@ -1,0 +1,824 @@
+import {
+  canUnlockTechNode,
+  FACTIONS,
+  isCrewTechPart,
+  isHelmPart,
+  PARTS_CATALOG,
+  SKILL_SHORT_BADGES,
+  type FactionId,
+  type FactionTechNode,
+  type PartId,
+} from '../config/factions';
+
+export interface DiabloTechTreeState {
+  faction: FactionId;
+  unlocked: readonly PartId[];
+  gold: number;
+  xp: number;
+  busy: boolean;
+}
+
+export interface DiabloTechTreeCallbacks {
+  onUnlock: (partId: PartId) => Promise<void> | void;
+  onEquipPart: (partId: PartId) => void;
+  onSwitchFaction: () => void;
+  onClose: () => void;
+}
+
+const CANVAS_W = 1220;
+const CANVAS_H = 770;
+const ROOT_POS = { x: 610, y: 78 };
+
+const TIER_ROMAN: Record<1 | 2 | 3 | 4, string> = {
+  1: 'I',
+  2: 'II',
+  3: 'III',
+  4: 'IV',
+};
+
+const TIER_TITLES: Record<1 | 2 | 3 | 4, string> = {
+  1: 'FUNDAÇÃO',
+  2: 'VETERANO',
+  3: 'MESTRE',
+  4: 'ÁPICE MÍTICO',
+};
+
+/**
+ * Diablo-style organic branching coordinates (5 radiating branches around the Center Captain's Helm spine).
+ * Lane 0: Casco & Defesa (far left)
+ * Lane 1: Velas & Relíquias (mid left)
+ * Lane 3: Leme do Capitão — CPU & Skills (center spine)
+ * Lane 4: Tripulação & Reparo (mid right, diagonally wired to each Helm tier)
+ * Lane 2: Armas & Artilharia (far right)
+ */
+const BRANCH_COORDS: Record<number, Record<1 | 2 | 3 | 4, { x: number; y: number }>> = {
+  0: {
+    1: { x: 185, y: 228 },
+    2: { x: 148, y: 374 },
+    3: { x: 132, y: 522 },
+    4: { x: 150, y: 676 },
+  },
+  1: {
+    1: { x: 392, y: 214 },
+    2: { x: 364, y: 362 },
+    3: { x: 350, y: 514 },
+    4: { x: 368, y: 676 },
+  },
+  3: {
+    1: { x: 610, y: 204 },
+    2: { x: 610, y: 354 },
+    3: { x: 610, y: 506 },
+    4: { x: 610, y: 676 },
+  },
+  4: {
+    1: { x: 828, y: 232 },
+    2: { x: 852, y: 382 },
+    3: { x: 866, y: 530 },
+    4: { x: 848, y: 678 },
+  },
+  2: {
+    1: { x: 1035, y: 228 },
+    2: { x: 1072, y: 374 },
+    3: { x: 1088, y: 522 },
+    4: { x: 1070, y: 676 },
+  },
+};
+
+const BRANCH_HEADERS: Array<{ x: number; y: number; icon: string; label: string; lane: number }> = [
+  { x: 185, y: 152, icon: '🛡️', label: 'CASCO & DEFESA', lane: 0 },
+  { x: 392, y: 142, icon: '⛵', label: 'VELAS & RELÍQUIAS', lane: 1 },
+  { x: 610, y: 148, icon: '☸', label: 'LEME · CPU', lane: 3 },
+  { x: 828, y: 158, icon: '👥', label: 'TRIPULAÇÃO', lane: 4 },
+  { x: 1035, y: 152, icon: '⚔️', label: 'ARMAS & PODER', lane: 2 },
+];
+
+type NodeVisualState = 'unlocked' | 'available' | 'prereq-met' | 'locked';
+
+export class DiabloTechTreeModal {
+  private readonly overlay: HTMLDivElement;
+  private readonly factionBadgeEl: HTMLSpanElement;
+  private readonly titleEl: HTMLHeadingElement;
+  private readonly mottoEl: HTMLParagraphElement;
+  private readonly goldEl: HTMLSpanElement;
+  private readonly xpEl: HTMLSpanElement;
+  private readonly progressTextEl: HTMLSpanElement;
+  private readonly progressFillEl: HTMLDivElement;
+  private readonly viewport: HTMLDivElement;
+  private readonly stage: HTMLDivElement;
+  private readonly svgLayer: SVGSVGElement;
+  private readonly nodesLayer: HTMLDivElement;
+  private readonly inspector: HTMLDivElement;
+  private readonly zoomLabel: HTMLSpanElement;
+
+  private visible = false;
+  private state: DiabloTechTreeState | null = null;
+  private selectedPartId: PartId = 'core_helm';
+
+  // Smooth pan & zoom camera for the full tree canvas
+  private scale = 1;
+  private panX = 0;
+  private panY = 0;
+  private dragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private panStartX = 0;
+  private panStartY = 0;
+
+  constructor(
+    container: HTMLElement,
+    private callbacks: DiabloTechTreeCallbacks
+  ) {
+    this.overlay = document.createElement('div');
+    this.overlay.className = 'diablo-tree-overlay hidden';
+    this.overlay.setAttribute('role', 'dialog');
+    this.overlay.setAttribute('aria-modal', 'true');
+    this.overlay.setAttribute('aria-label', 'Árvore de Tecnologias Completa');
+
+    this.overlay.innerHTML = `
+      <div class="diablo-tree-shell">
+        <header class="diablo-tree-header">
+          <div class="diablo-tree-brand">
+            <span class="diablo-tree-crest" data-el="factionBadge">⚔️</span>
+            <div>
+              <h2 class="diablo-tree-title" data-el="title">ÁRVORE DE TECNOLOGIAS</h2>
+              <p class="diablo-tree-motto" data-el="motto">Evolua sua frota através dos ramos da facção</p>
+            </div>
+          </div>
+
+          <div class="diablo-tree-metrics">
+            <span class="diablo-metric gold" data-el="gold">🪙 0 Gold</span>
+            <span class="diablo-metric xp" data-el="xp">⭐ 0 XP</span>
+            <div class="diablo-progress-box">
+              <span data-el="progressText">0 / 20</span>
+              <div class="diablo-progress-track">
+                <div class="diablo-progress-fill" data-el="progressFill" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="diablo-tree-header-actions">
+            <button type="button" class="diablo-btn-ghost" data-el="switchFactionBtn">⇄ Trocar Facção</button>
+            <button type="button" class="diablo-btn-close" data-el="closeBtn" title="Fechar (ESC)">✕ Fechar</button>
+          </div>
+        </header>
+
+        <div class="diablo-tree-body">
+          <div class="diablo-tree-viewport" data-el="viewport">
+            <div class="diablo-tree-vignette"></div>
+            <div class="diablo-tree-stage" data-el="stage">
+              <svg class="diablo-tree-svg" data-el="svgLayer" viewBox="0 0 ${CANVAS_W} ${CANVAS_H}" width="${CANVAS_W}" height="${CANVAS_H}"></svg>
+              <div class="diablo-tree-nodes" data-el="nodesLayer"></div>
+            </div>
+
+            <div class="diablo-tree-legend">
+              <span><i class="dot unlocked"></i>Liberado</span>
+              <span><i class="dot available"></i>Disponível</span>
+              <span><i class="dot prereq"></i>Sem Recursos</span>
+              <span><i class="dot locked"></i>Bloqueado</span>
+            </div>
+
+            <div class="diablo-zoom-bar">
+              <button type="button" class="diablo-zoom-btn" data-el="zoomOutBtn" title="Diminuir zoom">−</button>
+              <button type="button" class="diablo-zoom-fit" data-el="zoomFitBtn" title="Enquadrar árvore completa">
+                <span data-el="zoomLabel">100%</span> · Ajustar
+              </button>
+              <button type="button" class="diablo-zoom-btn" data-el="zoomInBtn" title="Aumentar zoom">+</button>
+            </div>
+          </div>
+
+          <aside class="diablo-inspector" data-el="inspector"></aside>
+        </div>
+      </div>
+    `;
+    container.appendChild(this.overlay);
+
+    const q = <T extends Element>(name: string): T => {
+      const el = this.overlay.querySelector(`[data-el="${name}"]`);
+      if (!el) throw new Error(`DiabloTechTreeModal element missing: ${name}`);
+      return el as T;
+    };
+
+    this.factionBadgeEl = q('factionBadge');
+    this.titleEl = q('title');
+    this.mottoEl = q('motto');
+    this.goldEl = q('gold');
+    this.xpEl = q('xp');
+    this.progressTextEl = q('progressText');
+    this.progressFillEl = q('progressFill');
+    this.viewport = q('viewport');
+    this.stage = q('stage');
+    this.svgLayer = q('svgLayer');
+    this.nodesLayer = q('nodesLayer');
+    this.inspector = q('inspector');
+    this.zoomLabel = q('zoomLabel');
+
+    this.overlay.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.overlay.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
+
+    // Close on backdrop click or Close button
+    this.overlay.addEventListener('click', (e) => {
+      if (e.target === this.overlay) this.close();
+    });
+    q<HTMLButtonElement>('closeBtn').addEventListener('click', () => this.close());
+    q<HTMLButtonElement>('switchFactionBtn').addEventListener('click', () => {
+      this.close();
+      this.callbacks.onSwitchFaction();
+    });
+
+    // Zoom buttons
+    q<HTMLButtonElement>('zoomInBtn').addEventListener('click', () => this.stepZoom(1.18));
+    q<HTMLButtonElement>('zoomOutBtn').addEventListener('click', () => this.stepZoom(1 / 1.18));
+    q<HTMLButtonElement>('zoomFitBtn').addEventListener('click', () => this.fitToView());
+
+    // Wheel zoom centered at pointer
+    this.viewport.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.visible) return;
+        e.preventDefault();
+        const rect = this.viewport.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        this.zoomAround(cx, cy, factor);
+      },
+      { passive: false }
+    );
+
+    // Drag to pan canvas
+    this.viewport.addEventListener('pointerdown', (e) => {
+      if ((e.target as HTMLElement).closest('button, .diablo-node')) return;
+      this.dragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.panStartX = this.panX;
+      this.panStartY = this.panY;
+      this.viewport.classList.add('grabbing');
+      try {
+        this.viewport.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    });
+
+    this.viewport.addEventListener('pointermove', (e) => {
+      if (!this.dragging) return;
+      this.panX = this.panStartX + (e.clientX - this.dragStartX);
+      this.panY = this.panStartY + (e.clientY - this.dragStartY);
+      this.applyTransform();
+    });
+
+    const endDrag = (e: PointerEvent) => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.viewport.classList.remove('grabbing');
+      try {
+        if (this.viewport.hasPointerCapture(e.pointerId)) {
+          this.viewport.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    };
+    this.viewport.addEventListener('pointerup', endDrag);
+    this.viewport.addEventListener('pointercancel', endDrag);
+
+    window.addEventListener('keydown', (e) => {
+      if (!this.visible) return;
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.close();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (this.visible) this.fitToView();
+    });
+  }
+
+  open(state: DiabloTechTreeState, focusPartId?: PartId): void {
+    this.state = state;
+    const fDef = FACTIONS[state.faction];
+    if (focusPartId && fDef.techTree.some((n) => n.partId === focusPartId)) {
+      this.selectedPartId = focusPartId;
+    } else if (!fDef.techTree.some((n) => n.partId === this.selectedPartId)) {
+      // Default selection: first currently unlockable node, otherwise Captain's Helm T2
+      const firstAvail = fDef.techTree.find(
+        (n) =>
+          !state.unlocked.includes(n.partId) &&
+          canUnlockTechNode(state.faction, n.partId, state.unlocked, state.gold, state.xp).ok
+      );
+      this.selectedPartId =
+        firstAvail?.partId ??
+        fDef.techTree.find((n) => n.lane === 3 && n.tier === 2)?.partId ??
+        'core_helm';
+    }
+
+    this.visible = true;
+    this.overlay.classList.remove('hidden');
+    this.render();
+    // Fit the full 20-node tree inside the viewport on next layout frame
+    requestAnimationFrame(() => this.fitToView());
+  }
+
+  update(state: DiabloTechTreeState): void {
+    this.state = state;
+    if (!this.visible) return;
+    const fDef = FACTIONS[state.faction];
+    if (!fDef.techTree.some((n) => n.partId === this.selectedPartId)) {
+      this.selectedPartId = 'core_helm';
+    }
+    this.render();
+  }
+
+  close(): void {
+    if (!this.visible) return;
+    this.visible = false;
+    this.dragging = false;
+    this.overlay.classList.add('hidden');
+    this.callbacks.onClose();
+  }
+
+  get isVisible(): boolean {
+    return this.visible;
+  }
+
+  private fitToView(): void {
+    const rect = this.viewport.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    const padX = 28;
+    const padY = 44;
+    const sx = (rect.width - padX) / CANVAS_W;
+    const sy = (rect.height - padY) / CANVAS_H;
+    this.scale = Math.max(0.42, Math.min(1.18, Math.min(sx, sy)));
+    this.panX = (rect.width - CANVAS_W * this.scale) * 0.5;
+    this.panY = (rect.height - CANVAS_H * this.scale) * 0.5 - 6;
+    this.applyTransform();
+  }
+
+  private stepZoom(factor: number): void {
+    const rect = this.viewport.getBoundingClientRect();
+    this.zoomAround(rect.width * 0.5, rect.height * 0.5, factor);
+  }
+
+  private zoomAround(cx: number, cy: number, factor: number): void {
+    const nextScale = Math.max(0.4, Math.min(1.75, this.scale * factor));
+    const ratio = nextScale / this.scale;
+    this.panX = cx - (cx - this.panX) * ratio;
+    this.panY = cy - (cy - this.panY) * ratio;
+    this.scale = nextScale;
+    this.applyTransform();
+  }
+
+  private applyTransform(): void {
+    this.stage.style.transform = `translate(${this.panX.toFixed(1)}px, ${this.panY.toFixed(1)}px) scale(${this.scale.toFixed(4)})`;
+    this.zoomLabel.textContent = `${Math.round(this.scale * 100)}%`;
+  }
+
+  private getNodePos(node: FactionTechNode): { x: number; y: number } {
+    return BRANCH_COORDS[node.lane]?.[node.tier] ?? { x: 610, y: 360 };
+  }
+
+  private getNodeState(node: FactionTechNode, state: DiabloTechTreeState): NodeVisualState {
+    if (state.unlocked.includes(node.partId)) return 'unlocked';
+    const prereqsMet = node.requires.every((r) => state.unlocked.includes(r));
+    if (!prereqsMet) return 'locked';
+    if (state.gold >= node.unlockGold && state.xp >= node.unlockXp) return 'available';
+    return 'prereq-met';
+  }
+
+  /** Collects the full transitive prerequisite ancestor chain for highlighting glowing Diablo paths! */
+  private collectAncestorChain(partId: PartId, tree: readonly FactionTechNode[]): Set<PartId> {
+    const out = new Set<PartId>();
+    const byId = new Map<PartId, FactionTechNode>();
+    for (const n of tree) byId.set(n.partId, n);
+    const stack: PartId[] = [partId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (out.has(cur)) continue;
+      out.add(cur);
+      const node = byId.get(cur);
+      if (node) {
+        for (const req of node.requires) {
+          stack.push(req);
+        }
+      }
+    }
+    return out;
+  }
+
+  private render(): void {
+    if (!this.state) return;
+    const st = this.state;
+    const fDef = FACTIONS[st.faction];
+    const tree = fDef.techTree;
+    const unlockedSet = new Set<PartId>(st.unlocked);
+    const unlockedCount = tree.filter((n) => unlockedSet.has(n.partId)).length;
+    const totalCount = tree.length;
+
+    // Tint CSS variables cleanly to active faction theme!
+    this.overlay.style.setProperty('--diablo-faction-color', fDef.primaryColor);
+    this.overlay.style.setProperty('--diablo-faction-accent', fDef.accentColor);
+
+    this.factionBadgeEl.textContent = fDef.badgeIcon;
+    this.titleEl.textContent = `ÁRVORE DE TECNOLOGIAS · ${fDef.name.toUpperCase()}`;
+    this.mottoEl.textContent = fDef.motto;
+    this.goldEl.textContent = `🪙 ${st.gold} Gold`;
+    this.xpEl.textContent = `⭐ ${st.xp} XP`;
+    this.progressTextEl.textContent = `${unlockedCount} / ${totalCount} Liberadas`;
+    this.progressFillEl.style.width = `${Math.round((unlockedCount / Math.max(1, totalCount)) * 100)}%`;
+
+    const ancestorChain = this.collectAncestorChain(this.selectedPartId, tree);
+    const byId = new Map<PartId, FactionTechNode>();
+    for (const n of tree) byId.set(n.partId, n);
+
+    // 1. Render SVG Diablo Branching Conduits + Engraved Tier Arcs
+    const svgParts: string[] = [];
+    svgParts.push(`
+      <defs>
+        <filter id="diabloGlowGold" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="3.4" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <radialGradient id="diabloHalo" cx="50%" cy="10%" r="72%">
+          <stop offset="0%" stop-color="${fDef.primaryColor}" stop-opacity="0.16" />
+          <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.04" />
+          <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+        </radialGradient>
+      </defs>
+      <rect x="0" y="0" width="${CANVAS_W}" height="${CANVAS_H}" fill="url(#diabloHalo)" />
+    `);
+
+    // Subtle engraved stone Tier guide bands across the background
+    const tierYs: Array<{ tier: 1 | 2 | 3 | 4; y: number }> = [
+      { tier: 1, y: 218 },
+      { tier: 2, y: 368 },
+      { tier: 3, y: 516 },
+      { tier: 4, y: 676 },
+    ];
+    for (const ty of tierYs) {
+      svgParts.push(`
+        <line x1="48" y1="${ty.y}" x2="${CANVAS_W - 48}" y2="${ty.y}"
+          stroke="rgba(214, 178, 114, 0.08)" stroke-width="1" stroke-dasharray="6 8" />
+        <text x="26" y="${ty.y - 10}" fill="rgba(214, 178, 114, 0.42)"
+          font-size="11" font-weight="800" letter-spacing="2.2">TIER ${TIER_ROMAN[ty.tier]}</text>
+      `);
+    }
+
+    // Subtle engraved branch pillar labels
+    for (const bh of BRANCH_HEADERS) {
+      svgParts.push(`
+        <text x="${bh.x}" y="${bh.y}" text-anchor="middle"
+          fill="rgba(235, 210, 165, 0.56)" font-size="11" font-weight="800" letter-spacing="1.8">
+          ${bh.icon} ${bh.label}
+        </text>
+      `);
+    }
+
+    const drawCurve = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      cls: string,
+      isDiagonal = false
+    ) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const d = isDiagonal
+        ? `M ${x1} ${y1} C ${x1 + dx * 0.55} ${y1 + dy * 0.08}, ${x1 + dx * 0.45} ${y2 - dy * 0.08}, ${x2} ${y2}`
+        : `M ${x1} ${y1} C ${x1} ${y1 + dy * 0.52}, ${x2} ${y2 - dy * 0.52}, ${x2} ${y2}`;
+      // Dark forged groove underneath + glowing active conduit on top
+      svgParts.push(`<path d="${d}" class="diablo-edge-groove" />`);
+      svgParts.push(`<path d="${d}" class="diablo-edge ${cls}" />`);
+    };
+
+    // Root Faction Crest tendrils flowing into all T1 roots (requires.length === 0)
+    for (const node of tree) {
+      if (node.requires.length > 0) continue;
+      const pos = this.getNodePos(node);
+      const highlighted = ancestorChain.has(node.partId);
+      const cls = `unlocked${highlighted ? ' highlighted' : ''}`;
+      drawCurve(ROOT_POS.x, ROOT_POS.y + 34, pos.x, pos.y - 30, cls, false);
+    }
+
+    // Prerequisite edges (req -> child), including cross-branch Helm -> Crew conduits!
+    for (const node of tree) {
+      const childPos = this.getNodePos(node);
+      const childState = this.getNodeState(node, st);
+      for (const reqId of node.requires) {
+        const parent = byId.get(reqId);
+        if (!parent) continue;
+        const parentPos = this.getNodePos(parent);
+        const parentUnlocked = unlockedSet.has(parent.partId);
+        const isDiagonal = parent.lane !== node.lane;
+        const highlighted = ancestorChain.has(node.partId) && ancestorChain.has(parent.partId);
+
+        let edgeState = 'locked';
+        if (parentUnlocked && childState === 'unlocked') edgeState = 'unlocked';
+        else if (parentUnlocked && childState === 'available') edgeState = 'available';
+        else if (parentUnlocked && childState === 'prereq-met') edgeState = 'prereq-met';
+
+        const extra = `${isDiagonal ? ' cross-branch' : ''}${highlighted ? ' highlighted' : ''}`;
+        drawCurve(parentPos.x, parentPos.y, childPos.x, childPos.y, `${edgeState}${extra}`, isDiagonal);
+      }
+    }
+
+    this.svgLayer.innerHTML = svgParts.join('');
+
+    // 2. Render Root Medallion + All 20 Interactive Diablo Sockets
+    this.nodesLayer.innerHTML = '';
+
+    const rootHub = document.createElement('div');
+    rootHub.className = 'diablo-root-medallion';
+    rootHub.style.left = `${ROOT_POS.x}px`;
+    rootHub.style.top = `${ROOT_POS.y}px`;
+    rootHub.innerHTML = `
+      <div class="diablo-root-ring"></div>
+      <span class="diablo-root-icon">${fDef.badgeIcon}</span>
+      <span class="diablo-root-name">${fDef.name}</span>
+    `;
+    this.nodesLayer.appendChild(rootHub);
+
+    for (const node of tree) {
+      const spec = PARTS_CATALOG[node.partId];
+      const pos = this.getNodePos(node);
+      const vState = this.getNodeState(node, st);
+      const isSelected = this.selectedPartId === node.partId;
+      const inChain = ancestorChain.has(node.partId);
+      const isApex = node.tier === 4;
+      const isHelm = isHelmPart(node.partId);
+      const isCrew = isCrewTechPart(node.partId);
+      const isSkill = Boolean(spec.skill);
+
+      const shapeClass = isApex
+        ? 'shape-keystone'
+        : isHelm
+          ? 'shape-helm'
+          : isSkill || spec.category === 'weapon'
+            ? 'shape-active'
+            : 'shape-passive';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `diablo-node ${shapeClass} state-${vState}${isSelected ? ' selected' : ''}${inChain ? ' in-chain' : ''}`;
+      btn.style.left = `${pos.x}px`;
+      btn.style.top = `${pos.y}px`;
+      btn.title = `${spec.name} (Tier ${TIER_ROMAN[node.tier]})`;
+
+      const subBadge = isHelm
+        ? `⚡${spec.cpuCapacity ?? 145}`
+        : isCrew
+          ? `+${spec.regenPerSec ?? 4}/s`
+          : vState === 'unlocked'
+            ? `✓ T${TIER_ROMAN[node.tier]}`
+            : `🪙${node.unlockGold}`;
+
+      const statusPip =
+        vState === 'unlocked'
+          ? `<span class="diablo-pip unlocked">✓</span>`
+          : vState === 'available'
+            ? `<span class="diablo-pip available">!</span>`
+            : vState === 'locked'
+              ? `<span class="diablo-pip locked">🔒</span>`
+              : `<span class="diablo-pip prereq">🪙</span>`;
+
+      btn.innerHTML = `
+        <div class="diablo-socket-frame">
+          <div class="diablo-socket-core">
+            <span class="diablo-socket-icon">${spec.icon}</span>
+          </div>
+          ${statusPip}
+        </div>
+        <div class="diablo-node-caption">
+          <span class="diablo-node-title">${spec.name}</span>
+          <span class="diablo-node-tag">${subBadge}</span>
+        </div>
+      `;
+
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.selectedPartId = node.partId;
+        this.render();
+      });
+
+      btn.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        if (vState === 'available' && !st.busy) {
+          void this.callbacks.onUnlock(node.partId);
+        } else if (vState === 'unlocked' && !isCrew) {
+          this.close();
+          this.callbacks.onEquipPart(node.partId);
+        }
+      });
+
+      this.nodesLayer.appendChild(btn);
+    }
+
+    // 3. Render Ornate Diablo Codex Inspector for selected node
+    this.renderInspector(st, byId);
+  }
+
+  private renderInspector(st: DiabloTechTreeState, byId: Map<PartId, FactionTechNode>): void {
+    const node = byId.get(this.selectedPartId) ?? FACTIONS[st.faction].techTree[0];
+    if (!node) return;
+    const spec = PARTS_CATALOG[node.partId];
+    const vState = this.getNodeState(node, st);
+    const check = canUnlockTechNode(st.faction, node.partId, st.unlocked, st.gold, st.xp);
+    const isHelm = isHelmPart(node.partId);
+    const isCrew = isCrewTechPart(node.partId);
+
+    const categoryLabel = isHelm
+      ? 'Leme do Capitão · Núcleo'
+      : isCrew
+        ? 'Tripulação · Regeneração Passiva'
+        : spec.skill
+          ? 'Relíquia · Habilidade Especial'
+          : spec.category === 'hull'
+            ? 'Casco & Blindagem'
+            : spec.category === 'sail'
+              ? 'Velas & Propulsão'
+              : 'Armamento Naval';
+
+    const stats: Array<{ lbl: string; val: string; highlight?: boolean }> = [];
+    if (isHelm) {
+      stats.push({ lbl: 'CPU Máxima', val: `⚡ ${spec.cpuCapacity ?? 145} CPU`, highlight: true });
+      stats.push({ lbl: 'Limite de Tripulação', val: `👥 até ${spec.crewCapacity ?? 2} trip.` });
+      stats.push({ lbl: 'Resistência do Leme', val: `❤️ ${spec.hp} HP` });
+      stats.push({ lbl: 'Peso', val: `⚖ ${spec.mass}t` });
+    } else if (isCrew) {
+      stats.push({ lbl: 'Tripulantes', val: `👥 ${spec.crewProvided ?? 2} marinheiros`, highlight: true });
+      stats.push({ lbl: 'Regeneração', val: `💚 +${spec.regenPerSec ?? 4} HP/s`, highlight: true });
+      stats.push({ lbl: 'Reconstrução', val: `🔨 Reconstrói blocos destruídos` });
+    } else {
+      stats.push({ lbl: 'Custo de CPU', val: `⚡ ${spec.cpu} CPU` });
+      stats.push({ lbl: 'Vida do Bloco', val: `❤️ ${spec.hp} HP` });
+      stats.push({ lbl: 'Peso no Casco', val: `⚖ ${spec.mass}t` });
+      if (spec.cannon) {
+        stats.push({
+          lbl: 'Poder de Fogo',
+          val: `⚔ ${spec.cannon.damage} × ${spec.cannon.barrels} cano(s)`,
+          highlight: true,
+        });
+        stats.push({ lbl: 'Cadência', val: `⏱ ${(1 / spec.cannon.fireInterval).toFixed(1)} tiros/s` });
+        stats.push({ lbl: 'Alcance', val: `🎯 ${spec.cannon.range}m` });
+      }
+      if (spec.sailArea) {
+        stats.push({ lbl: 'Área de Vela', val: `⛵ +${spec.sailArea}`, highlight: true });
+      }
+      if (spec.turnBonus) {
+        stats.push({ lbl: 'Manobrabilidade', val: `🌀 +${Math.round(spec.turnBonus * 100)}%` });
+      }
+      if (spec.ramDamageBonus) {
+        stats.push({
+          lbl: 'Dano de Aríete',
+          val: `🗡 +${Math.round(spec.ramDamageBonus * 100)}%`,
+          highlight: true,
+        });
+      }
+      if (spec.maxPerShip) {
+        stats.push({ lbl: 'Limite no Navio', val: `Máx. ${spec.maxPerShip}` });
+      }
+    }
+
+    const grantedSkills = [
+      ...(spec.skill ? [spec.skill] : []),
+      ...(spec.grantedSkills ?? []),
+    ];
+
+    const skillsHtml = grantedSkills.length
+      ? `
+        <div class="diablo-insp-section">
+          <div class="diablo-insp-label">Habilidades Concedidas</div>
+          <div class="diablo-skill-pills">
+            ${grantedSkills
+              .map(
+                (sk) =>
+                  `<span class="diablo-skill-pill">${SKILL_SHORT_BADGES[sk].icon} ${SKILL_SHORT_BADGES[sk].name} <kbd>${SKILL_SHORT_BADGES[sk].key}</kbd></span>`
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+      : '';
+
+    const reqHtml = node.requires.length
+      ? `
+        <div class="diablo-insp-section">
+          <div class="diablo-insp-label">Pré-requisitos</div>
+          <div class="diablo-req-list">
+            ${node.requires
+              .map((reqId) => {
+                const rSpec = PARTS_CATALOG[reqId];
+                const met = st.unlocked.includes(reqId);
+                return `<button type="button" class="diablo-req-chip ${met ? 'met' : 'miss'}" data-req="${reqId}">
+                  <span>${met ? '✓' : '✗'} ${rSpec.icon} ${rSpec.name}</span>
+                </button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+      : '';
+
+    const costHtml =
+      vState === 'unlocked'
+        ? `<div class="diablo-owned-ribbon">✦ TECNOLOGIA LIBERADA ✦</div>`
+        : `
+          <div class="diablo-cost-panel">
+            <div class="diablo-cost-item ${st.gold >= node.unlockGold ? 'ok' : 'miss'}">
+              <span>Gold Necessário</span>
+              <strong>🪙 ${node.unlockGold}</strong>
+            </div>
+            <div class="diablo-cost-item ${st.xp >= node.unlockXp ? 'ok' : 'miss'}">
+              <span>XP da Facção</span>
+              <strong>⭐ ${node.unlockXp}</strong>
+            </div>
+          </div>
+        `;
+
+    this.inspector.innerHTML = `
+      <div class="diablo-insp-header tier-${node.tier}">
+        <div class="diablo-insp-tier">TIER ${TIER_ROMAN[node.tier]} · ${TIER_TITLES[node.tier]}</div>
+        <div class="diablo-insp-title-row">
+          <div class="diablo-insp-icon">${spec.icon}</div>
+          <div>
+            <h3 class="diablo-insp-name">${spec.name}</h3>
+            <div class="diablo-insp-cat">${categoryLabel}</div>
+          </div>
+        </div>
+      </div>
+
+      <p class="diablo-insp-desc">${spec.shortDesc}</p>
+
+      <div class="diablo-insp-stats">
+        ${stats
+          .map(
+            (s) => `
+          <div class="diablo-stat-row${s.highlight ? ' hi' : ''}">
+            <span>${s.lbl}</span>
+            <strong>${s.val}</strong>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+
+      ${skillsHtml}
+      ${reqHtml}
+
+      <div class="diablo-insp-footer">
+        ${costHtml}
+        <div data-el="actionSlot"></div>
+      </div>
+    `;
+
+    // Wire prerequisite chip jumps
+    this.inspector.querySelectorAll<HTMLButtonElement>('[data-req]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const target = chip.dataset.req as PartId | undefined;
+        if (target && byId.has(target)) {
+          this.selectedPartId = target;
+          this.render();
+        }
+      });
+    });
+
+    const actionSlot = this.inspector.querySelector('[data-el="actionSlot"]');
+    if (!actionSlot) return;
+
+    if (vState !== 'unlocked') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'diablo-action-btn unlock';
+      btn.disabled = !check.ok || st.busy;
+      btn.textContent = st.busy
+        ? 'Desbloqueando...'
+        : check.ok
+          ? isCrew
+            ? '👥 Recrutar Tripulação'
+            : '🔓 Desbloquear Tecnologia'
+          : (check.reason ?? 'Pré-requisitos pendentes');
+      btn.addEventListener('click', () => void this.callbacks.onUnlock(node.partId));
+      actionSlot.appendChild(btn);
+    } else if (!isCrew) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'diablo-action-btn equip';
+      btn.textContent = isHelm ? '☸ Equipar Leme no Estaleiro' : '🔨 Montar Peça no Estaleiro';
+      btn.addEventListener('click', () => {
+        this.close();
+        this.callbacks.onEquipPart(node.partId);
+      });
+      actionSlot.appendChild(btn);
+    } else {
+      const note = document.createElement('div');
+      note.className = 'diablo-passive-note';
+      note.textContent = 'Ativo automaticamente em batalha conforme o limite do seu Leme.';
+      actionSlot.appendChild(note);
+    }
+  }
+}

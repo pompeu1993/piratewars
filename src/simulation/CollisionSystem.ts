@@ -423,6 +423,7 @@ export class CollisionSystem {
           y: Math.max(a.y, b.y) + 1.1,
           z: contactZ,
           intensity: Math.min(1, impactSpeed / 18),
+          mass: (a.stats.mass + b.stats.mass) * 0.55,
           involvesPlayer: a.isPlayer || b.isPlayer,
         });
 

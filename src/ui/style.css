@@ -3185,3 +3185,1052 @@ canvas {
     display: none;
   }
 }
+
+
+/* =========================================================
+   DIABLO-STYLE FULL INTERACTIVE TECH TREE OVERLAY
+   ========================================================= */
+
+.shipyard-top-left-btns {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.shipyard-diablo-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 185, 72, 0.65);
+  background: linear-gradient(135deg, rgba(64, 34, 12, 0.9), rgba(28, 16, 10, 0.92));
+  color: #fde68a;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.22), inset 0 1px 0 rgba(255, 224, 130, 0.28);
+  transition: transform 0.14s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.shipyard-diablo-btn:hover {
+  transform: translateY(-1px);
+  border-color: #ffd54f;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.42), inset 0 1px 0 rgba(255, 240, 179, 0.4);
+}
+
+.diablo-launcher-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: linear-gradient(165deg, rgba(22, 16, 20, 0.92), rgba(10, 9, 13, 0.95));
+  border: 1px solid rgba(212, 162, 89, 0.4);
+}
+
+.diablo-launcher-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.diablo-launcher-icon {
+  font-size: 26px;
+}
+
+.diablo-launcher-sub {
+  font-size: 11px;
+  color: #e5cfa3;
+}
+
+.diablo-launcher-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: rgba(232, 222, 204, 0.78);
+}
+
+.diablo-tree-overlay {
+  --diablo-faction-color: #f59e0b;
+  --diablo-faction-accent: #ffd54f;
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 1.8vw, 18px);
+  background: radial-gradient(circle at 50% 20%, rgba(28, 16, 14, 0.86), rgba(4, 5, 9, 0.94));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+  touch-action: auto;
+}
+
+.diablo-tree-overlay.hidden {
+  display: none;
+  pointer-events: none;
+}
+
+.diablo-tree-shell {
+  width: min(1440px, 100%);
+  height: min(900px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: linear-gradient(180deg, #121016 0%, #09090d 100%);
+  border: 1.5px solid rgba(212, 162, 89, 0.52);
+  box-shadow:
+    0 32px 90px rgba(0, 0, 0, 0.85),
+    inset 0 0 0 1px rgba(255, 213, 128, 0.14),
+    0 0 44px rgba(180, 110, 32, 0.18);
+  pointer-events: auto;
+}
+
+.diablo-tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 18px;
+  background: linear-gradient(180deg, rgba(32, 24, 20, 0.96), rgba(16, 13, 16, 0.96));
+  border-bottom: 1px solid rgba(212, 162, 89, 0.34);
+}
+
+.diablo-tree-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.diablo-tree-crest {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  font-size: 22px;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.24), rgba(20, 14, 14, 0.92));
+  border: 1.5px solid rgba(212, 162, 89, 0.65);
+  box-shadow: 0 0 16px rgba(245, 158, 11, 0.25);
+}
+
+.diablo-tree-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  background: linear-gradient(180deg, #fff4d2 0%, #e6b85c 58%, #b7791f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.diablo-tree-motto {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: rgba(226, 212, 186, 0.72);
+}
+
+.diablo-tree-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.diablo-metric {
+  padding: 5px 11px;
+  border-radius: 8px;
+  background: rgba(8, 8, 12, 0.75);
+  border: 1px solid rgba(212, 162, 89, 0.28);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.diablo-metric.gold {
+  color: #ffd54f;
+  border-color: rgba(255, 213, 79, 0.42);
+}
+
+.diablo-metric.xp {
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.36);
+}
+
+.diablo-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 118px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(8, 8, 12, 0.75);
+  border: 1px solid rgba(212, 162, 89, 0.28);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #e9d8b4;
+}
+
+.diablo-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.diablo-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #b45309, #f59e0b, #fde047);
+  transition: width 0.25s ease;
+}
+
+.diablo-tree-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diablo-btn-ghost,
+.diablo-btn-close {
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.diablo-btn-ghost {
+  border: 1px solid rgba(212, 162, 89, 0.42);
+  background: rgba(255, 213, 128, 0.08);
+  color: #f4dfc0;
+}
+
+.diablo-btn-ghost:hover {
+  background: rgba(255, 213, 128, 0.18);
+  border-color: #ffd54f;
+}
+
+.diablo-btn-close {
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: rgba(127, 29, 29, 0.55);
+  color: #fecaca;
+}
+
+.diablo-btn-close:hover {
+  background: rgba(185, 28, 28, 0.78);
+  color: #ffffff;
+}
+
+.diablo-tree-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.diablo-tree-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  background:
+    radial-gradient(ellipse at 50% 18%, rgba(62, 32, 18, 0.34), transparent 58%),
+    radial-gradient(ellipse at 50% 88%, rgba(35, 20, 32, 0.4), transparent 62%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 1px,
+      transparent 1px,
+      transparent 28px
+    ),
+    #08080c;
+}
+
+.diablo-tree-viewport.grabbing {
+  cursor: grabbing;
+}
+
+.diablo-tree-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 90px rgba(0, 0, 0, 0.85);
+  z-index: 3;
+}
+
+.diablo-tree-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1220px;
+  height: 770px;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.diablo-tree-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.diablo-edge-groove {
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.78);
+  stroke-width: 7px;
+  stroke-linecap: round;
+}
+
+.diablo-edge {
+  fill: none;
+  stroke-linecap: round;
+  transition: stroke 0.2s ease, stroke-width 0.2s ease, opacity 0.2s ease;
+}
+
+.diablo-edge.locked {
+  stroke: rgba(132, 118, 102, 0.26);
+  stroke-width: 2.6px;
+}
+
+.diablo-edge.prereq-met {
+  stroke: rgba(212, 162, 89, 0.52);
+  stroke-width: 3.1px;
+  stroke-dasharray: 6 5;
+}
+
+.diablo-edge.available {
+  stroke: #fbbf24;
+  stroke-width: 3.6px;
+  stroke-dasharray: 9 6;
+  filter: url(#diabloGlowGold);
+  animation: diabloEdgeFlow 1.15s linear infinite;
+}
+
+.diablo-edge.unlocked {
+  stroke: #e6b85c;
+  stroke-width: 3.8px;
+  filter: url(#diabloGlowGold);
+}
+
+.diablo-edge.cross-branch.locked {
+  stroke: rgba(125, 211, 252, 0.18);
+  stroke-dasharray: 4 6;
+}
+
+.diablo-edge.cross-branch.unlocked {
+  stroke: #38bdf8;
+  stroke-width: 3.2px;
+}
+
+.diablo-edge.highlighted {
+  stroke: #fff1b8 !important;
+  stroke-width: 4.8px !important;
+  filter: url(#diabloGlowGold);
+}
+
+@keyframes diabloEdgeFlow {
+  from {
+    stroke-dashoffset: 30;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.diablo-tree-nodes {
+  position: absolute;
+  inset: 0;
+}
+
+.diablo-root-medallion {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.diablo-root-ring {
+  position: absolute;
+  top: -10px;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 2px solid rgba(230, 184, 92, 0.72);
+  background: radial-gradient(circle, rgba(230, 184, 92, 0.22), rgba(14, 11, 16, 0.94));
+  box-shadow: 0 0 32px rgba(245, 158, 11, 0.35), inset 0 0 18px rgba(255, 213, 79, 0.22);
+}
+
+.diablo-root-icon {
+  position: relative;
+  z-index: 1;
+  font-size: 30px;
+  line-height: 52px;
+}
+
+.diablo-root-name {
+  position: relative;
+  z-index: 1;
+  margin-top: 6px;
+  padding: 2px 12px;
+  border-radius: 999px;
+  background: rgba(12, 10, 15, 0.92);
+  border: 1px solid rgba(230, 184, 92, 0.55);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* ---- DIABLO INTERACTIVE NODE SOCKETS ---- */
+
+.diablo-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  z-index: 2;
+  transition: transform 0.14s ease, filter 0.16s ease;
+}
+
+.diablo-node:hover {
+  transform: translate(-50%, -50%) scale(1.08);
+  z-index: 6;
+}
+
+.diablo-node.selected {
+  transform: translate(-50%, -50%) scale(1.1);
+  z-index: 7;
+}
+
+.diablo-socket-frame {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.diablo-socket-core {
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 2.5px solid #594b3b;
+  background: radial-gradient(circle at 35% 30%, #2a242b, #0e0c12 80%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.75), inset 0 0 12px rgba(0, 0, 0, 0.85);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.diablo-socket-icon {
+  font-size: 25px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.85));
+}
+
+/* Active weapons & skill relics: beveled Diablo square socket */
+.diablo-node.shape-active .diablo-socket-core {
+  border-radius: 12px;
+}
+
+/* Center spine Captain's Helms: grand octagonal golden socket */
+.diablo-node.shape-helm .diablo-socket-frame {
+  width: 68px;
+  height: 68px;
+}
+
+.diablo-node.shape-helm .diablo-socket-core {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  border-width: 3px;
+  box-shadow: 0 0 0 3px rgba(212, 162, 89, 0.22), 0 8px 22px rgba(0, 0, 0, 0.8);
+}
+
+/* Tier IV Apex Keystones: rotated diamond mythic socket! */
+.diablo-node.shape-keystone .diablo-socket-frame {
+  width: 72px;
+  height: 72px;
+}
+
+.diablo-node.shape-keystone .diablo-socket-core {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  transform: rotate(45deg);
+  border-width: 3px;
+}
+
+.diablo-node.shape-keystone .diablo-socket-icon {
+  transform: rotate(-45deg);
+  font-size: 27px;
+}
+
+/* Node states */
+.diablo-node.state-locked .diablo-socket-core {
+  border-color: rgba(112, 102, 92, 0.42);
+  background: radial-gradient(circle, #18161c, #0a090d);
+  filter: grayscale(0.85) brightness(0.65);
+}
+
+.diablo-node.state-prereq-met .diablo-socket-core {
+  border-color: rgba(212, 162, 89, 0.65);
+  background: radial-gradient(circle at 35% 30%, #31251b, #120e12);
+}
+
+.diablo-node.state-available .diablo-socket-core {
+  border-color: #fbbf24;
+  background: radial-gradient(circle at 35% 30%, #4d3514, #1c1209);
+  box-shadow: 0 0 22px rgba(251, 191, 36, 0.6), inset 0 0 14px rgba(253, 224, 71, 0.3);
+  animation: diabloPulseAvail 1.8s ease-in-out infinite;
+}
+
+.diablo-node.state-unlocked .diablo-socket-core {
+  border-color: #34d399;
+  background: radial-gradient(circle at 35% 30%, #164038, #0b1c1c);
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.42), inset 0 0 14px rgba(100, 255, 218, 0.22);
+}
+
+.diablo-node.shape-helm.state-unlocked .diablo-socket-core {
+  border-color: #ffd54f;
+  background: radial-gradient(circle at 35% 30%, #4e3914, #1c1509);
+  box-shadow: 0 0 24px rgba(255, 213, 79, 0.55), inset 0 0 16px rgba(255, 224, 130, 0.28);
+}
+
+.diablo-node.selected .diablo-socket-core {
+  border-color: #fff3c4 !important;
+  box-shadow: 0 0 0 4px rgba(255, 213, 79, 0.35), 0 0 28px rgba(255, 213, 79, 0.72) !important;
+}
+
+@keyframes diabloPulseAvail {
+  0%,
+  100% {
+    box-shadow: 0 0 16px rgba(251, 191, 36, 0.48), inset 0 0 10px rgba(253, 224, 71, 0.22);
+  }
+  50% {
+    box-shadow: 0 0 28px rgba(251, 191, 36, 0.85), inset 0 0 16px rgba(253, 224, 71, 0.42);
+  }
+}
+
+.diablo-pip {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 900;
+  border: 1.5px solid #09090d;
+  z-index: 3;
+}
+
+.diablo-pip.unlocked {
+  background: #10b981;
+  color: #03221a;
+}
+
+.diablo-pip.available {
+  background: #fbbf24;
+  color: #1f1402;
+}
+
+.diablo-pip.prereq {
+  background: #78350f;
+  color: #fde68a;
+  font-size: 9px;
+}
+
+.diablo-pip.locked {
+  background: #27272a;
+  color: #a1a1aa;
+  font-size: 9px;
+}
+
+.diablo-node-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  background: rgba(9, 9, 14, 0.86);
+  border: 1px solid rgba(212, 162, 89, 0.2);
+  max-width: 152px;
+  pointer-events: none;
+}
+
+.diablo-node.selected .diablo-node-caption {
+  border-color: rgba(255, 213, 79, 0.72);
+  background: rgba(24, 18, 12, 0.96);
+}
+
+.diablo-node-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #f3ece0;
+  text-align: center;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 142px;
+}
+
+.diablo-node.state-locked .diablo-node-title {
+  color: rgba(196, 186, 174, 0.56);
+}
+
+.diablo-node-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #e6b85c;
+}
+
+.diablo-node.state-unlocked .diablo-node-tag {
+  color: #6ee7b7;
+}
+
+.diablo-tree-legend {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(9, 9, 14, 0.82);
+  border: 1px solid rgba(212, 162, 89, 0.26);
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(235, 224, 204, 0.84);
+  pointer-events: none;
+}
+
+.diablo-tree-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.diablo-tree-legend .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.diablo-tree-legend .dot.unlocked {
+  background: #34d399;
+}
+
+.diablo-tree-legend .dot.available {
+  background: #fbbf24;
+  box-shadow: 0 0 8px #fbbf24;
+}
+
+.diablo-tree-legend .dot.prereq {
+  background: #b45309;
+}
+
+.diablo-tree-legend .dot.locked {
+  background: #52525b;
+}
+
+.diablo-zoom-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 14px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(11, 10, 15, 0.88);
+  border: 1px solid rgba(212, 162, 89, 0.34);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6);
+}
+
+.diablo-zoom-btn,
+.diablo-zoom-fit {
+  border: none;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4e4c4;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 5px 10px;
+  transition: background 0.14s ease;
+}
+
+.diablo-zoom-btn:hover,
+.diablo-zoom-fit:hover {
+  background: rgba(245, 185, 72, 0.22);
+}
+
+/* ---- DIABLO CODEX INSPECTOR SIDEBAR ---- */
+
+.diablo-inspector {
+  width: 340px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #17131a 0%, #0e0c11 100%);
+  border-left: 1.5px solid rgba(212, 162, 89, 0.36);
+  color: #f3ece0;
+}
+
+.diablo-insp-header {
+  padding: 12px;
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(42, 31, 22, 0.9), rgba(18, 15, 20, 0.95));
+  border: 1px solid rgba(212, 162, 89, 0.38);
+}
+
+.diablo-insp-header.tier-4 {
+  background: linear-gradient(160deg, rgba(64, 38, 16, 0.92), rgba(26, 14, 24, 0.95));
+  border-color: rgba(251, 191, 36, 0.72);
+  box-shadow: 0 0 22px rgba(245, 158, 11, 0.2);
+}
+
+.diablo-insp-tier {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #e6b85c;
+  margin-bottom: 8px;
+}
+
+.diablo-insp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.diablo-insp-icon {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  font-size: 26px;
+  background: rgba(8, 8, 12, 0.78);
+  border: 1.5px solid rgba(230, 184, 92, 0.65);
+}
+
+.diablo-insp-name {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 900;
+  color: #fff6dc;
+  line-height: 1.2;
+}
+
+.diablo-insp-cat {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(226, 208, 178, 0.72);
+}
+
+.diablo-insp-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(238, 230, 216, 0.86);
+}
+
+.diablo-insp-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: rgba(6, 6, 10, 0.65);
+  border: 1px solid rgba(212, 162, 89, 0.2);
+}
+
+.diablo-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: rgba(220, 210, 194, 0.76);
+}
+
+.diablo-stat-row strong {
+  color: #f8fafc;
+  font-weight: 800;
+}
+
+.diablo-stat-row.hi strong {
+  color: #ffd54f;
+}
+
+.diablo-insp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diablo-insp-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(230, 184, 92, 0.82);
+}
+
+.diablo-skill-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.diablo-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.diablo-skill-pill kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 10px;
+  color: #fde68a;
+}
+
+.diablo-req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.diablo-req-chip {
+  width: 100%;
+  text-align: left;
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease;
+}
+
+.diablo-req-chip:hover {
+  transform: translateX(2px);
+}
+
+.diablo-req-chip.met {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+}
+
+.diablo-req-chip.miss {
+  background: rgba(220, 38, 38, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+.diablo-insp-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(212, 162, 89, 0.22);
+}
+
+.diablo-cost-panel {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.diablo-cost-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(6, 6, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 10.5px;
+  color: rgba(224, 214, 198, 0.72);
+}
+
+.diablo-cost-item strong {
+  font-size: 13.5px;
+}
+
+.diablo-cost-item.ok {
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.diablo-cost-item.ok strong {
+  color: #6ee7b7;
+}
+
+.diablo-cost-item.miss {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.diablo-cost-item.miss strong {
+  color: #fca5a5;
+}
+
+.diablo-owned-ribbon {
+  text-align: center;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+}
+
+.diablo-action-btn {
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.16s ease, filter 0.15s ease;
+}
+
+.diablo-action-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+
+.diablo-action-btn.unlock {
+  background: linear-gradient(135deg, #d97706 0%, #f59e0b 52%, #fde047 100%);
+  color: #1c1202;
+  border-color: rgba(255, 240, 179, 0.65);
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.34);
+}
+
+.diablo-action-btn.unlock:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(220, 210, 198, 0.44);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.diablo-action-btn.equip {
+  background: linear-gradient(135deg, #0d9488, #10b981);
+  color: #03221a;
+  border-color: rgba(167, 243, 208, 0.65);
+  box-shadow: 0 8px 22px rgba(16, 185, 129, 0.28);
+}
+
+.diablo-passive-note {
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(206, 224, 236, 0.78);
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+}
+
+@media (max-width: 919px) {
+  .diablo-tree-overlay {
+    padding: 0;
+  }
+
+  .diablo-tree-shell {
+    height: 100%;
+    border-radius: 0;
+    border: none;
+  }
+
+  .diablo-tree-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .diablo-tree-title {
+    font-size: 13px;
+  }
+
+  .diablo-tree-motto,
+  .diablo-tree-legend {
+    display: none;
+  }
+
+  .diablo-tree-body {
+    flex-direction: column;
+  }
+
+  .diablo-tree-viewport {
+    flex: 1 1 56%;
+  }
+
+  .diablo-inspector {
+    width: 100%;
+    flex: 0 0 44%;
+    border-left: none;
+    border-top: 1.5px solid rgba(212, 162, 89, 0.42);
+    padding: 12px;
+    gap: 9px;
+  }
+}

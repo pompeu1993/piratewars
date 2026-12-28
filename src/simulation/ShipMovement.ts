@@ -498,8 +498,9 @@ export function updateShipMovement(
 }
 
 /**
- * Simulates asymmetric spring-buoyancy + Dead-in-the-Water continuous wave-to-wave crest jumping!
- * Ships reliably launch airborne off normal open-sea swells AND get hurled sky-high by extravagant shockwaves.
+ * Simulates realistic AAA nautical buoyancy & weight-scaled crest hopping!
+ * Light hulls ride nimbly and hop cleanly across steep swells; heavy warships plow solidly through waves
+ * with natural heave (no high-impact tsunami super-launches!).
  */
 function stepVerticalWaveJump(
   ship: ShipEntity,
@@ -568,30 +569,24 @@ function stepVerticalWaveJump(
   ship.vy += accelY * dt;
   ship.y += ship.vy * dt;
 
-  // 1. Normal open-sea crest-to-crest wave jump!
+  // Weight-scaled normal open-sea crest hop (light skiffs hop playfully; heavy warships plow stably through swells!)
+  const massNorm = clamp(Math.pow(Math.max(3, ship.stats.mass) / 12.0, 0.52), 0.55, 2.5);
+  const vyThreshold = 1.15 + Math.max(0, massNorm - 1.0) * 0.48;
   const normalCrestLaunch =
     ship.jumpCooldown <= 0 &&
-    wave.shelter > 0.3 &&
-    speed > 3.4 &&
-    wave.height > 0.18 &&
-    ship.vy > 1.05 &&
-    ship.vy > rampVelY + 0.48;
+    wave.shelter > 0.35 &&
+    speed > 4.2 &&
+    wave.height > 0.24 &&
+    ship.vy > vyThreshold &&
+    ship.vy > rampVelY + 0.52;
 
-  // 2. Extravagant explosion / heavy-cannon / giant-skill tsunami super-launch (launches even slow ships!)
-  const tsunamiLaunch =
-    ship.jumpCooldown <= 0 &&
-    (wave.velY > 3.6 || (wave.height > 2.2 && rampVelY > 2.4));
-
-  if (normalCrestLaunch || tsunamiLaunch) {
-    const agility = clamp(1.36 / Math.pow(sizeRatio, 0.34), 0.58, 1.42);
-    const normalVy = clamp(
-      (ship.vy * 1.18 + (3.4 + speedNorm * 4.8) * Math.max(0.45, wave.shelter)) * agility,
-      5.2,
-      14.2
+  if (normalCrestLaunch) {
+    const agility = clamp(1.24 / Math.pow(massNorm * Math.pow(sizeRatio, 0.3), 0.55), 0.42, 1.3);
+    const launchVy = clamp(
+      (ship.vy * 1.12 + (2.8 + speedNorm * 4.1) * Math.max(0.45, wave.shelter)) * agility,
+      4.2,
+      10.4
     );
-    const launchVy = tsunamiLaunch
-      ? Math.min(34, Math.max(normalVy, ship.vy + Math.max(wave.velY, rampVelY) * 0.58))
-      : normalVy;
 
     ship.airborne = true;
     ship.airTime = 0;
@@ -600,11 +595,11 @@ function stepVerticalWaveJump(
     ship.vy = launchVy;
     ship.y = Math.max(ship.y, waterlineY + 0.1);
 
-    // Forward crest-vault kick carries the ship heroically across the trough onto the next wave!
+    // Smooth forward crest carry proportional to vessel weight & agility
     if (!ship.isRemoteControlled) {
       const fx = Math.sin(ship.yaw);
       const fz = Math.cos(ship.yaw);
-      const hopBoost = (2.1 + speedNorm * 1.7) * agility * Math.max(0.45, wave.shelter);
+      const hopBoost = (1.6 + speedNorm * 1.3) * agility * Math.max(0.45, wave.shelter);
       ship.vx += fx * hopBoost;
       ship.vz += fz * hopBoost;
     }

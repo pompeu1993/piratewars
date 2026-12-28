@@ -22,7 +22,7 @@ export interface GameEvents {
     projectileRadius?: number;
     level?: number;
   };
-  'ship:ram': { x: number; y: number; z: number; intensity: number; involvesPlayer: boolean };
+  'ship:ram': { x: number; y: number; z: number; intensity: number; mass?: number; involvesPlayer: boolean };
   'ship:crush': {
     attackerId: number;
     victimId: number;
@@ -103,7 +103,7 @@ export interface GameEvents {
     shipMass?: number;
   };
   'dutchman:charge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean; level?: number };
-  'dutchman:submerge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean; level?: number };
+  'dutchman:submerge': { shipId: number; x: number; z: number; scale: number; isPlayer: boolean; level?: number; mass?: number };
   'dutchman:emerge': {
     shipId: number;
     x: number;
@@ -112,6 +112,7 @@ export interface GameEvents {
     scale: number;
     isPlayer: boolean;
     level?: number;
+    mass?: number;
     damage?: number;
   };
   'barrel:dropped': { x: number; z: number; isPlayer: boolean; level?: number; scale?: number };

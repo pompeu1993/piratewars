@@ -45,9 +45,7 @@ import {
   clearOceanShockwaves,
   clearWakeTrails,
   setFlatOceanMode,
-  triggerLandingWave,
-  triggerOceanShockwave,
-  triggerSkillWave,
+  triggerShipWeightImpactWave,
   updateOceanShockwaves,
   updateWakeTrails,
   wrapOceanTime,
@@ -799,28 +797,26 @@ async function bootstrap(): Promise<void> {
   ai = new AISystem();
   const vfx = new VfxManager(sceneManager.scene, events, sceneManager.isTouchDevice);
 
-  // Camera shake, UI toasts & OCEAN SHOCKWAVES strictly for BIG IMPACTS & EXPLOSIONS!
-  // (No shockwaves from regular cannonball splashes/hits or normal boat landings!)
+  // Camera shake, UI toasts & realistic AAA normal impact waves scaled strictly by ship weight (`mass`)!
+  // (No exaggerated high-impact tsunami walls; no shockwaves from regular cannonballs or normal landings!)
   events.on('cannon:fired', (e) => {
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.16);
   });
   events.on('ship:crush', (e) => {
-    // Devastating aerial crush onto another ship triggers a big impact shockwave!
-    triggerLandingWave({
+    // Realistic normal water-displacement impact ripple scaled by the falling ship's weight!
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      fallHeight: e.fallHeight,
-      impactSpeed: e.impactSpeed,
-      shipMass: e.attackerMass,
-      shipLevel: e.attackerLevel,
-      crushBoost: 1.45,
+      mass: e.attackerMass,
+      intensity: Math.min(1.15, 0.65 + e.fallHeight * 0.08),
+      kind: 'crush',
     });
     if (gameMode === 'playing') {
       if (e.involvesPlayer) {
-        cameraCtrl.addTrauma(Math.min(0.9, 0.45 + e.fallHeight * 0.09));
+        cameraCtrl.addTrauma(Math.min(0.7, 0.36 + e.fallHeight * 0.07));
       } else if (playerShip) {
         const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-        if (dist < 115) cameraCtrl.addTrauma(0.32 * (1 - dist / 115));
+        if (dist < 100) cameraCtrl.addTrauma(0.24 * (1 - dist / 100));
       }
       if (e.attackerIsPlayer && e.damage > 0) {
         hud.showToast(`💥 ESMAGAMENTO! ${e.damage} de dano!`);
@@ -830,41 +826,37 @@ async function bootstrap(): Promise<void> {
     }
   });
   events.on('ship:ram', (e) => {
-    // Only heavy high-speed ship-to-ship collisions generate a big ocean impact wave!
-    if (e.intensity > 0.55) {
-      triggerOceanShockwave({
+    // Realistic normal collision ripple scaled by the colliding ships' displacement weight!
+    if (e.intensity > 0.25) {
+      triggerShipWeightImpactWave({
         x: e.x,
         z: e.z,
-        amplitude: 1.75 * e.intensity,
-        speed: 25 + e.intensity * 4,
-        wavelength: 13,
-        maxRadius: 56 + e.intensity * 18,
+        mass: e.mass ?? 14,
+        intensity: e.intensity,
+        kind: 'collision',
       });
     }
-    if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.32 + e.intensity * 0.35);
+    if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.28 + e.intensity * 0.28);
   });
   events.on('ship:sunk', (e) => {
-    // Uncapped colossal exploding ship tsunami shockwave!
-    triggerSkillWave({
+    // Normal AAA sinking displacement ripple scaled by the sinking ship's weight (no giant tsunami!)
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 3.1 + Math.max(0, (e.mass ?? 1) - 1) * 0.14,
-      level: e.level ?? 1,
-      scale: e.scale,
-      speedBase: 30,
-      wavelengthBase: 18,
-      maxRadiusBase: 112,
+      mass: e.mass ?? 12,
+      intensity: 1.0,
+      kind: 'sunk',
     });
     if (gameMode === 'attract') {
       const dist = Math.hypot(e.x - attractFocusX, e.z - attractFocusZ);
-      if (dist < 100) cameraCtrl.addTrauma(0.32 * (1 - dist / 100));
+      if (dist < 100) cameraCtrl.addTrauma(0.28 * (1 - dist / 100));
       return;
     }
     if (e.isPlayer) {
-      cameraCtrl.addTrauma(0.85);
+      cameraCtrl.addTrauma(0.72);
     } else if (playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 110) cameraCtrl.addTrauma(0.35 * (1 - dist / 110));
+      if (dist < 100) cameraCtrl.addTrauma(0.3 * (1 - dist / 100));
     }
   });
   events.on('block:destroyed', (e) => {
@@ -898,78 +890,62 @@ async function bootstrap(): Promise<void> {
     }
   });
   events.on('dutchman:submerge', (e) => {
-    triggerSkillWave({
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 2.35,
-      level: e.level ?? 1,
-      scale: e.scale,
-      speedBase: 25,
-      wavelengthBase: 14,
-      maxRadiusBase: 72,
+      mass: e.mass ?? 14,
+      intensity: 0.9,
+      kind: 'submerge',
     });
-    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.32);
+    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.28);
   });
   events.on('dutchman:emerge', (e) => {
-    triggerSkillWave({
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 3.85,
-      level: e.level ?? 1,
-      scale: e.scale,
-      damage: e.damage ?? 120,
-      speedBase: 32,
-      wavelengthBase: 17,
-      maxRadiusBase: 105,
+      mass: e.mass ?? 14,
+      intensity: 1.05,
+      kind: 'emerge',
     });
-    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.75);
+    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.6);
   });
   events.on('barrel:exploded', (e) => {
-    triggerSkillWave({
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 3.35,
-      level: e.level ?? 1,
-      damage: e.damage ?? 90,
-      speedBase: 32,
-      wavelengthBase: 15,
-      maxRadiusBase: 94,
+      mass: 12,
+      intensity: 0.9,
+      kind: 'blast',
     });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 110) cameraCtrl.addTrauma(0.55 * (1 - dist / 110));
+      if (dist < 100) cameraCtrl.addTrauma(0.42 * (1 - dist / 100));
     }
   });
   events.on('mortar:impact', (e) => {
-    triggerSkillWave({
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 2.75,
-      level: e.level ?? 1,
-      damage: e.damage ?? 80,
-      speedBase: 29,
-      wavelengthBase: 14,
-      maxRadiusBase: 82,
+      mass: 10,
+      intensity: 0.82,
+      kind: 'blast',
     });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 130) cameraCtrl.addTrauma(0.42 * (1 - dist / 130));
+      if (dist < 110) cameraCtrl.addTrauma(0.34 * (1 - dist / 110));
     }
   });
   events.on('greekfire:burst', (e) => {
-    triggerSkillWave({
+    triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      baseAmplitude: 2.35,
-      level: e.level ?? 1,
-      damage: e.damage ?? 110,
-      speedBase: 27,
-      wavelengthBase: 14,
-      maxRadiusBase: 72,
+      mass: 9,
+      intensity: 0.72,
+      kind: 'blast',
     });
     if (gameMode === 'playing' && playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 120) cameraCtrl.addTrauma(0.38 * (1 - dist / 120));
+      if (dist < 100) cameraCtrl.addTrauma(0.3 * (1 - dist / 100));
     }
   });
 
@@ -984,6 +960,7 @@ async function bootstrap(): Promise<void> {
       scale: caster.renderedScale,
       isPlayer: caster.isPlayer,
       level: caster.stats.level,
+      mass: caster.stats.mass,
       damage: baseImpactDamage,
     });
 
@@ -1899,6 +1876,7 @@ async function bootstrap(): Promise<void> {
           scale: s.renderedScale,
           isPlayer: s.isPlayer,
           level: s.stats.level,
+          mass: s.stats.mass,
         });
       }
       if (moveEvents.dutchmanEmerged) {

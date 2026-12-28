@@ -49,6 +49,7 @@ import {
   type ShipStyle,
 } from '../core/ShipStyle';
 import type { BuilderToolMode } from '../rendering/ShipBuilderEditor';
+import { DiabloTechTreeModal, type DiabloTechTreeState } from './DiabloTechTreeModal';
 
 export interface ShipyardCallbacks {
   onPreviewChange: (
@@ -155,6 +156,7 @@ export class ShipyardScreen {
   private readonly statusBanner: HTMLDivElement;
   private readonly invalidShipBanner: HTMLDivElement;
   private readonly sailBtn: HTMLButtonElement;
+  private readonly diabloTree: DiabloTechTreeModal;
 
   private profile: CaptainProfile | null = null;
   private captainName = 'Capitão';
@@ -191,9 +193,14 @@ export class ShipyardScreen {
     this.root.innerHTML = `
       <div class="shipyard-drag-zone" data-el="dragZone">
         <div class="shipyard-top-bar">
-          <button type="button" class="shipyard-faction-pill" data-el="factionPill" title="Trocar de Facção">
-            ⚔️ Corsários · Trocar
-          </button>
+          <div class="shipyard-top-left-btns">
+            <button type="button" class="shipyard-faction-pill" data-el="factionPill" title="Trocar de Facção">
+              ⚔️ Corsários · Trocar
+            </button>
+            <button type="button" class="shipyard-diablo-btn" data-el="openDiabloTreeBtn" title="Abrir Árvore de Tecnologias Completa (Tecla T)">
+              🌳 Árvore de Techs
+            </button>
+          </div>
 
           <div class="shipyard-economy-strip">
             <span class="shipyard-econ-pill gold" data-el="goldPill">🪙 80 Gold</span>
@@ -449,10 +456,17 @@ export class ShipyardScreen {
       if (!this.pointerDown) this.callbacks.onEditorLeave();
     });
 
-    // Keyboard shortcut R to rotate block inside Shipyard!
+    // Keyboard shortcuts inside Shipyard (R rotate, X mirror, T full Diablo Tech Tree)
     window.addEventListener('keydown', (e) => {
       if (!this.visible) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'KeyT') {
+        e.preventDefault();
+        if (this.diabloTree.isVisible) this.diabloTree.close();
+        else this.openFullTechTree();
+        return;
+      }
+      if (this.diabloTree.isVisible) return;
       if (e.code === 'KeyR') {
         this.facing = rotateFacing(this.facing);
         this.syncToolbar();
@@ -493,14 +507,44 @@ export class ShipyardScreen {
     });
 
     this.factionPill.addEventListener('click', () => this.openFactionModal());
+    q<HTMLButtonElement>('openDiabloTreeBtn').addEventListener('click', () => this.openFullTechTree());
     this.factionModal.addEventListener('click', (e) => {
       if (e.target === this.factionModal && this.profile?.faction_selected) {
         this.factionModal.classList.add('hidden');
       }
     });
 
+    this.diabloTree = new DiabloTechTreeModal(this.root, {
+      onUnlock: async (partId) => {
+        await this.handleUnlockTech(partId);
+      },
+      onEquipPart: (partId) => {
+        const spec = PARTS_CATALOG[partId];
+        this.selectedPart = partId;
+        this.toolMode = 'build';
+        if (spec?.cannon) this.facing = 1;
+        else if (spec?.directional || spec?.isHelm) this.facing = 0;
+        this.setTab('build');
+        this.syncToolbar();
+        this.renderPartsPalette();
+        this.emitEditorState();
+        if (spec?.isHelm && this.blueprint.blocks.some((b) => isHelmPart(b.partId))) {
+          this.showStatus(
+            'success',
+            `Remova o Leme atual (botão direito) e clique para posicionar o ${spec.name}!`
+          );
+        }
+      },
+      onSwitchFaction: () => this.openFactionModal(),
+      onClose: () => {
+        if (this.activeTab === 'tech') {
+          this.setTab('build');
+        }
+      },
+    });
+
     this.tabBuildBtn.addEventListener('click', () => this.setTab('build'));
-    this.tabTechBtn.addEventListener('click', () => this.setTab('tech'));
+    this.tabTechBtn.addEventListener('click', () => this.openFullTechTree());
     this.tabStyleBtn.addEventListener('click', () => this.setTab('style'));
 
     this.nickInput.addEventListener('input', () => {
@@ -726,7 +770,7 @@ export class ShipyardScreen {
 
         btn.addEventListener('click', () => {
           if (!isUnlocked) {
-            this.setTab('tech');
+            this.openFullTechTree(pid);
             this.showStatus('error', `Desbloqueie "${spec.name}" na Árvore de Techs da facção!`);
             return;
           }
@@ -747,238 +791,58 @@ export class ShipyardScreen {
     }
   }
 
+  private getDiabloTreeState(): DiabloTechTreeState {
+    return {
+      faction: this.faction,
+      unlocked: this.profile?.unlocked_techs[this.faction] ?? [],
+      gold: this.profile?.gold_bank ?? 0,
+      xp: this.profile?.faction_xp[this.faction] ?? 0,
+      busy: this.busy,
+    };
+  }
+
+  private openFullTechTree(focusPartId?: PartId): void {
+    if (!this.profile) return;
+    this.diabloTree.open(this.getDiabloTreeState(), focusPartId);
+  }
+
   private renderTechTree(): void {
     if (!this.profile) return;
     const fDef = FACTIONS[this.faction];
     const unlocked = this.profile.unlocked_techs[this.faction] ?? [];
     const gold = this.profile.gold_bank;
     const xp = this.profile.faction_xp[this.faction] ?? 0;
+    const unlockedCount = fDef.techTree.filter((n) => unlocked.includes(n.partId)).length;
+    const readyCount = fDef.techTree.filter(
+      (n) => !unlocked.includes(n.partId) && canUnlockTechNode(this.faction, n.partId, unlocked, gold, xp).ok
+    ).length;
 
     this.techTreeContainer.innerHTML = `
-      <div class="tech-tree-banner" style="border-color:${fDef.primaryColor}44">
-        <span class="tech-tree-banner-icon">${fDef.badgeIcon}</span>
-        <div>
-          <strong style="color:${fDef.primaryColor}">${fDef.name}</strong>
-          <div class="tech-tree-banner-sub">Evolua o Leme do Capitão para aumentar a CPU e liberar habilidades exclusivas!</div>
+      <div class="diablo-launcher-card" style="border-color:${fDef.primaryColor}55">
+        <div class="diablo-launcher-top">
+          <span class="diablo-launcher-icon">${fDef.badgeIcon}</span>
+          <div>
+            <strong style="color:${fDef.primaryColor}">${fDef.name}</strong>
+            <div class="diablo-launcher-sub">${unlockedCount} / ${fDef.techTree.length} tecnologias liberadas${readyCount > 0 ? ` · ${readyCount} pronta(s)!` : ''}</div>
+          </div>
         </div>
+        <p class="diablo-launcher-desc">
+          Visualize toda a ramificação de Cascos, Velas, Lemes do Capitão, Tripulação e Armas Ápice em tela cheia.
+        </p>
+        <button type="button" class="diablo-action-btn unlock" data-el="launchFullTreeBtn">
+          🌳 Abrir Árvore Completa
+        </button>
       </div>
     `;
-
-    // Dedicated Faction Helm Progression Section (Lane 3: T1 -> T2 -> T3 -> T4)
-    const helmNodes = fDef.techTree
-      .filter((n) => n.lane === 3)
-      .sort((a, b) => a.tier - b.tier);
-
-    if (helmNodes.length > 0) {
-      const helmSec = document.createElement('div');
-      helmSec.className = 'tech-helm-section';
-      helmSec.innerHTML = `<div class="tech-helm-title">☸ Lemes do Capitão — CPU & Habilidades da Facção</div>`;
-      const strip = document.createElement('div');
-      strip.className = 'tech-helm-strip';
-
-      for (const node of helmNodes) {
-        const spec = PARTS_CATALOG[node.partId];
-        const isUnlocked = unlocked.includes(node.partId);
-        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
-        const skillLine = spec.grantedSkills?.length
-          ? spec.grantedSkills.map((sk) => `${SKILL_SHORT_BADGES[sk].icon} ${SKILL_SHORT_BADGES[sk].name}`).join(' + ')
-          : 'Sem skill inclusa';
-
-        const card = document.createElement('div');
-        card.className = `tech-node-card tech-helm-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
-        card.title = spec.shortDesc;
-
-        const costLine = isUnlocked
-          ? `<span class="tech-node-owned">✓ Liberado</span>`
-          : `<div class="tech-node-cost">
-               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
-               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
-             </div>`;
-
-        card.innerHTML = `
-          <div class="tech-node-head">
-            <span class="tech-node-icon">${spec.icon} T${node.tier}</span>
-            <span class="tech-node-cpu helm-cpu">⚡${spec.cpuCapacity ?? 145} CPU</span>
-          </div>
-          <div class="tech-node-name">${spec.name}</div>
-          <div class="tech-helm-skills">${skillLine} · 👥 ${spec.crewCapacity ?? 2} trip.</div>
-          ${costLine}
-        `;
-
-        if (!isUnlocked) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tech-unlock-btn';
-          btn.disabled = !check.ok || this.busy;
-          btn.textContent = check.ok ? 'Desbloquear' : (check.reason ?? 'Bloqueado');
-          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
-          card.appendChild(btn);
-        } else {
-          const equipBtn = document.createElement('button');
-          equipBtn.type = 'button';
-          equipBtn.className = 'tech-use-btn';
-          equipBtn.textContent = 'Equipar Leme';
-          equipBtn.addEventListener('click', () => {
-            this.selectedPart = node.partId;
-            this.toolMode = 'build';
-            this.facing = 0;
-            this.setTab('build');
-            this.syncToolbar();
-            this.renderPartsPalette();
-            this.emitEditorState();
-            if (this.blueprint.blocks.some((b) => isHelmPart(b.partId))) {
-              this.showStatus('success', `Remova o Leme atual (botão direito) e clique para posicionar o ${spec.name}!`);
-            }
-          });
-          card.appendChild(equipBtn);
-        }
-        strip.appendChild(card);
-      }
-
-      helmSec.appendChild(strip);
-      this.techTreeContainer.appendChild(helmSec);
-    }
-
-    // Dedicated Crew Roster & Ship Regeneration Section (Lane 4: unlocked according to Captain's Helm!)
-    const crewNodes = fDef.techTree
-      .filter((n) => n.lane === 4)
-      .sort((a, b) => a.tier - b.tier);
-
-    if (crewNodes.length > 0) {
-      const crewSec = document.createElement('div');
-      crewSec.className = 'tech-crew-section';
-      crewSec.innerHTML = `<div class="tech-crew-title">👥 Tripulação & Regeneração (Desbloqueada pelo Leme)</div>`;
-      const strip = document.createElement('div');
-      strip.className = 'tech-helm-strip';
-
-      for (const node of crewNodes) {
-        const spec = PARTS_CATALOG[node.partId];
-        const isUnlocked = unlocked.includes(node.partId);
-        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
-
-        const card = document.createElement('div');
-        card.className = `tech-node-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
-        card.title = spec.shortDesc;
-
-        const costLine = isUnlocked
-          ? `<span class="tech-node-owned">✓ Ativo no Navio</span>`
-          : `<div class="tech-node-cost">
-               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
-               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
-             </div>`;
-
-        card.innerHTML = `
-          <div class="tech-node-head">
-            <span class="tech-node-icon">${spec.icon} ${spec.crewProvided ?? 2} Trip.</span>
-            <span class="tech-node-cpu">+${spec.regenPerSec ?? 4} HP/s</span>
-          </div>
-          <div class="tech-node-name">${spec.name}</div>
-          <div class="tech-node-desc">${spec.shortDesc}</div>
-          ${costLine}
-        `;
-
-        if (!isUnlocked) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tech-unlock-btn';
-          btn.disabled = !check.ok || this.busy;
-          btn.textContent = check.ok ? 'Recrutar' : (check.reason ?? 'Bloqueado');
-          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
-          card.appendChild(btn);
-        }
-        strip.appendChild(card);
-      }
-
-      crewSec.appendChild(strip);
-      this.techTreeContainer.appendChild(crewSec);
-    }
-
-    const headers = document.createElement('div');
-    headers.className = 'tech-lane-headers';
-    headers.innerHTML = `
-      <span>Casco / Defesa</span>
-      <span>Velas / Especial</span>
-      <span>Armas / Poder</span>
-    `;
-    this.techTreeContainer.appendChild(headers);
-
-    for (const tier of [1, 2, 3, 4] as const) {
-      const row = document.createElement('div');
-      row.className = 'tech-tier-row';
-      row.innerHTML = `<div class="tech-tier-badge">T${tier}</div>`;
-
-      const lanes = document.createElement('div');
-      lanes.className = 'tech-tier-lanes';
-
-      for (const lane of [0, 1, 2] as const) {
-        const node = fDef.techTree.find((n) => n.tier === tier && n.lane === lane);
-        if (!node) {
-          const empty = document.createElement('div');
-          empty.className = 'tech-node-empty';
-          lanes.appendChild(empty);
-          continue;
-        }
-
-        const spec = PARTS_CATALOG[node.partId];
-        const isUnlocked = unlocked.includes(node.partId);
-        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
-
-        const card = document.createElement('div');
-        card.className = `tech-node-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
-        card.title = spec.shortDesc;
-
-        const costLine = isUnlocked
-          ? `<span class="tech-node-owned">✓ Liberado</span>`
-          : `<div class="tech-node-cost">
-               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
-               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
-             </div>`;
-
-        card.innerHTML = `
-          <div class="tech-node-head">
-            <span class="tech-node-icon">${spec.icon}</span>
-            <span class="tech-node-cpu">${spec.cpu} CPU</span>
-          </div>
-          <div class="tech-node-name">${spec.name}</div>
-          <div class="tech-node-desc">${spec.shortDesc}</div>
-          ${costLine}
-        `;
-
-        if (!isUnlocked) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'tech-unlock-btn';
-          btn.disabled = !check.ok || this.busy;
-          btn.textContent = check.ok ? 'Desbloquear' : (check.reason ?? 'Bloqueado');
-          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
-          card.appendChild(btn);
-        } else {
-          const equipBtn = document.createElement('button');
-          equipBtn.type = 'button';
-          equipBtn.className = 'tech-use-btn';
-          equipBtn.textContent = 'Montar no Navio';
-          equipBtn.addEventListener('click', () => {
-            this.selectedPart = node.partId;
-            this.toolMode = 'build';
-            this.setTab('build');
-            this.syncToolbar();
-            this.renderPartsPalette();
-            this.emitEditorState();
-          });
-          card.appendChild(equipBtn);
-        }
-
-        lanes.appendChild(card);
-      }
-
-      row.appendChild(lanes);
-      this.techTreeContainer.appendChild(row);
-    }
+    this.techTreeContainer
+      .querySelector('[data-el="launchFullTreeBtn"]')
+      ?.addEventListener('click', () => this.openFullTechTree());
   }
 
   private async handleUnlockTech(partId: PartId): Promise<void> {
     if (this.busy || !this.profile) return;
     this.busy = true;
+    this.diabloTree.update(this.getDiabloTreeState());
     this.clearStatus();
     try {
       const res = await this.auth.unlockFactionTech(this.profile, this.faction, partId);
@@ -997,6 +861,7 @@ export class ShipyardScreen {
       this.showStatus('success', `${PARTS_CATALOG[partId].icon} ${PARTS_CATALOG[partId].name} desbloqueado!`);
     } finally {
       this.busy = false;
+      this.diabloTree.update(this.getDiabloTreeState());
     }
   }
 
@@ -1181,6 +1046,7 @@ export class ShipyardScreen {
     this.syncStylePickers();
     this.renderPartsPalette();
     if (this.activeTab === 'tech') this.renderTechTree();
+    if (this.diabloTree.isVisible) this.diabloTree.update(this.getDiabloTreeState());
   }
 
   private emitPreview(): void {
@@ -1231,6 +1097,7 @@ export class ShipyardScreen {
   hide(): void {
     this.visible = false;
     this.pointerDown = false;
+    this.diabloTree.close();
     this.factionModal.classList.add('hidden');
     this.root.classList.add('hidden');
   }

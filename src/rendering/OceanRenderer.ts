@@ -296,8 +296,8 @@ export class OceanRenderer {
                   vec2 rDir = diff / max(dist, 0.25);
                   sx += dHdR * rDir.x;
                   sz += dHdR * rDir.y;
-                  float ampFoam = clamp(sc.x * 0.45, 0.22, 1.0);
-                  shockFoam = max(shockFoam, clamp(abs(cosP) * ampEnv * 0.58 + ringEnv * sp.w * radialFade * 0.52 * ampFoam, 0.0, 1.0));
+                  float ampFoam = clamp(sc.x * 0.65, 0.22, 0.85);
+                  shockFoam = max(shockFoam, clamp(abs(cosP) * ampEnv * 0.62 + ringEnv * sp.w * radialFade * 0.44 * ampFoam, 0.0, 0.88));
                 }
               }
             }
