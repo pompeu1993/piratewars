@@ -100,14 +100,14 @@ export const GHOST_MIST_CONFIG = {
 
 export const GREEK_FIRE_CONFIG = {
   goldCost: 55,
-  cooldownDuration: 11.0,
-  throwFlightDuration: 0.88,
+  cooldownDuration: 15.0,
+  throwFlightDuration: 0.92,
   minRange: 10,
-  baseMaxRange: 78,
-  basePoolRadius: 10.5,
-  poolDuration: 9.5,
-  burnTickInterval: 0.45,
-  lingeringBurnDuration: 3.2,
+  baseMaxRange: 72,
+  basePoolRadius: 7.2,
+  poolDuration: 6.0,
+  burnTickInterval: 0.65,
+  lingeringBurnDuration: 1.8,
 };
 
 let nextShipId = 1;
@@ -164,6 +164,9 @@ export class ShipEntity {
   public maxHpAtSpawn = 500;
   /** Active crewmates on board (unlocked via Tech Tree & capped by Captain's Helm!) */
   public activeCrew = 2;
+  /** Crewmates temporarily knocked overboard by heavy impacts (recovers smoothly — NEVER includes the Captain!) */
+  public knockedCrewCount = 0;
+  private knockedCrewRecoverTimer = 0;
   public crewRegenPerSec = 4;
   public unlockedTechs: readonly PartId[] | undefined;
   public timeSinceLastHit = 10;
@@ -473,7 +476,14 @@ export class ShipEntity {
   } {
     const repairedBlocks: RepairedBlockEvent[] = [];
 
-    // Always advance visual repair animations smoothly on every ship (even remote ships!)
+    // Always advance visual repair animations & recover temporarily knocked-overboard sailors!
+    if (this.knockedCrewCount > 0) {
+      this.knockedCrewRecoverTimer -= dt;
+      if (this.knockedCrewRecoverTimer <= 0) {
+        this.knockedCrewCount = Math.max(0, this.knockedCrewCount - 1);
+        this.knockedCrewRecoverTimer = this.knockedCrewCount > 0 ? 3.5 : 0;
+      }
+    }
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i];
       if (b.repairAnim > 0) {
@@ -589,6 +599,25 @@ export class ShipEntity {
     }
 
     return { healed: totalHealed, repairedBlocks, rebuiltAny };
+  }
+
+  /** Number of non-captain crewmates currently standing on deck (excluding sailors knocked overboard by impact) */
+  get visibleDeckCrew(): number {
+    return Math.max(0, this.activeCrew - this.knockedCrewCount);
+  }
+
+  /** Knocks non-captain crewmates overboard on a heavy impact; returns how many sailors were actually thrown! */
+  knockCrewOverboard(requested: number): number {
+    if (!this.alive || requested <= 0) return 0;
+    const available = this.visibleDeckCrew;
+    const thrown = Math.min(requested, available);
+    if (thrown > 0) {
+      this.knockedCrewCount += thrown;
+      if (this.knockedCrewRecoverTimer <= 0) {
+        this.knockedCrewRecoverTimer = 3.8;
+      }
+    }
+    return thrown;
   }
 
   /** Returns intact cannons mounted on the requested side (+1 port, -1 starboard) */

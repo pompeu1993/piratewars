@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ShipModelType } from '../config/balance';
+import { HULL_MODELS } from '../config/shipLoadout';
 import type { EventBus } from '../core/EventBus';
 import type { ShipFlag } from '../core/FlagGenerator';
 import { DEFAULT_SHIP_STYLE, type CrewStyleId, type ShipStyle } from '../core/ShipStyle';
@@ -277,11 +278,94 @@ export class OverboardCrewManager {
     scene.add(this.root);
   }
 
-  spawnJumpFromShip(ship: ShipEntity): void {
-    const slots = getCrewSlots(ship.stats.modelType, ship.stats.tier);
+  /**
+   * Flings non-captain deck crewmates overboard on heavy hull impacts (ramming, aerial crush, Dutchman breach)!
+   * The Captain NEVER leaves the helm on impact.
+   */
+  spawnImpactEjectFromShip(
+    ship: ShipEntity,
+    count: number,
+    pushDirX: number,
+    pushDirZ: number
+  ): void {
+    const hull = HULL_MODELS[ship.loadout.hullId];
+    if (!hull || count <= 0) return;
+    const deckSlots = hull.hardpoints.crewDeck;
+    const ejectCount = Math.min(count, deckSlots.length);
+    if (ejectCount <= 0) return;
+
     const cosY = Math.cos(ship.yaw);
     const sinY = Math.sin(ship.yaw);
-    const baseScale = (ship.stats.modelType === 'Rowboat' ? 0.88 : 1.12) * Math.min(1.65, ship.renderedScale);
+    const baseScale = (hull.sizeClass === 'G' ? 1.24 : hull.sizeClass === 'M' ? 1.12 : 1.02) * ship.renderedScale;
+
+    const colors = resolveCrewColors(ship.flag, ship.shipStyle.crewStyle);
+    const coatMat = new THREE.MeshStandardMaterial({ color: colors.coat, roughness: 0.85 });
+    const accentMat = new THREE.MeshStandardMaterial({ color: colors.accent, roughness: 0.85 });
+
+    const pLen = Math.hypot(pushDirX, pushDirZ) || 1;
+    const pnx = pushDirX / pLen;
+    const pnz = pushDirZ / pLen;
+
+    for (let i = 0; i < ejectCount; i++) {
+      // Pick distinct deck slots (preferring the last currently active crew positions)
+      const slotIdx = Math.max(0, Math.min(deckSlots.length - 1, ship.activeCrew - 1 - i));
+      const s = deckSlots[slotIdx];
+      const lx = s.x * ship.renderedScale;
+      const ly = s.y * ship.renderedScale;
+      const lz = s.z * ship.renderedScale;
+
+      const wx = ship.x + lx * cosY + lz * sinY;
+      const wy = ship.y + ly + 0.35;
+      const wz = ship.z - lx * sinY + lz * cosY;
+
+      // Fling violently outward along the collision impulse + lateral scatter!
+      const sideSign = Math.abs(s.x) > 0.1 ? Math.sign(s.x) : i % 2 === 0 ? 1 : -1;
+      const outX = pnx * 0.72 + cosY * sideSign * 0.52 + (Math.random() - 0.5) * 0.45;
+      const outZ = pnz * 0.72 - sinY * sideSign * 0.52 + (Math.random() - 0.5) * 0.45;
+      const outLen = Math.hypot(outX, outZ) || 1;
+      const flingSpeed = 7.2 + Math.random() * 5.2;
+
+      const rig = buildMiniPirate(false, coatMat, accentMat, baseScale, colors.spectral);
+      rig.root.position.set(wx, wy, wz);
+      const jumpYaw = Math.atan2(outX, outZ);
+      rig.root.rotation.y = jumpYaw;
+      this.root.add(rig.root);
+
+      this.pirates.push({
+        rig,
+        x: wx,
+        y: wy,
+        z: wz,
+        vx: (outX / outLen) * flingSpeed + ship.vx * 0.35,
+        vy: 6.4 + Math.random() * 4.2,
+        vz: (outZ / outLen) * flingSpeed + ship.vz * 0.35,
+        spinX: (Math.random() - 0.5) * 11.5,
+        spinZ: (Math.random() - 0.5) * 10.5,
+        yaw: jumpYaw,
+        inWater: false,
+        age: 0,
+        maxAge: 6.0 + Math.random() * 2.0,
+        disposables: i === ejectCount - 1 ? [coatMat, accentMat] : [],
+      });
+    }
+  }
+
+  spawnJumpFromShip(ship: ShipEntity): void {
+    const hull = HULL_MODELS[ship.loadout.hullId];
+    const deckSlots = hull ? hull.hardpoints.crewDeck : [];
+    const crewCount = Math.min(Math.max(1, ship.visibleDeckCrew), deckSlots.length);
+    const slots: CrewSlot[] = [];
+    for (let i = 0; i < crewCount; i++) {
+      const ds = deckSlots[i];
+      slots.push({ x: ds.x, y: ds.y, z: ds.z, isCaptain: false, rotY: ds.rotY });
+    }
+    if (slots.length === 0) return;
+
+    const cosY = Math.cos(ship.yaw);
+    const sinY = Math.sin(ship.yaw);
+    const baseScale =
+      (hull?.sizeClass === 'G' ? 1.24 : hull?.sizeClass === 'M' ? 1.12 : 1.02) *
+      Math.min(1.65, ship.renderedScale);
 
     const colors = resolveCrewColors(ship.flag, ship.shipStyle.crewStyle);
     const coatMat = new THREE.MeshStandardMaterial({ color: colors.coat, roughness: 0.85 });
@@ -289,7 +373,6 @@ export class OverboardCrewManager {
 
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
-      // Transform local deck slot into world coordinates
       const lx = s.x * ship.renderedScale;
       const ly = s.y * ship.renderedScale;
       const lz = s.z * ship.renderedScale;
@@ -298,14 +381,13 @@ export class OverboardCrewManager {
       const wy = ship.y + ly;
       const wz = ship.z - lx * sinY + lz * cosY;
 
-      // Jump outward from the nearest side of the ship (or alternating sides for centerline crew)
       const sideSign = Math.abs(s.x) > 0.1 ? Math.sign(s.x) : i % 2 === 0 ? 1 : -1;
       const outX = cosY * sideSign + (Math.random() - 0.5) * 0.45;
       const outZ = -sinY * sideSign + (Math.random() - 0.5) * 0.45;
       const outLen = Math.hypot(outX, outZ) || 1;
-      const jumpSpeed = 4.6 + Math.random() * 4.2 + ship.stats.effectiveWidth * 0.25;
+      const jumpSpeed = 4.8 + Math.random() * 4.4 + ship.stats.effectiveWidth * 0.25;
 
-      const rig = buildMiniPirate(s.isCaptain, coatMat, accentMat, baseScale, colors.spectral);
+      const rig = buildMiniPirate(false, coatMat, accentMat, baseScale, colors.spectral);
       rig.root.position.set(wx, wy, wz);
       const jumpYaw = Math.atan2(outX, outZ);
       rig.root.rotation.y = jumpYaw;
@@ -317,7 +399,7 @@ export class OverboardCrewManager {
         y: wy,
         z: wz,
         vx: (outX / outLen) * jumpSpeed + ship.vx * 0.25,
-        vy: 5.5 + Math.random() * 3.8,
+        vy: 5.8 + Math.random() * 3.8,
         vz: (outZ / outLen) * jumpSpeed + ship.vz * 0.25,
         spinX: (Math.random() - 0.5) * 7.5,
         spinZ: (Math.random() - 0.5) * 6.5,
@@ -325,7 +407,6 @@ export class OverboardCrewManager {
         inWater: false,
         age: 0,
         maxAge: 7.5 + Math.random() * 2.5,
-        // Attach shared materials to the last pirate of this batch so they dispose once cleanly
         disposables: i === slots.length - 1 ? [coatMat, accentMat] : [],
       });
     }

@@ -13,9 +13,9 @@ export const ISLAND_SHELTER_DIST = 34.0;
 export const ISLAND_MIN_WAVE_SCALE = 0.18;
 
 export const MAX_OCEAN_SHOCKWAVES = 24;
-/** AAA physical cap so impact waves always remain grounded, realistic ocean swells (never giant tsunami spikes) */
-const MAX_NORMAL_IMPACT_AMPLITUDE = 0.95;
-const MAX_NORMAL_IMPACT_RADIUS = 44.0;
+/** Physical cap for dynamic shockwaves (ship explosions & heavy Dutchman emergence can reach dramatic weight-scaled crests!) */
+const MAX_SHOCKWAVE_AMPLITUDE = 2.35;
+const MAX_SHOCKWAVE_RADIUS = 68.0;
 
 export interface OceanShockwave {
   x: number;
@@ -58,13 +58,13 @@ export function triggerOceanShockwave(opts: {
   duration?: number;
 }): void {
   const rawAmp = Number.isFinite(opts.amplitude) ? opts.amplitude : 0.45;
-  const amplitude = Math.max(0.14, Math.min(MAX_NORMAL_IMPACT_AMPLITUDE, rawAmp));
-  const wavelength = Math.max(7.5, Math.min(18.0, opts.wavelength ?? 9.5 + amplitude * 6.5));
-  const speed = Math.max(12.0, Math.min(22.0, opts.speed ?? 14.5 + amplitude * 6.0));
-  const maxRadius = Math.max(14.0, Math.min(MAX_NORMAL_IMPACT_RADIUS, opts.maxRadius ?? 18.0 + amplitude * 24.0));
+  const amplitude = Math.max(0.14, Math.min(MAX_SHOCKWAVE_AMPLITUDE, rawAmp));
+  const wavelength = Math.max(7.5, Math.min(22.0, opts.wavelength ?? 9.5 + amplitude * 5.2));
+  const speed = Math.max(12.0, Math.min(25.0, opts.speed ?? 14.5 + amplitude * 4.5));
+  const maxRadius = Math.max(14.0, Math.min(MAX_SHOCKWAVE_RADIUS, opts.maxRadius ?? 18.0 + amplitude * 22.0));
   const duration = Math.max(
     1.1,
-    Math.min(2.8, opts.duration ?? maxRadius / Math.max(10, speed) + 0.45)
+    Math.min(3.6, opts.duration ?? maxRadius / Math.max(10, speed) + 0.55)
   );
 
   const entry: OceanShockwave = {
@@ -113,44 +113,54 @@ export function triggerShipWeightImpactWave(opts: {
   kind?: 'collision' | 'crush' | 'sunk' | 'emerge' | 'submerge' | 'blast';
 }): void {
   const mass = Math.max(3, Number.isFinite(opts.mass) ? (opts.mass as number) : 12);
-  const intensity = Math.max(0.25, Math.min(1.25, opts.intensity ?? 1.0));
-  // Smooth displacement-weight curve: ~0.68 for 6t boat -> 1.0 for 12t -> ~1.95 for 45t+ dreadnought
-  const weightFactor = Math.max(0.45, Math.min(1.95, Math.pow(mass / 12.0, 0.56)));
+  const intensity = Math.max(0.25, Math.min(1.4, opts.intensity ?? 1.0));
+  // Smooth displacement-weight curve: ~0.72 for 7t Casco P -> ~1.28 for 18t Casco M -> ~2.05 for 38t+ Casco G!
+  const weightFactor = Math.max(0.5, Math.min(2.15, Math.pow(mass / 11.0, 0.58)));
 
   let baseAmp = 0.42;
   let baseRadius = 24;
   let baseWave = 10.5;
   let baseSpeed = 16.5;
+  let ampCap = 0.95;
+  let radiusCap = 44.0;
 
   switch (opts.kind) {
     case 'sunk':
-      baseAmp = 0.54;
-      baseRadius = 30;
-      baseWave = 12.5;
-      baseSpeed = 17.5;
+      // Ship explosion impact wave scaled dramatically by ship weight (Casco P -> M -> G!)
+      baseAmp = 1.08;
+      baseRadius = 38;
+      baseWave = 14.5;
+      baseSpeed = 19.5;
+      ampCap = MAX_SHOCKWAVE_AMPLITUDE;
+      radiusCap = MAX_SHOCKWAVE_RADIUS;
       break;
     case 'emerge':
-      baseAmp = 0.56;
-      baseRadius = 32;
-      baseWave = 12.0;
-      baseSpeed = 18.5;
+      // Flying Dutchman emergence impact wave (ONLY on exit!)
+      baseAmp = 0.96;
+      baseRadius = 36;
+      baseWave = 13.5;
+      baseSpeed = 19.0;
+      ampCap = 2.05;
+      radiusCap = 60.0;
       break;
     case 'submerge':
-      baseAmp = 0.36;
-      baseRadius = 24;
-      baseWave = 10.5;
-      baseSpeed = 16.0;
+      baseAmp = 0.34;
+      baseRadius = 22;
+      baseWave = 10.0;
+      baseSpeed = 15.5;
       break;
     case 'crush':
-      baseAmp = 0.5;
-      baseRadius = 28;
-      baseWave = 11.5;
-      baseSpeed = 17.5;
+      baseAmp = 0.56;
+      baseRadius = 30;
+      baseWave = 11.8;
+      baseSpeed = 17.8;
+      ampCap = 1.25;
+      radiusCap = 48.0;
       break;
     case 'blast':
-      baseAmp = 0.38;
-      baseRadius = 24;
-      baseWave = 9.8;
+      baseAmp = 0.4;
+      baseRadius = 25;
+      baseWave = 10.0;
       baseSpeed = 17.0;
       break;
     case 'collision':
@@ -162,13 +172,13 @@ export function triggerShipWeightImpactWave(opts: {
       break;
   }
 
-  const amplitude = Math.min(MAX_NORMAL_IMPACT_AMPLITUDE, baseAmp * weightFactor * intensity);
+  const amplitude = Math.min(ampCap, baseAmp * weightFactor * intensity);
   const maxRadius = Math.min(
-    MAX_NORMAL_IMPACT_RADIUS,
-    baseRadius + (weightFactor - 0.6) * 11.0 + intensity * 4.5
+    radiusCap,
+    baseRadius + (weightFactor - 0.6) * 16.5 + intensity * 5.0
   );
-  const wavelength = Math.min(17.5, baseWave + (weightFactor - 0.6) * 3.8);
-  const speed = Math.min(21.5, baseSpeed + (weightFactor - 0.6) * 2.2);
+  const wavelength = Math.min(21.5, baseWave + (weightFactor - 0.6) * 4.2);
+  const speed = Math.min(24.0, baseSpeed + (weightFactor - 0.6) * 2.5);
 
   triggerOceanShockwave({
     x: opts.x,

@@ -24,6 +24,7 @@ export interface HullModuleVisual {
 export interface ModularHullVisualResult {
   group: THREE.Group;
   moduleVisuals: HullModuleVisual[];
+  crewMeshes: THREE.Group[];
   sailBillows: THREE.Object3D[];
   yardPivots: THREE.Object3D[];
   pennants: THREE.Object3D[];
@@ -40,9 +41,11 @@ const G = {
   cone: new THREE.ConeGeometry(0.5, 1, 6),
   torus: new THREE.TorusGeometry(0.45, 0.08, 6, 12),
   sphere: new THREE.SphereGeometry(0.5, 8, 6),
-  capBody: new THREE.BoxGeometry(0.34, 0.44, 0.24),
-  capHead: new THREE.BoxGeometry(0.28, 0.28, 0.28),
-  capHat: new THREE.BoxGeometry(0.46, 0.12, 0.42),
+  capLegs: new THREE.BoxGeometry(0.14, 0.34, 0.16),
+  capBody: new THREE.BoxGeometry(0.38, 0.46, 0.26),
+  capHead: new THREE.BoxGeometry(0.3, 0.3, 0.3),
+  capHat: new THREE.BoxGeometry(0.52, 0.11, 0.46),
+  capHatTop: new THREE.BoxGeometry(0.32, 0.18, 0.3),
 };
 
 function createSailMaterial(
@@ -212,6 +215,7 @@ export function buildModularHullVisual(
   const yardPivots: THREE.Object3D[] = [];
   const pennants: THREE.Object3D[] = [];
   const moduleVisuals: HullModuleVisual[] = [];
+  const crewMeshes: THREE.Group[] = [];
 
   const getMat = (
     hex: string,
@@ -252,36 +256,30 @@ export function buildModularHullVisual(
   const darkWoodMat = getMat('#422917', { roughness: 0.92 });
 
   if (hull.sizeClass === 'P') {
+    // Raised planked fighting deck flush near the Rowboat gunwale so crew & captain stand clearly visible!
     const deck = new THREE.Mesh(G.box, deckWoodMat);
-    deck.scale.set(2.55, 0.2, 4.4);
-    deck.position.set(0, 1.04, -0.05);
+    deck.scale.set(2.75, 0.22, 4.45);
+    deck.position.set(0, 1.44, -0.05);
     deck.receiveShadow = true;
     root.add(deck);
 
-    // Stern helm platform bench
+    // Stern raised captain's helm bench
     const sternBench = new THREE.Mesh(G.box, darkWoodMat);
-    sternBench.scale.set(2.15, 0.22, 1.25);
-    sternBench.position.set(0, 1.2, -1.7);
+    sternBench.scale.set(2.35, 0.24, 1.35);
+    sternBench.position.set(0, 1.66, -1.65);
     root.add(sternBench);
   } else if (hull.hasGalleonSuperstructure) {
-    // War-Galleon (Casco G) majestic raised aft castle deck & ornate stern gallery!
-    const castle = new THREE.Mesh(G.box, deckWoodMat);
-    castle.scale.set(4.55, 0.95, 3.25);
-    castle.position.set(0, 2.95, -4.35);
-    castle.castShadow = castShadow;
-    castle.receiveShadow = true;
-    root.add(castle);
-
+    // War-Galleon (Casco G) majestic ornate gold rail & extended bowsprit mounted on the REAL top quarterdeck!
     const railTrim = new THREE.Mesh(G.box, trimMat);
-    railTrim.scale.set(4.78, 0.16, 3.45);
-    railTrim.position.set(0, 3.45, -4.35);
+    railTrim.scale.set(4.95, 0.18, 2.85);
+    railTrim.position.set(0, 5.34, -4.65);
     root.add(railTrim);
 
-    // Extended heavy bowsprit spar jutting forward on G-class Galleons
+    // Extended heavy bowsprit spar jutting forward seamlessly from the prow
     const sprit = new THREE.Mesh(G.cyl, darkWoodMat);
-    sprit.scale.set(0.28, 3.8, 0.28);
-    sprit.rotation.x = Math.PI * 0.38;
-    sprit.position.set(0, 3.1, 7.2);
+    sprit.scale.set(0.28, 3.6, 0.28);
+    sprit.rotation.x = Math.PI * 0.42;
+    sprit.position.set(0, 3.9, 6.25);
     sprit.castShadow = castShadow;
     root.add(sprit);
   }
@@ -360,35 +358,55 @@ export function buildModularHullVisual(
         }
       }
 
-      // Leaning Voxel Captain gripping the helm!
-      const capCoat = getMat(fDef.primaryColor, { roughness: 0.75 });
+      // Leaning Voxel Captain proudly gripping the helm (ALWAYS stays on deck — never thrown off on impact!)
+      const capCoat = getMat(fDef.primaryColor, { roughness: 0.72 });
+      const capPants = getMat('#231f1b', { roughness: 0.9 });
       const capSkin = getMat(loadout.faction === 'cursed' ? '#a7f3d0' : '#f1c29b', { roughness: 0.82 });
-      const capHat = getMat('#16181f', { roughness: 0.85 });
+      const capHat = getMat('#16181f', { roughness: 0.82 });
+      const capTrim = getMat(style.trimColor || '#ffd54f', { roughness: 0.45, metalness: 0.45 });
 
       const captain = new THREE.Group();
-      captain.position.set(0, 0.24 * hs, -0.22 * hs);
-      captain.rotation.x = 0.14;
+      captain.position.set(0, 0.22 * hs, -0.24 * hs);
+      captain.rotation.x = 0.1;
+
+      for (const lx of [-0.1, 0.1]) {
+        const leg = new THREE.Mesh(G.capLegs, capPants);
+        leg.scale.setScalar(1.12 * hs);
+        leg.position.set(lx * hs, 0.18 * hs, 0);
+        captain.add(leg);
+      }
+
       const body = new THREE.Mesh(G.capBody, capCoat);
-      body.scale.setScalar(1.08 * hs);
-      body.position.set(0, 0.34 * hs, 0);
+      body.scale.setScalar(1.15 * hs);
+      body.position.set(0, 0.56 * hs, 0);
       body.castShadow = castShadow;
       captain.add(body);
 
       const head = new THREE.Mesh(G.capHead, capSkin);
-      head.scale.setScalar(1.05 * hs);
-      head.position.set(0, 0.72 * hs, 0.02 * hs);
+      head.scale.setScalar(1.12 * hs);
+      head.position.set(0, 0.96 * hs, 0.02 * hs);
       captain.add(head);
 
       const hat = new THREE.Mesh(G.capHat, capHat);
-      hat.scale.setScalar(1.08 * hs);
-      hat.position.set(0, 0.92 * hs, 0.02 * hs);
+      hat.scale.setScalar(1.15 * hs);
+      hat.position.set(0, 1.15 * hs, 0.02 * hs);
       captain.add(hat);
 
+      const hatTop = new THREE.Mesh(G.capHatTop, capHat);
+      hatTop.scale.setScalar(1.15 * hs);
+      hatTop.position.set(0, 1.26 * hs, 0.0 * hs);
+      captain.add(hatTop);
+
+      const feather = new THREE.Mesh(G.box, capTrim);
+      feather.scale.set(0.08 * hs, 0.24 * hs, 0.22 * hs);
+      feather.position.set(0.16 * hs, 1.28 * hs, 0.04 * hs);
+      captain.add(feather);
+
       // Arms reaching forward onto wheel grips
-      for (const ax of [-0.22, 0.22]) {
+      for (const ax of [-0.26, 0.26]) {
         const arm = new THREE.Mesh(G.box, capCoat);
-        arm.scale.set(0.12 * hs, 0.12 * hs, 0.44 * hs);
-        arm.position.set(ax * hs, 0.52 * hs, 0.22 * hs);
+        arm.scale.set(0.14 * hs, 0.14 * hs, 0.5 * hs);
+        arm.position.set(ax * hs, 0.68 * hs, 0.24 * hs);
         captain.add(arm);
       }
       mg.add(captain);
@@ -533,7 +551,7 @@ export function buildModularHullVisual(
       const mastTop = baseY + mastH + 0.5;
       if (mastTop > topHeight) topHeight = mastTop;
     } else if (mod.slot === 'ram') {
-      // ---- BOW RAM / ARÍETE (Wood Prow / Iron Beak / Cursed Spikes / Leviathan Bone Jaw!) ----
+      // ---- BOW RAM / ARÍETE — Mounted tightly INTO the wooden prow stem with a rear hull-clamp collar (ZERO floating!) ----
       const rs = hull.hardpoints.ram.scale;
       const ramMat = getMat(spec.color, {
         roughness: spec.tier >= 2 ? 0.44 : 0.85,
@@ -546,51 +564,59 @@ export function buildModularHullVisual(
         emissiveIntensity: spec.id === 'ram_leviathan' ? 0.45 : spec.id === 'ram_spike' ? 0.3 : 0,
       });
 
+      // Heavy structural bow-clamp socket extending BACKWARD into the wooden hull prow so there is NEVER an air gap!
+      const mountBrace = new THREE.Mesh(G.box, spec.tier >= 2 ? ramMat : darkWoodMat);
+      mountBrace.scale.set(1.05 * rs, 0.66 * rs, 0.95 * rs);
+      mountBrace.position.set(0, 0, -0.35 * rs);
+      mountBrace.castShadow = castShadow;
+      mg.add(mountBrace);
+
       if (mod.partId === 'prow_wood') {
         const prow = new THREE.Mesh(G.cone, ramMat);
-        prow.scale.set(0.75 * rs, 1.45 * rs, 0.65 * rs);
+        prow.scale.set(0.82 * rs, 1.45 * rs, 0.72 * rs);
         prow.rotation.x = Math.PI / 2;
-        prow.position.set(0, 0, 0.45 * rs);
+        prow.position.set(0, 0, 0.35 * rs);
         prow.castShadow = castShadow;
         mg.add(prow);
       } else if (mod.partId === 'ram_iron') {
         const blade = new THREE.Mesh(G.cone, ramMat);
-        blade.scale.set(0.95 * rs, 2.2 * rs, 0.78 * rs);
+        blade.scale.set(0.98 * rs, 2.05 * rs, 0.82 * rs);
         blade.rotation.x = Math.PI / 2;
-        blade.position.set(0, -0.05, 0.85 * rs);
+        blade.position.set(0, -0.02, 0.68 * rs);
         blade.castShadow = castShadow;
         mg.add(blade);
         const collar = new THREE.Mesh(G.box, accMat);
-        collar.scale.set(1.2 * rs, 0.72 * rs, 0.48 * rs);
+        collar.scale.set(1.24 * rs, 0.76 * rs, 0.55 * rs);
+        collar.position.set(0, 0, -0.08 * rs);
         mg.add(collar);
       } else if (mod.partId === 'ram_spike') {
-        // Triple serrated war spikes!
-        for (const ox of [-0.45, 0, 0.45]) {
+        // Triple serrated war spikes bolted directly into the bow clamp!
+        for (const ox of [-0.42, 0, 0.42]) {
           const spike = new THREE.Mesh(G.cone, ox === 0 ? ramMat : accMat);
-          const len = ox === 0 ? 2.55 : 1.75;
+          const len = ox === 0 ? 2.35 : 1.65;
           spike.scale.set((ox === 0 ? 0.55 : 0.34) * rs, len * rs, (ox === 0 ? 0.55 : 0.34) * rs);
           spike.rotation.x = Math.PI / 2;
-          spike.position.set(ox * rs, ox === 0 ? 0 : 0.1 * rs, (len * 0.42) * rs);
+          spike.position.set(ox * rs, ox === 0 ? 0 : 0.08 * rs, (len * 0.36) * rs);
           spike.castShadow = castShadow;
           mg.add(spike);
         }
       } else {
-        // Leviathan Bone Jaw + Glowing Cursed Horns!
+        // Leviathan Bone Jaw + Glowing Cursed Horns seated directly onto the bow!
         const skull = new THREE.Mesh(G.box, ramMat);
-        skull.scale.set(1.35 * rs, 0.92 * rs, 1.35 * rs);
-        skull.position.set(0, 0.08 * rs, 0.42 * rs);
+        skull.scale.set(1.38 * rs, 0.94 * rs, 1.32 * rs);
+        skull.position.set(0, 0.04 * rs, 0.16 * rs);
         skull.castShadow = castShadow;
         mg.add(skull);
-        for (const sx of [-0.55, 0.55]) {
+        for (const sx of [-0.52, 0.52]) {
           const tusk = new THREE.Mesh(G.cone, ramMat);
-          tusk.scale.set(0.36 * rs, 2.55 * rs, 0.36 * rs);
+          tusk.scale.set(0.36 * rs, 2.35 * rs, 0.36 * rs);
           tusk.rotation.x = Math.PI * 0.46;
-          tusk.rotation.z = -sx * 0.25;
-          tusk.position.set(sx * rs, -0.02 * rs, 1.45 * rs);
+          tusk.rotation.z = -sx * 0.24;
+          tusk.position.set(sx * rs, -0.04 * rs, 1.18 * rs);
           mg.add(tusk);
           const eye = new THREE.Mesh(G.sphere, accMat);
           eye.scale.setScalar(0.24 * rs);
-          eye.position.set(sx * 0.65 * rs, 0.26 * rs, 0.92 * rs);
+          eye.position.set(sx * 0.65 * rs, 0.24 * rs, 0.66 * rs);
           mg.add(eye);
         }
       }
@@ -736,37 +762,54 @@ export function buildModularHullVisual(
   }
 
   // -----------------------------------------------------------------
-  // 3. VISIBLE DECK REPAIR CREWMATES (Hidden automatically when activeCrewCount === 0 in Shipyard!)
+  // 3. VISIBLE DECK REPAIR CREWMATES (Hidden when activeCrewCount === 0 in Shipyard;
+  //    individual sailors toggle off cleanly when flung overboard on collision impact!)
   // -----------------------------------------------------------------
   if (activeCrewCount > 0) {
-    const shirtMat = getMat(fDef.primaryColor, { roughness: 0.8 });
+    const shirtMat = getMat(flag.secondary || fDef.accentColor, { roughness: 0.78 });
+    const pantsMat = getMat('#231f1b', { roughness: 0.9 });
     const skinMat = getMat(loadout.faction === 'cursed' ? '#a7f3d0' : '#f1c29b', { roughness: 0.84 });
-    const bandanaMat = getMat(flag.bg, { roughness: 0.82 });
+    const bandanaMat = getMat(flag.bg || fDef.primaryColor, { roughness: 0.8 });
 
     const deckSlots = hull.hardpoints.crewDeck;
+    const crewScale = hull.sizeClass === 'G' ? 1.24 : hull.sizeClass === 'M' ? 1.12 : 1.02;
     const count = Math.min(activeCrewCount, deckSlots.length);
     for (let c = 0; c < count; c++) {
       const slot = deckSlots[c];
       const sailor = new THREE.Group();
       sailor.position.set(slot.x, slot.y, slot.z);
       sailor.rotation.y = slot.rotY;
+      sailor.scale.setScalar(crewScale);
+
+      for (const lx of [-0.09, 0.09]) {
+        const leg = new THREE.Mesh(G.capLegs, pantsMat);
+        leg.position.set(lx, 0.17, 0);
+        sailor.add(leg);
+      }
 
       const torso = new THREE.Mesh(G.capBody, shirtMat);
-      torso.scale.setScalar(0.78);
-      torso.position.y = 0.24;
+      torso.position.y = 0.54;
+      torso.castShadow = castShadow;
       sailor.add(torso);
 
+      for (const ax of [-0.25, 0.25]) {
+        const arm = new THREE.Mesh(G.box, skinMat);
+        arm.scale.set(0.11, 0.32, 0.12);
+        arm.position.set(ax, 0.54, 0.05);
+        sailor.add(arm);
+      }
+
       const head = new THREE.Mesh(G.capHead, skinMat);
-      head.scale.setScalar(0.78);
-      head.position.y = 0.52;
+      head.position.y = 0.9;
       sailor.add(head);
 
       const band = new THREE.Mesh(G.capHat, bandanaMat);
-      band.scale.set(0.64, 0.72, 0.72);
-      band.position.y = 0.65;
+      band.scale.set(0.68, 0.85, 0.72);
+      band.position.y = 1.05;
       sailor.add(band);
 
       root.add(sailor);
+      crewMeshes.push(sailor);
     }
   }
 
@@ -784,6 +827,7 @@ export function buildModularHullVisual(
   return {
     group: root,
     moduleVisuals,
+    crewMeshes,
     sailBillows,
     yardPivots,
     pennants,

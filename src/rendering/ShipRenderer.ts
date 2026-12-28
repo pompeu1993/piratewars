@@ -445,6 +445,18 @@ export class ShipRenderer {
       vis.repairCages[cageSlot].mesh.visible = false;
     }
 
+    // Live O(1) deck crew visibility (hides knocked-overboard sailors briefly until they climb back aboard!)
+    // plus organic nautical sway so deck sailors feel alive on the waves!
+    const shownDeckCrew = ship.alive ? ship.visibleDeckCrew : 0;
+    for (let c = 0; c < vis.modular.crewMeshes.length; c++) {
+      const sailor = vis.modular.crewMeshes[c];
+      const show = c < shownDeckCrew;
+      sailor.visible = show;
+      if (show && isNearDetail) {
+        sailor.rotation.z = Math.sin(time * 3.4 + ship.id * 1.1 + c * 1.9) * 0.08;
+      }
+    }
+
     // AAA multi-harmonic organic wind gusts, luffing sail flutter at low speed, and smooth yardarm turn trim!
     const speed = Math.hypot(ship.vx, ship.vz);
     const speedNorm = Math.min(1.25, speed / Math.max(1, ship.stats.maxSpeed));

@@ -419,6 +419,10 @@ export class CollisionSystem {
         }
 
         this.events.emit('ship:ram', {
+          shipAId: a.id,
+          shipBId: b.id,
+          nx,
+          nz,
           x: contactX,
           y: Math.max(a.y, b.y) + 1.1,
           z: contactZ,

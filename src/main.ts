@@ -856,14 +856,27 @@ async function bootstrap(): Promise<void> {
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.16);
   });
   events.on('ship:crush', (e) => {
-    // Realistic normal water-displacement impact ripple scaled by the falling ship's weight!
+    // Realistic water-displacement impact ripple scaled by the falling ship's weight!
     triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
       mass: e.attackerMass,
-      intensity: Math.min(1.15, 0.65 + e.fallHeight * 0.08),
+      intensity: Math.min(1.2, 0.72 + e.fallHeight * 0.08),
       kind: 'crush',
     });
+    // Heavy aerial crush throws non-captain crewmates off the victim's deck (Captain stays at the helm!)
+    const victimShip = ships.find((s) => s.id === e.victimId);
+    if (victimShip && victimShip.alive) {
+      const thrown = victimShip.knockCrewOverboard(2);
+      if (thrown > 0) {
+        overboardCrew?.spawnImpactEjectFromShip(
+          victimShip,
+          thrown,
+          victimShip.x - e.x,
+          victimShip.z - e.z
+        );
+      }
+    }
     if (gameMode === 'playing') {
       if (e.involvesPlayer) {
         cameraCtrl.addTrauma(Math.min(0.7, 0.36 + e.fallHeight * 0.07));
@@ -889,17 +902,59 @@ async function bootstrap(): Promise<void> {
         kind: 'collision',
       });
     }
+    // Ship-to-ship collision impact flings non-captain crewmates overboard (Captain NEVER leaves the helm!)
+    if (e.intensity >= 0.22) {
+      const ejectAmt = e.intensity >= 0.62 ? 2 : 1;
+      const shipA = ships.find((s) => s.id === e.shipAId);
+      const shipB = ships.find((s) => s.id === e.shipBId);
+      if (shipA && shipA.alive) {
+        const thrownA = shipA.knockCrewOverboard(ejectAmt);
+        if (thrownA > 0) {
+          overboardCrew?.spawnImpactEjectFromShip(shipA, thrownA, -e.nx, -e.nz);
+        }
+      }
+      if (shipB && shipB.alive) {
+        const thrownB = shipB.knockCrewOverboard(ejectAmt);
+        if (thrownB > 0) {
+          overboardCrew?.spawnImpactEjectFromShip(shipB, thrownB, e.nx, e.nz);
+        }
+      }
+    }
     if (gameMode === 'playing' && e.involvesPlayer) cameraCtrl.addTrauma(0.28 + e.intensity * 0.28);
   });
   events.on('ship:sunk', (e) => {
-    // Normal AAA sinking displacement ripple scaled by the sinking ship's weight (no giant tsunami!)
+    // Ship explosion creates a dramatic weight-scaled ocean impact wave (Casco P -> M -> G!)
+    const sunkMass = Math.max(5, e.mass ?? 12);
     triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
-      mass: e.mass ?? 12,
-      intensity: 1.0,
+      mass: sunkMass,
+      intensity: 1.2,
       kind: 'sunk',
     });
+
+    // Physical outward blast-wave shove on nearby ships proportional to the exploding ship's weight!
+    const blastReach = Math.min(62, 28 + Math.sqrt(sunkMass) * 5.2);
+    for (let i = 0; i < ships.length; i++) {
+      const other = ships[i];
+      if (!other.alive || other.id === e.shipId || other.isRemoteControlled || other.isUntouchable) continue;
+      const dx = other.x - e.x;
+      const dz = other.z - e.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 0.1 || dist > blastReach) continue;
+      const falloff = 1 - dist / blastReach;
+      const push = ((8 + sunkMass * 0.48) * falloff * falloff) / Math.max(0.75, Math.pow(other.stats.mass / 12, 0.5));
+      other.vx += (dx / dist) * push;
+      other.vz += (dz / dist) * push;
+      other.roll += (Math.random() < 0.5 ? 1 : -1) * Math.min(0.45, falloff * 0.35);
+      if (falloff > 0.45) {
+        const thrown = other.knockCrewOverboard(1);
+        if (thrown > 0) {
+          overboardCrew?.spawnImpactEjectFromShip(other, thrown, dx / dist, dz / dist);
+        }
+      }
+    }
+
     if (gameMode === 'attract') {
       const dist = Math.hypot(e.x - attractFocusX, e.z - attractFocusZ);
       if (dist < 100) cameraCtrl.addTrauma(0.28 * (1 - dist / 100));
@@ -909,7 +964,7 @@ async function bootstrap(): Promise<void> {
       cameraCtrl.addTrauma(0.72);
     } else if (playerShip) {
       const dist = Math.hypot(e.x - playerShip.x, e.z - playerShip.z);
-      if (dist < 100) cameraCtrl.addTrauma(0.3 * (1 - dist / 100));
+      if (dist < 100) cameraCtrl.addTrauma(0.35 * (1 - dist / 100));
     }
   });
   events.on('block:destroyed', (e) => {
@@ -938,21 +993,16 @@ async function bootstrap(): Promise<void> {
     }
   });
   events.on('dutchman:submerge', (e) => {
-    triggerShipWeightImpactWave({
-      x: e.x,
-      z: e.z,
-      mass: e.mass ?? 14,
-      intensity: 0.9,
-      kind: 'submerge',
-    });
-    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.28);
+    // Flying Dutchman creates an impact wave ONLY on exit (emerge), NOT when diving underwater!
+    if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.24);
   });
   events.on('dutchman:emerge', (e) => {
+    // Flying Dutchman exit creates a weight-scaled impact wave!
     triggerShipWeightImpactWave({
       x: e.x,
       z: e.z,
       mass: e.mass ?? 14,
-      intensity: 1.05,
+      intensity: 1.15,
       kind: 'emerge',
     });
     if (gameMode === 'playing' && e.isPlayer) cameraCtrl.addTrauma(0.6);
@@ -1048,6 +1098,12 @@ async function bootstrap(): Promise<void> {
       target.vx += nx * impulse;
       target.vz += nz * impulse;
       target.roll += (Math.random() < 0.5 ? 1 : -1) * 0.45;
+      if (!res.killed) {
+        const thrown = target.knockCrewOverboard(2);
+        if (thrown > 0) {
+          overboardCrew?.spawnImpactEjectFromShip(target, thrown, nx, nz);
+        }
+      }
 
       events.emit('ship:hit', {
         shipId: target.id,

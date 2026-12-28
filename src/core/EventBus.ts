@@ -22,7 +22,18 @@ export interface GameEvents {
     projectileRadius?: number;
     level?: number;
   };
-  'ship:ram': { x: number; y: number; z: number; intensity: number; mass?: number; involvesPlayer: boolean };
+  'ship:ram': {
+    shipAId: number;
+    shipBId: number;
+    nx: number;
+    nz: number;
+    x: number;
+    y: number;
+    z: number;
+    intensity: number;
+    mass?: number;
+    involvesPlayer: boolean;
+  };
   'ship:crush': {
     attackerId: number;
     victimId: number;

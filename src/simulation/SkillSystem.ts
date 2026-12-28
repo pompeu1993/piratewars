@@ -445,8 +445,8 @@ export class SkillSystem {
     mesh.position.set(caster.x, startY, caster.z);
     this.root.add(mesh);
 
-    const poolRadius = GREEK_FIRE_CONFIG.basePoolRadius + Math.min(6, caster.stats.level * 0.45);
-    const tickDamage = Math.round(14 + caster.stats.level * 4 + caster.stats.tier * 3);
+    const poolRadius = GREEK_FIRE_CONFIG.basePoolRadius + Math.min(2.6, caster.stats.level * 0.22);
+    const tickDamage = Math.round(8 + Math.min(12, caster.stats.level) * 1.4 + caster.stats.tier * 1.5);
 
     this.thrownGreekBarrels.push({
       id: nextSkillEntityId++,
@@ -983,7 +983,7 @@ export class SkillSystem {
       ship.greekFireBurnTick -= dt;
       if (ship.greekFireBurnTick <= 0) {
         ship.greekFireBurnTick = GREEK_FIRE_CONFIG.burnTickInterval;
-        const dmg = Math.max(10, ship.greekFireBurnDamage);
+        const dmg = Math.max(6, ship.greekFireBurnDamage);
         if (ship.isRemoteControlled) {
           ship.hitFlash = 0.7;
           this.onRemoteHitCb?.(ship, dmg, ship.x, ship.z, ship.greekFireBurnOwnerId);
