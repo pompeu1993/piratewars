@@ -1,6 +1,7 @@
 import {
   FACTIONS,
   getHelmCpuCapacity,
+  isCrewTechPart,
   isFactionId,
   isHelmPart,
   isPartId,
@@ -120,47 +121,101 @@ const NEIGHBORS_6: ReadonlyArray<[number, number, number]> = [
   [0, 0, -1],
 ];
 
-/** Returns the set of grid keys reachable from the mounted Captain's Helm via 6-neighbor connectivity */
+/** Returns all grid cells occupied by a single block (Captain's Helms occupy 3 contiguous cells along their axis!) */
+export function getBlockOccupiedCells(
+  x: number,
+  y: number,
+  z: number,
+  partId: PartId,
+  facing: BlockFacing
+): Array<{ x: number; y: number; z: number }> {
+  if (!isHelmPart(partId)) {
+    return [{ x, y, z }];
+  }
+  if (facing === 1 || facing === 3) {
+    return [
+      { x: x - 1, y, z },
+      { x, y, z },
+      { x: x + 1, y, z },
+    ];
+  }
+  return [
+    { x, y, z: z - 1 },
+    { x, y, z },
+    { x, y, z: z + 1 },
+  ];
+}
+
+/** Returns the 3 support grid cells directly beneath a Captain's Helm (y - 1) */
+export function getHelmSupportCells(
+  x: number,
+  y: number,
+  z: number,
+  facing: BlockFacing
+): Array<{ x: number; y: number; z: number }> {
+  if (y <= GRID_BOUNDS.minY) return [];
+  return getBlockOccupiedCells(x, y, z, 'core_helm', facing).map((c) => ({
+    x: c.x,
+    y: c.y - 1,
+    z: c.z,
+  }));
+}
+
+/** Returns the set of anchor block keys reachable from the mounted 3-block Captain's Helm via 6-neighbor connectivity */
 export function computeConnectedKeys(
-  blocks: ReadonlyArray<{ x: number; y: number; z: number; partId?: PartId; alive?: boolean }>
+  blocks: ReadonlyArray<{ x: number; y: number; z: number; partId?: PartId; facing?: BlockFacing; alive?: boolean }>
 ): Set<string> {
-  const byKey = new Map<string, { x: number; y: number; z: number }>();
-  let helmRootKey: string | null = null;
+  // Map every occupied cell key -> owning block anchor key (handles multi-cell 3-block Helms seamlessly!)
+  const cellToAnchor = new Map<string, string>();
+  const anchorToCells = new Map<string, Array<{ x: number; y: number; z: number }>>();
+  let helmAnchorKey: string | null = null;
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.alive === false) continue;
-    const k = blockKey(b.x, b.y, b.z);
-    byKey.set(k, b);
-    if (!helmRootKey && b.partId && isHelmPart(b.partId)) {
-      helmRootKey = k;
+    const anchorK = blockKey(b.x, b.y, b.z);
+    const cells =
+      b.partId && isHelmPart(b.partId)
+        ? getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing ?? 0)
+        : [{ x: b.x, y: b.y, z: b.z }];
+    anchorToCells.set(anchorK, cells);
+    for (let c = 0; c < cells.length; c++) {
+      cellToAnchor.set(blockKey(cells[c].x, cells[c].y, cells[c].z), anchorK);
+    }
+    if (!helmAnchorKey && b.partId && isHelmPart(b.partId)) {
+      helmAnchorKey = anchorK;
     }
   }
 
-  const visited = new Set<string>();
-  const rootKey = helmRootKey ?? blockKey(0, 0, 0);
-  if (!byKey.has(rootKey)) return visited;
+  const visitedAnchors = new Set<string>();
+  const rootAnchor = helmAnchorKey ?? blockKey(0, 0, 0);
+  if (!anchorToCells.has(rootAnchor)) return visitedAnchors;
 
-  const queue: Array<{ x: number; y: number; z: number }> = [byKey.get(rootKey)!];
-  visited.add(rootKey);
+  const queue: string[] = [rootAnchor];
+  visitedAnchors.add(rootAnchor);
 
   let head = 0;
   while (head < queue.length) {
-    const cur = queue[head++];
-    for (let n = 0; n < 6; n++) {
-      const nx = cur.x + NEIGHBORS_6[n][0];
-      const ny = cur.y + NEIGHBORS_6[n][1];
-      const nz = cur.z + NEIGHBORS_6[n][2];
-      const nk = blockKey(nx, ny, nz);
-      if (visited.has(nk)) continue;
-      const nb = byKey.get(nk);
-      if (nb) {
-        visited.add(nk);
-        queue.push(nb);
+    const curAnchor = queue[head++];
+    const cells = anchorToCells.get(curAnchor);
+    if (!cells) continue;
+    for (let c = 0; c < cells.length; c++) {
+      const cell = cells[c];
+      for (let n = 0; n < 6; n++) {
+        const nk = blockKey(
+          cell.x + NEIGHBORS_6[n][0],
+          cell.y + NEIGHBORS_6[n][1],
+          cell.z + NEIGHBORS_6[n][2]
+        );
+        const nbAnchor = cellToAnchor.get(nk);
+        if (nbAnchor && !visitedAnchors.has(nbAnchor)) {
+          visitedAnchors.add(nbAnchor);
+          queue.push(nbAnchor);
+        }
       }
     }
   }
-  return visited;
+  return visitedAnchors;
 }
 
 export interface BlueprintValidationResult {
@@ -170,46 +225,53 @@ export interface BlueprintValidationResult {
   maxCpu: number;
   usedCpu: number;
   disconnectedCount: number;
+  missingHelmSupport: number;
   reason?: string;
 }
 
-/** Validates whether a ShipBlueprint is legal to sail (exactly 1 Helm, all blocks connected to Helm, CPU <= Helm capacity) */
+/** Validates whether a ShipBlueprint is legal to sail (1 3-block Helm supported below, all connected, CPU <= Helm cap) */
 export function validateShipBlueprint(
   bp: ShipBlueprint,
   unlockedTechs?: readonly PartId[]
 ): BlueprintValidationResult {
   const unlockedSet = unlockedTechs ? new Set<PartId>(unlockedTechs) : null;
   let helmCount = 0;
-  let helmPartId: PartId | null = null;
+  let helmBlock: BlueprintBlock | null = null;
   let maxCpu = 0;
   let usedCpu = 0;
+  const occupiedCells = new Set<string>();
 
   for (let i = 0; i < bp.blocks.length; i++) {
     const b = bp.blocks[i];
     const spec = PARTS_CATALOG[b.partId];
-    if (!spec) continue;
+    if (!spec || spec.isCrewTech) continue;
     if (unlockedSet && !unlockedSet.has(b.partId)) {
       return {
         valid: false,
         helmCount,
-        helmPartId,
+        helmPartId: helmBlock?.partId ?? null,
         maxCpu,
         usedCpu,
         disconnectedCount: 0,
+        missingHelmSupport: 0,
         reason: `Peça bloqueada: ${spec.name}`,
       };
     }
+    const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
+    for (const c of cells) {
+      occupiedCells.add(blockKey(c.x, c.y, c.z));
+    }
     if (spec.isHelm) {
       helmCount++;
-      if (!helmPartId) {
-        helmPartId = b.partId;
+      if (!helmBlock) {
+        helmBlock = b;
         maxCpu = spec.cpuCapacity ?? 145;
       }
     }
     usedCpu += spec.cpu;
   }
 
-  if (helmCount === 0) {
+  if (helmCount === 0 || !helmBlock) {
     return {
       valid: false,
       helmCount: 0,
@@ -217,19 +279,44 @@ export function validateShipBlueprint(
       maxCpu: 0,
       usedCpu,
       disconnectedCount: bp.blocks.length,
-      reason: 'Navio inválido: posicione 1 Leme do Capitão!',
+      missingHelmSupport: 3,
+      reason: 'Navio inválido: posicione 1 Leme do Capitão para validar o navio!',
     };
   }
   if (helmCount > 1) {
     return {
       valid: false,
       helmCount,
-      helmPartId,
+      helmPartId: helmBlock.partId,
       maxCpu,
       usedCpu,
       disconnectedCount: 0,
+      missingHelmSupport: 0,
       reason: 'Navio inválido: cada navio só pode ter 1 Leme do Capitão!',
     };
+  }
+
+  // If the 3-block Captain's Helm sits above deck (y >= 1), verify all 3 foundation blocks directly beneath it!
+  let missingHelmSupport = 0;
+  if (helmBlock.y >= 1) {
+    const supportCells = getHelmSupportCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.facing);
+    for (const sc of supportCells) {
+      if (!occupiedCells.has(blockKey(sc.x, sc.y, sc.z))) {
+        missingHelmSupport++;
+      }
+    }
+    if (missingHelmSupport > 0) {
+      return {
+        valid: false,
+        helmCount: 1,
+        helmPartId: helmBlock.partId,
+        maxCpu,
+        usedCpu,
+        disconnectedCount: 0,
+        missingHelmSupport,
+        reason: `Navio inválido: o Leme precisa de 3 blocos de base diretamente abaixo dele (faltam ${missingHelmSupport})!`,
+      };
+    }
   }
 
   const connected = computeConnectedKeys(bp.blocks);
@@ -237,11 +324,12 @@ export function validateShipBlueprint(
   if (disconnectedCount > 0) {
     return {
       valid: false,
-      helmCount,
-      helmPartId,
+      helmCount: 1,
+      helmPartId: helmBlock.partId,
       maxCpu,
       usedCpu,
       disconnectedCount,
+      missingHelmSupport: 0,
       reason: `Navio inválido: ${disconnectedCount} bloco(s) soltos não conectados ao Leme!`,
     };
   }
@@ -249,11 +337,12 @@ export function validateShipBlueprint(
   if (usedCpu > maxCpu) {
     return {
       valid: false,
-      helmCount,
-      helmPartId,
+      helmCount: 1,
+      helmPartId: helmBlock.partId,
       maxCpu,
       usedCpu,
       disconnectedCount: 0,
+      missingHelmSupport: 0,
       reason: `Navio inválido: CPU excedida (${usedCpu}/${maxCpu})! Evolua seu Leme ou remova blocos.`,
     };
   }
@@ -261,32 +350,36 @@ export function validateShipBlueprint(
   return {
     valid: true,
     helmCount: 1,
-    helmPartId,
+    helmPartId: helmBlock.partId,
     maxCpu,
     usedCpu,
     disconnectedCount: 0,
+    missingHelmSupport: 0,
   };
 }
 
-/** Basic starter ship for any faction (~68 CPU, buoyant hull, prow, starter sail, 2 side cannons) */
+/** Basic starter ship for any faction (raised 3-block Captain's Helm resting on 3 center keel hull blocks!) */
 export function createStarterBlueprint(faction: FactionId): ShipBlueprint {
   const blocks: BlueprintBlock[] = [
-    // Captain Core at exact origin (0,0,0)
-    { x: 0, y: 0, z: 0, partId: 'core_helm', facing: 0 },
-    // Center keel & bow prow
+    // Center keel (3 blocks directly beneath the 3-block Captain's Helm at z=-2,-1,0 + bow!)
+    { x: 0, y: 0, z: -2, partId: 'hull_wood', facing: 0 },
+    { x: 0, y: 0, z: -1, partId: 'hull_wood', facing: 0 },
+    { x: 0, y: 0, z: 0, partId: 'hull_wood', facing: 0 },
     { x: 0, y: 0, z: 1, partId: 'hull_wood', facing: 0 },
     { x: 0, y: 0, z: 2, partId: 'prow_wood', facing: 0 },
-    { x: 0, y: 0, z: -1, partId: 'hull_wood', facing: 0 },
-    { x: 0, y: 0, z: -2, partId: 'hull_wood', facing: 0 },
     // Port (+X) & Starboard (-X) hull flanks
+    { x: 1, y: 0, z: -2, partId: 'hull_wood', facing: 0 },
+    { x: -1, y: 0, z: -2, partId: 'hull_wood', facing: 0 },
     { x: 1, y: 0, z: -1, partId: 'hull_wood', facing: 0 },
     { x: -1, y: 0, z: -1, partId: 'hull_wood', facing: 0 },
     { x: 1, y: 0, z: 0, partId: 'hull_wood', facing: 0 },
     { x: -1, y: 0, z: 0, partId: 'hull_wood', facing: 0 },
     { x: 1, y: 0, z: 1, partId: 'hull_wood', facing: 0 },
     { x: -1, y: 0, z: 1, partId: 'hull_wood', facing: 0 },
-    // Starter mast sail mounted cleanly on center deck
-    { x: 0, y: 1, z: -1, partId: 'sail_basic', facing: 0 },
+    // 3-block Captain's Helm perched atop the 3 center hull blocks (occupies (0,1,-2), (0,1,-1), (0,1,0))!
+    { x: 0, y: 1, z: -1, partId: 'core_helm', facing: 0 },
+    // Starter mast sail mounted forward on the main deck
+    { x: 0, y: 1, z: 1, partId: 'sail_basic', facing: 0 },
     // Port (+X, facing 1) & Starboard (-X, facing 3) broadside cannons
     { x: 1, y: 1, z: 0, partId: 'cannon_light', facing: 1 },
     { x: -1, y: 1, z: 0, partId: 'cannon_light', facing: 3 },
@@ -346,9 +439,11 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
   const blocks: BlueprintBlock[] = [];
   const placed = new Set<string>();
   const add = (x: number, y: number, z: number, partId: PartId, facing: BlockFacing = 0) => {
-    const k = blockKey(x, y, z);
-    if (placed.has(k) || !isWithinGridBounds(x, y, z)) return;
-    placed.add(k);
+    const cells = getBlockOccupiedCells(x, y, z, partId, facing);
+    for (const c of cells) {
+      if (!isWithinGridBounds(c.x, c.y, c.z) || placed.has(blockKey(c.x, c.y, c.z))) return;
+    }
+    for (const c of cells) placed.add(blockKey(c.x, c.y, c.z));
     blocks.push({ x, y, z, partId, facing });
   };
 
@@ -371,8 +466,6 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
             ? 'helm_cursed_alchemist'
             : 'helm_cursed_wraith';
 
-  add(0, 0, 0, helmPart, 0);
-
   if (tier === 2) {
     // Nimble Raider / Armored Corvette / Cursed Rammer (length 7, width 3)
     for (let z = -3; z <= 2; z++) add(0, 0, z, hullPart);
@@ -385,8 +478,9 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
       add(1, 0, 3, 'ram_spike', 0);
       add(-1, 0, 3, 'ram_spike', 0);
     }
-    add(0, 1, -1, sailPart);
-    add(0, 1, 1, 'sail_basic');
+    // 3-block Faction Helm resting cleanly on 3 center keel hull blocks (z=-3,-2,-1 -> anchor z=-2)!
+    add(0, 1, -2, helmPart, 0);
+    add(0, 1, 1, sailPart);
     add(1, 1, 0, cannonPart, 1);
     add(-1, 1, 0, cannonPart, 3);
     add(1, 1, 1, cannonPart, 1);
@@ -396,7 +490,7 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
 
   if (tier === 3) {
     // Heavy Frigate / Brigantine / Plague Warship (length 9, width 5)
-    for (let z = -4; z <= 3; z++) add(0, 0, z, z === -1 || z === 1 ? coreArmor : hullPart);
+    for (let z = -4; z <= 3; z++) add(0, 0, z, z <= 0 ? coreArmor : hullPart);
     add(0, 0, 4, bowPart, 0);
     for (let z = -3; z <= 3; z++) {
       add(1, 0, z, hullPart);
@@ -406,66 +500,59 @@ export function createAiBlueprint(faction: FactionId, tier: 1 | 2 | 3 | 4): Ship
       add(2, 0, z, hullPart);
       add(-2, 0, z, hullPart);
     }
-    // Raised stern deck + armor bulwark
-    add(0, 1, -3, coreArmor);
+    // 3-block Faction Helm perched on stern deck (z=-4,-3,-2 -> anchor z=-3)
+    add(0, 1, -3, helmPart, 0);
     add(1, 1, -3, hullPart);
     add(-1, 1, -3, hullPart);
-    // Twin masts
-    add(0, 1, 1, sailPart);
-    add(0, 1, -1, sailPart);
+    // Twin masts ahead of the Helm
+    add(0, 1, 2, sailPart);
+    add(0, 1, 0, sailPart);
     // 3 broadside cannons per side
     for (const cz of [-2, 0, 2]) {
       const cx = cz === 2 ? 1 : 2;
       add(cx, 1, cz, cannonPart, 1);
       add(-cx, 1, cz, cannonPart, 3);
     }
-    if (faction === 'corsairs') add(0, 2, -3, 'skill_barrel');
-    if (faction === 'imperial') add(0, 2, -3, 'skill_mortar');
     if (faction === 'cursed') {
       add(1, 0, 4, 'ram_spike', 0);
       add(-1, 0, 4, 'ram_spike', 0);
-      add(0, 2, -3, 'skill_greek');
     }
     return { faction, blocks };
   }
 
   // Tier 4: Colossal Apex Dreadnought / Man-o'-War (length 11, width 5)
-  for (let z = -5; z <= 4; z++) add(0, 0, z, Math.abs(z) <= 2 ? coreArmor : hullPart);
+  for (let z = -5; z <= 4; z++) add(0, 0, z, Math.abs(z) <= 3 ? coreArmor : hullPart);
   add(0, 0, 5, bowPart, 0);
   for (let z = -4; z <= 4; z++) {
-    add(1, 0, z, Math.abs(z) <= 1 ? coreArmor : hullPart);
-    add(-1, 0, z, Math.abs(z) <= 1 ? coreArmor : hullPart);
+    add(1, 0, z, Math.abs(z) <= 2 ? coreArmor : hullPart);
+    add(-1, 0, z, Math.abs(z) <= 2 ? coreArmor : hullPart);
   }
   for (let z = -3; z <= 2; z++) {
     add(2, 0, z, hullPart);
     add(-2, 0, z, hullPart);
   }
-  // Upper quarterdeck & forecastle
-  for (let z = -4; z <= -3; z++) {
+  // Upper quarterdeck supporting the 3-block Apex Faction Helm!
+  for (let z = -4; z <= -2; z++) {
     add(0, 1, z, coreArmor);
     add(1, 1, z, hullPart);
     add(-1, 1, z, hullPart);
   }
-  // 3 towering masts!
+  add(0, 2, -3, helmPart, 0);
+  // 2 towering forward masts!
   add(0, 1, 2, sailPart);
   add(0, 1, 0, sailPart);
-  add(0, 2, -3, sailPart);
   // 4 devastating broadside guns per side!
   for (const cz of [-3, -1, 1, 2]) {
     add(2, 1, cz, cannonPart, 1);
     add(-2, 1, cz, cannonPart, 3);
   }
   if (faction === 'corsairs') {
-    add(0, 1, -2, 'skill_dutchman');
     add(0, 1, -5, 'rudder_turbo');
   } else if (faction === 'imperial') {
-    add(0, 1, -2, 'skill_mortar');
     add(0, 1, 3, coreArmor);
   } else {
     add(1, 0, 5, 'ram_leviathan', 0);
     add(-1, 0, 5, 'ram_leviathan', 0);
-    add(0, 1, -2, 'skill_dutchman');
-    add(1, 2, -3, 'skill_greek');
   }
 
   return { faction, blocks };
@@ -486,8 +573,9 @@ export function sanitizeShipBlueprint(
   const unlockedSet = unlockedTechs ? new Set<PartId>(unlockedTechs) : null;
   const counts = new Map<PartId, number>();
   const byKey = new Map<string, BlueprintBlock>();
+  const occupiedCells = new Set<string>();
 
-  // Pass 1: Locate the first valid Captain's Helm (at whatever position the player placed it!)
+  // Pass 1: Locate the first valid 3-block Captain's Helm (at whatever position the player placed it!)
   let helmBlock: BlueprintBlock | null = null;
   for (const item of obj.blocks) {
     if (!item || typeof item !== 'object') continue;
@@ -495,17 +583,18 @@ export function sanitizeShipBlueprint(
     const x = Math.round(Number(b.x));
     const y = Math.round(Number(b.y));
     const z = Math.round(Number(b.z));
-    if (!isWithinGridBounds(x, y, z)) continue;
     if (!isPartId(b.partId) || !isHelmPart(b.partId)) continue;
     if (unlockedSet && !unlockedSet.has(b.partId)) continue;
     const rawFacing = Math.round(Number(b.facing));
     const facing: BlockFacing =
       rawFacing === 1 || rawFacing === 2 || rawFacing === 3 ? rawFacing : 0;
+    const cells = getBlockOccupiedCells(x, y, z, b.partId, facing);
+    if (!cells.every((c) => isWithinGridBounds(c.x, c.y, c.z))) continue;
     helmBlock = { x, y, z, partId: b.partId, facing };
     break;
   }
 
-  // Fallback if legacy/corrupt saved blueprint lacked a helm
+  // Fallback if legacy/corrupt saved blueprint lacked a valid 3-block helm
   if (!helmBlock) {
     return createStarterBlueprint(faction);
   }
@@ -515,10 +604,13 @@ export function sanitizeShipBlueprint(
     typeof maxCpuOverride === 'number' ? maxCpuOverride : (helmSpec.cpuCapacity ?? 145);
 
   byKey.set(blockKey(helmBlock.x, helmBlock.y, helmBlock.z), helmBlock);
+  for (const c of getBlockOccupiedCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.partId, helmBlock.facing)) {
+    occupiedCells.add(blockKey(c.x, c.y, c.z));
+  }
   counts.set(helmBlock.partId, 1);
   let cpuSum = helmSpec.cpu;
 
-  // Pass 2: Add non-helm blocks up to the mounted Helm's CPU capacity!
+  // Pass 2: Add non-helm blocks without overlapping the 3-block Helm, up to Helm CPU capacity!
   for (const item of obj.blocks) {
     if (!item || typeof item !== 'object') continue;
     const b = item as Record<string, unknown>;
@@ -529,7 +621,7 @@ export function sanitizeShipBlueprint(
 
     if (!isPartId(b.partId)) continue;
     const partId: PartId = b.partId;
-    if (isHelmPart(partId)) continue; // Strictly 1 Helm per ship!
+    if (isHelmPart(partId) || isCrewTechPart(partId)) continue;
     if (unlockedSet && !unlockedSet.has(partId)) continue;
 
     const spec = PARTS_CATALOG[partId];
@@ -538,13 +630,14 @@ export function sanitizeShipBlueprint(
     if (cpuSum + spec.cpu > effectiveMaxCpu) continue;
 
     const k = blockKey(x, y, z);
-    if (byKey.has(k)) continue;
+    if (occupiedCells.has(k) || byKey.has(k)) continue;
 
     const rawFacing = Math.round(Number(b.facing));
     const facing: BlockFacing =
       rawFacing === 1 || rawFacing === 2 || rawFacing === 3 ? rawFacing : 0;
 
     byKey.set(k, { x, y, z, partId, facing });
+    occupiedCells.add(k);
     counts.set(partId, usedCount + 1);
     cpuSum += spec.cpu;
   }
@@ -553,7 +646,7 @@ export function sanitizeShipBlueprint(
   const connected = computeConnectedKeys(allBlocks);
   const pruned = allBlocks.filter((b) => connected.has(blockKey(b.x, b.y, b.z)));
 
-  if (pruned.length < 1) return createStarterBlueprint(faction);
+  if (pruned.length < 2) return createStarterBlueprint(faction);
   return { faction, blocks: pruned };
 }
 
@@ -603,12 +696,16 @@ export function compileBlocksMetrics(
     maxHp += spec.hp * fDef.hpMult;
     mass += spec.mass;
 
-    if (b.x < minX) minX = b.x;
-    if (b.x > maxX) maxX = b.x;
-    if (b.y < minY) minY = b.y;
-    if (b.y > maxY) maxY = b.y;
-    if (b.z < minZ) minZ = b.z;
-    if (b.z > maxZ) maxZ = b.z;
+    const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
+    for (let c = 0; c < cells.length; c++) {
+      const cell = cells[c];
+      if (cell.x < minX) minX = cell.x;
+      if (cell.x > maxX) maxX = cell.x;
+      if (cell.y < minY) minY = cell.y;
+      if (cell.y > maxY) maxY = cell.y;
+      if (cell.z < minZ) minZ = cell.z;
+      if (cell.z > maxZ) maxZ = cell.z;
+    }
 
     if (spec.isHelm && !helmPartId) {
       helmPartId = b.partId;

@@ -28,6 +28,8 @@ export class CameraController {
   private attractFocusX = 0;
   private attractFocusZ = 0;
   private zoomFactor = 1.0;
+  private showcaseZoom = 1.0;
+  private targetShowcaseZoom = 1.0;
   private trauma = 0;
   private shakeClock = 0;
   private baseFov = 50;
@@ -108,7 +110,22 @@ export class CameraController {
     return { focusX: this.attractFocusX, focusZ: this.attractFocusZ };
   }
 
-  /** Steady orbital drydock camera for the 3D Shipyard voxel builder (no auto-spin or bobbing so block snapping is razor-sharp!) */
+  /** Smooth mouse-wheel zoom inside the 3D Shipyard drydock */
+  adjustShowcaseZoom(delta: number): void {
+    if (delta === 0) return;
+    this.targetShowcaseZoom = THREE.MathUtils.clamp(
+      this.targetShowcaseZoom + delta * 0.12,
+      0.42,
+      1.75
+    );
+  }
+
+  resetShowcaseZoom(): void {
+    this.showcaseZoom = 1.0;
+    this.targetShowcaseZoom = 1.0;
+  }
+
+  /** Steady orbital drydock camera for the 3D Shipyard voxel builder (no auto-spin or bobbing; mouse wheel zooms!) */
   updateShowcaseCamera(
     camera: THREE.PerspectiveCamera,
     dt: number,
@@ -118,8 +135,9 @@ export class CameraController {
     effectiveLength: number,
     userOrbitOffset = 0
   ): void {
+    this.showcaseZoom += (this.targetShowcaseZoom - this.showcaseZoom) * (1 - Math.exp(-dt * 10));
     const isDesktopWide = typeof window !== 'undefined' && window.innerWidth >= 920;
-    const sizeScale = Math.max(1.0, effectiveLength / 7.2);
+    const sizeScale = Math.max(1.0, effectiveLength / 7.2) * this.showcaseZoom;
     const radius = 15.8 * sizeScale;
     const height = 9.4 * sizeScale;
     const angle = 0.68 + userOrbitOffset;
@@ -129,7 +147,7 @@ export class CameraController {
 
     const rightX = Math.cos(angle);
     const rightZ = -Math.sin(angle);
-    const screenShift = isDesktopWide ? 2.6 * sizeScale : 0;
+    const screenShift = isDesktopWide ? 2.6 * Math.max(0.65, sizeScale) : 0;
     const lookY = isDesktopWide ? 2.3 : 1.6;
 
     this.targetPos.set(camX + rightX * screenShift, height, camZ + rightZ * screenShift);
@@ -150,7 +168,7 @@ export class CameraController {
 
   adjustZoom(delta: number): void {
     if (delta === 0) return;
-    this.zoomFactor = THREE.MathUtils.clamp(this.zoomFactor + delta * 0.1, 0.72, 1.55);
+    this.zoomFactor = THREE.MathUtils.clamp(this.zoomFactor + delta * 0.11, 0.52, 1.85);
   }
 
   addTrauma(amount: number): void {

@@ -25,6 +25,7 @@ export interface OceanShipWakeInput {
   airborne: boolean;
   stats: {
     level: number;
+    mass: number;
     hullRadius: number;
     effectiveLength: number;
     maxSpeed: number;
@@ -807,6 +808,8 @@ export class OceanRenderer {
         const bowZ = s.z + cosY * (s.stats.effectiveLength * 0.48);
         const fwdSpd = Math.max(0, s.vx * sinY + s.vz * cosY);
         const spdF = Math.min(2.4, fwdSpd / 14.0);
+        // Scale GPU parabolic bow wave directly by real ship displacement WEIGHT (mass)!
+        const massPower = Math.max(0.4, Math.pow(Math.max(2, s.stats.mass) / 10.0, 0.85) * 2.4);
         this.shipScratch.push({
           distSq: dSq,
           bowX,
@@ -815,7 +818,7 @@ export class OceanRenderer {
           cosY,
           r: s.stats.hullRadius * 0.92,
           spdF,
-          lvl: s.stats.level,
+          lvl: massPower,
           len: s.stats.effectiveLength,
         });
       }

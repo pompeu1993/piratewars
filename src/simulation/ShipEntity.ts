@@ -1,5 +1,12 @@
 import { type ShipStats } from '../config/balance';
-import { FACTIONS, isHelmPart, PARTS_CATALOG, type FactionId, type PartId } from '../config/factions';
+import {
+  computeCrewStats,
+  FACTIONS,
+  isHelmPart,
+  PARTS_CATALOG,
+  type FactionId,
+  type PartId,
+} from '../config/factions';
 import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
 import {
   blockKey,
@@ -7,6 +14,8 @@ import {
   computeConnectedKeys,
   createAiBlueprint,
   createStarterBlueprint,
+  getBlockOccupiedCells,
+  getHelmSupportCells,
   sanitizeShipBlueprint,
   VOXEL_SIZE,
   type BlockFacing,
@@ -141,7 +150,13 @@ export class ShipEntity {
   public starboardCannons: MountedCannonRuntime[] = [];
   public ramDamageBonus = 0;
   public maxHpAtSpawn = 500;
-  /** Session-earned Gold & Faction XP from salvage crates & kills (flushed to Supabase!) */
+  /** Active crewmates on board (unlocked via Tech Tree & capped by Captain's Helm!) */
+  public activeCrew = 2;
+  public crewRegenPerSec = 4;
+  public unlockedTechs: readonly PartId[] | undefined;
+  public timeSinceLastHit = 10;
+  private crewRegenAccum = 0;
+  /** Session-earned Gold & Faction XP from combat & round victories */
   public factionXp = 0;
 
   // Spatial state (XZ simulation plane)
@@ -259,6 +274,7 @@ export class ShipEntity {
       shipStyle?: ShipStyle;
       faction?: FactionId;
       blueprint?: ShipBlueprint;
+      unlockedTechs?: readonly PartId[];
     }
   ) {
     this.id = nextShipId++;
@@ -266,6 +282,7 @@ export class ShipEntity {
     this.name = identity ? identity.name : isPlayer ? 'Você' : BOT_NAMES[(this.id - 1) % BOT_NAMES.length];
     this.flag = identity ? identity.flag : createShipFlag(this.id, isPlayer);
     this.shipStyle = identity?.shipStyle ? { ...identity.shipStyle } : { ...DEFAULT_SHIP_STYLE };
+    this.unlockedTechs = identity?.unlockedTechs;
     this.x = x;
     this.z = z;
     this.yaw = yaw;
@@ -396,12 +413,57 @@ export class ShipEntity {
     this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactHpSum));
     this.renderedScale = 1.0;
 
-    // Skills are granted strictly by INTACT mounted skill module blocks!
+    // Active Crew Count & Regeneration Rate (capped by mounted intact Captain's Helm!)
+    const crewInfo = computeCrewStats(this.unlockedTechs, m.helmPartId);
+    this.activeCrew = crewInfo.activeCrew;
+    this.crewRegenPerSec = crewInfo.regenPerSec;
+
+    // Skills are granted strictly by INTACT mounted Helm / skill module blocks!
     this.hasDutchmanSkill = m.skills.dutchman;
     this.hasBarrelSkill = m.skills.barrel;
     this.hasMortarSkill = m.skills.mortar;
     this.hasGhostMistSkill = m.skills.ghost;
     this.hasGreekFireSkill = m.skills.greek;
+  }
+
+  /**
+   * Active Crew Regeneration: deck crewmates steadily repair damaged intact blocks!
+   * Faster (1.75x) when out of combat for 4s; prioritizes Captain's Helm, then weapons/sails, then hull!
+   */
+  tickCrewRegeneration(dt: number): number {
+    if (!this.alive || this.isRemoteControlled || this.crewRegenPerSec <= 0) return 0;
+    this.timeSinceLastHit += dt;
+    const rateMult = this.timeSinceLastHit >= 4.0 ? 1.75 : 1.0;
+    this.crewRegenAccum += this.crewRegenPerSec * rateMult * dt;
+    if (this.crewRegenAccum < 1.0) return 0;
+
+    let budget = Math.floor(this.crewRegenAccum);
+    this.crewRegenAccum -= budget;
+    let totalHealed = 0;
+
+    // Priority passes: 0 = Captain's Helm, 1 = Cannons/Sails, 2 = Hull blocks
+    for (let pass = 0; pass < 3 && budget > 0; pass++) {
+      for (let i = 0; i < this.blocks.length && budget > 0; i++) {
+        const b = this.blocks[i];
+        if (!b.alive || b.hp >= b.maxHp) continue;
+        const spec = PARTS_CATALOG[b.partId];
+        const tierPass = spec?.isHelm ? 0 : spec?.cannon || spec?.sailArea ? 1 : 2;
+        if (tierPass !== pass) continue;
+        const heal = Math.min(budget, b.maxHp - b.hp);
+        b.hp += heal;
+        budget -= heal;
+        totalHealed += heal;
+      }
+    }
+
+    if (totalHealed > 0) {
+      let intactSum = 0;
+      for (let i = 0; i < this.blocks.length; i++) {
+        if (this.blocks[i].alive) intactSum += this.blocks[i].hp;
+      }
+      this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactSum));
+    }
+    return totalHealed;
   }
 
   /** Returns intact cannons mounted on the requested side (+1 port, -1 starboard) */
@@ -471,10 +533,16 @@ export class ShipEntity {
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i];
       if (!b.alive) continue;
-      const bx = b.x * VOXEL_SIZE;
-      const by = (b.y + 0.5) * VOXEL_SIZE;
-      const bz = b.z * VOXEL_SIZE;
-      const dSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
+      // Measure closest distance across ALL occupied cells (handles 3-block Captain's Helm cleanly!)
+      const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
+      let dSq = Infinity;
+      for (let c = 0; c < cells.length; c++) {
+        const bx = cells[c].x * VOXEL_SIZE;
+        const by = (cells[c].y + 0.5) * VOXEL_SIZE;
+        const bz = cells[c].z * VOXEL_SIZE;
+        const cdSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
+        if (cdSq < dSq) dSq = cdSq;
+      }
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
         closestIdx = i;
@@ -574,9 +642,38 @@ export class ShipEntity {
     }
 
     this.hitFlash = 1.0;
+    this.timeSinceLastHit = 0;
 
-    // Classic Robocraft / Crossout rule: destroying the Captain's Helm shatters the ENTIRE ship!
-    const coreAlive = !coreDestroyed && this.blocks.some((b) => b.alive && isHelmPart(b.partId));
+    // Check Captain's Helm AND its 3-block base directly underneath it!
+    // If the Helm OR its 3-block support foundation beneath the Captain is destroyed, the ENTIRE ship shatters!
+    const helmBlock = this.blocks.find((b) => b.alive && isHelmPart(b.partId)) ?? null;
+    let helmSupportCollapsed = false;
+    if (helmBlock && helmBlock.y >= 1) {
+      const supportCells = getHelmSupportCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.facing);
+      if (supportCells.length > 0) {
+        const aliveKeys = new Set<string>();
+        for (let i = 0; i < this.blocks.length; i++) {
+          const b = this.blocks[i];
+          if (!b.alive) continue;
+          const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
+          for (let c = 0; c < cells.length; c++) {
+            aliveKeys.add(blockKey(cells[c].x, cells[c].y, cells[c].z));
+          }
+        }
+        let intactSupport = 0;
+        for (let s = 0; s < supportCells.length; s++) {
+          if (aliveKeys.has(blockKey(supportCells[s].x, supportCells[s].y, supportCells[s].z))) {
+            intactSupport++;
+          }
+        }
+        // All 3 support blocks beneath the Captain/Helm destroyed -> Helm collapses and shatters the whole ship!
+        if (intactSupport === 0) {
+          helmSupportCollapsed = true;
+        }
+      }
+    }
+
+    const coreAlive = !coreDestroyed && !helmSupportCollapsed && helmBlock !== null;
     if (!coreAlive) {
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];

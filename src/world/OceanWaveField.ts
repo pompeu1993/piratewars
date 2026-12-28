@@ -277,7 +277,7 @@ export interface WakeEmitterShip {
   airborne: boolean;
   readonly isUnderwater: boolean;
   readonly isGhostMistActive: boolean;
-  stats: { level: number; effectiveLength: number; hullRadius: number };
+  stats: { level: number; mass: number; effectiveLength: number; hullRadius: number };
 }
 
 const activeWakes: WakeStamp[] = [];
@@ -298,7 +298,10 @@ function refreshWakeStamp(w: WakeStamp): void {
 }
 
 function emitWakeStamp(ship: WakeEmitterShip, bowX: number, bowZ: number, fwdSpeed: number, spacing: number): void {
-  const lvlMinus = Math.max(0, ship.stats.level - 1);
+  // Waves created by a moving ship obey its real displacement WEIGHT (mass)!
+  // Light corsair sloops skim cleanly; heavy ironclad galleons carve towering wakes!
+  const mass = Math.max(2, ship.stats.mass || 10);
+  const weightNorm = Math.pow(mass / 12.0, 0.72); // ~0.45 for light 4t boat -> 1.0 for 12t -> 2.8+ for 50t+ dreadnought
   const hullR = ship.stats.hullRadius;
   const speedF = Math.min(1.9, fwdSpeed / 13);
   const w: WakeStamp = {
@@ -309,14 +312,14 @@ function emitWakeStamp(ship: WakeEmitterShip, bowX: number, bowZ: number, fwdSpe
     sinY: Math.sin(ship.yaw),
     cosY: Math.cos(ship.yaw),
     age: 0,
-    life: 4.4 + Math.min(5.5, lvlMinus * 0.3) + hullR * 0.12,
+    life: 3.4 + Math.min(6.5, weightNorm * 2.2) + hullR * 0.1,
     r0: hullR * 0.55,
     spreadSpeed: fwdSpeed * KELVIN_TAN,
-    // 0.76 compensates for overlapping neighbouring stamps along the path
-    amp0: (0.2 + hullR * 0.075 + lvlMinus * 0.05) * speedF * 0.76,
-    sigma0: spacing * 0.8,
-    armW0: 0.9 + hullR * 0.3 + Math.min(2.6, lvlMinus * 0.1),
-    foam0: Math.min(1.3, 0.48 + speedF * 0.36 + lvlMinus * 0.03),
+    // Directly proportional to hull displacement weight!
+    amp0: (0.14 + weightNorm * 0.34 + hullR * 0.04) * speedF * 0.82,
+    sigma0: spacing * (0.75 + Math.min(0.45, weightNorm * 0.12)),
+    armW0: 0.75 + hullR * 0.25 + Math.min(3.2, weightNorm * 0.72),
+    foam0: Math.min(1.4, 0.32 + speedF * 0.32 + weightNorm * 0.28),
     spread: 0,
     amp: 0,
     sigma: 0,

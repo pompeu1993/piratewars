@@ -90,7 +90,7 @@ export class ShipRenderer {
       const ship = ships[i];
       this.aliveIds.add(ship.id);
       let vis = this.visuals.get(ship.id);
-      const appearanceKey = `${ship.faction}|${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
+      const appearanceKey = `${ship.faction}|${ship.activeCrew}|${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
 
       if (
         !vis ||
@@ -124,13 +124,14 @@ export class ShipRenderer {
     const hullPivot = new THREE.Group();
     root.add(hullPivot);
 
-    // Build real Robocraft / Crossout 3D modular voxel ship from blueprint!
+    // Build real Robocraft / Crossout 3D modular voxel ship from blueprint with visible repair crew!
     const modular = buildModularShipVisual(
       ship.blueprint.blocks,
       ship.faction,
       ship.flag,
       ship.shipStyle,
-      this.isTouchDevice
+      this.isTouchDevice,
+      ship.activeCrew
     );
     hullPivot.add(modular.group);
 

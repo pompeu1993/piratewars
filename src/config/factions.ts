@@ -1,6 +1,6 @@
 export type FactionId = 'corsairs' | 'imperial' | 'cursed';
 
-export type PartCategory = 'core' | 'hull' | 'sail' | 'weapon' | 'special';
+export type PartCategory = 'core' | 'hull' | 'sail' | 'weapon' | 'special' | 'crew';
 
 export type SkillModuleKey = 'dutchman' | 'barrel' | 'mortar' | 'ghost' | 'greek';
 
@@ -11,7 +11,12 @@ export type PartId =
   | 'prow_wood'
   | 'sail_basic'
   | 'cannon_light'
-  // Faction Captain Helms (determine ship CPU capacity & built-in faction skills!)
+  // Crew Roster Tech Upgrades (unlocked according to Captain's Helm -> ship block regeneration!)
+  | 'crew_deckhands'
+  | 'crew_carpenters'
+  | 'crew_shipwrights'
+  | 'crew_masters'
+  // Faction Captain Helms (3-block command deck; determine ship CPU capacity, crew cap & built-in faction skills!)
   | 'helm_corsair_raider'
   | 'helm_corsair_tempest'
   | 'helm_corsair_sovereign'
@@ -83,18 +88,26 @@ export interface PartSpec {
   ramDamageBonus?: number;
   cannon?: CannonBlockSpec;
   skill?: SkillModuleKey;
-  /** True for all Captain's Helm cores (max 1 per ship; defines CPU budget & built-in skills!) */
+  /** True for all Captain's Helm cores (3-block footprint, max 1 per ship; defines CPU, crew cap & skills!) */
   isHelm?: boolean;
   /** Maximum ship CPU budget provided by this Captain's Helm */
   cpuCapacity?: number;
+  /** Maximum active crew members allowed by this Captain's Helm */
+  crewCapacity?: number;
   /** Faction skill(s) granted automatically while this Helm is mounted intact */
   grantedSkills?: SkillModuleKey[];
+  /** True for passive Crew Roster tech nodes (not placed as blocks; boosts crew count & HP/s repair!) */
+  isCrewTech?: boolean;
+  /** Total crew roster unlocked by this crew tech tier */
+  crewProvided?: number;
+  /** Passive hull/block repair rate (HP/s) granted at this crew tier */
+  regenPerSec?: number;
 }
 
 export interface FactionTechNode {
   partId: PartId;
   tier: 1 | 2 | 3 | 4;
-  lane: 0 | 1 | 2 | 3; // 0=Casco/Proa, 1=Velas/Movimento, 2=Armas/Módulos, 3=Lemes do Capitão (CPU & Skills)
+  lane: 0 | 1 | 2 | 3 | 4; // 0=Casco, 1=Velas, 2=Armas, 3=Lemes (CPU & Skills), 4=Tripulação (Regeneração)
   requires: PartId[];
   unlockGold: number;
   unlockXp: number;
@@ -125,20 +138,88 @@ export const STARTER_PART_IDS: readonly PartId[] = [
   'prow_wood',
   'sail_basic',
   'cannon_light',
+  'crew_deckhands',
 ];
 
 export const PARTS_CATALOG: Record<PartId, PartSpec> = {
-  // ---- TIER 1 STARTER & FACTION CAPTAIN HELMS (Define Ship CPU Capacity & Built-in Skills!) ----
+  // ---- CREW ROSTER TECH UPGRADES (Active Ship Regeneration, capped by Captain's Helm!) ----
+  crew_deckhands: {
+    id: 'crew_deckhands',
+    name: 'Marujos de Convés',
+    shortDesc: '2 tripulantes a bordo consertando blocos danificados (+4 HP/s).',
+    category: 'crew',
+    tier: 1,
+    hp: 0,
+    mass: 0,
+    cpu: 0,
+    color: '#38bdf8',
+    accentColor: '#7dd3fc',
+    icon: '👥',
+    isCrewTech: true,
+    crewProvided: 2,
+    regenPerSec: 4,
+  },
+  crew_carpenters: {
+    id: 'crew_carpenters',
+    name: 'Carpinteiros Navais',
+    shortDesc: 'Expande para 4 tripulantes (requer Leme T2) com reparo rápido (+10 HP/s).',
+    category: 'crew',
+    tier: 2,
+    hp: 0,
+    mass: 0,
+    cpu: 0,
+    color: '#34d399',
+    accentColor: '#6ee7b7',
+    icon: '🔨',
+    isCrewTech: true,
+    crewProvided: 4,
+    regenPerSec: 10,
+  },
+  crew_shipwrights: {
+    id: 'crew_shipwrights',
+    name: 'Mestres de Reparo',
+    shortDesc: 'Expande para 7 tripulantes (requer Leme T3) com forte regeneração (+18 HP/s).',
+    category: 'crew',
+    tier: 3,
+    hp: 0,
+    mass: 0,
+    cpu: 0,
+    color: '#f59e0b',
+    accentColor: '#fde047',
+    icon: '🛠️',
+    isCrewTech: true,
+    crewProvided: 7,
+    regenPerSec: 18,
+  },
+  crew_masters: {
+    id: 'crew_masters',
+    name: 'Tripulação de Elite',
+    shortDesc: 'Máximo de 10 tripulantes (requer Leme T4) regenerando o casco sem parar (+28 HP/s)!',
+    category: 'crew',
+    tier: 4,
+    hp: 0,
+    mass: 0,
+    cpu: 0,
+    color: '#a855f7',
+    accentColor: '#e9d5ff',
+    icon: '⚓',
+    isCrewTech: true,
+    crewProvided: 10,
+    regenPerSec: 28,
+  },
+
+  // ---- TIER 1 STARTER & FACTION CAPTAIN HELMS (3-Block Command Deck: CPU, Crew Cap & Skills!) ----
   core_helm: {
     id: 'core_helm',
     name: 'Leme de Madeira',
-    shortDesc: 'Leme básico com o Capitão apoiado. Fornece 145 CPU. Se for destruído, o navio inteiro se despedaça!',
+    shortDesc: 'Ponte de 3 blocos com o Capitão apoiado (145 CPU · 2 tripulantes). Se destruído ou perder sua base, o navio se despedaça!',
     category: 'core',
     tier: 1,
-    hp: 210,
-    mass: 1.4,
+    hp: 260,
+    mass: 2.2,
     cpu: 0,
     cpuCapacity: 145,
+    crewCapacity: 2,
     isHelm: true,
     color: '#8c5a32',
     accentColor: '#ffd54f',
@@ -146,17 +227,17 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
     directional: true,
     maxPerShip: 1,
   },
-  // Corsairs Faction Helms
   helm_corsair_raider: {
     id: 'helm_corsair_raider',
     name: 'Leme Saqueador',
-    shortDesc: 'Leme Corsário ágil: 245 CPU + Skill Barris de Bombas (Tecla 2) inclusa!',
+    shortDesc: 'Leme Corsário (3 blocos): 245 CPU · 4 trip. + Barris de Bombas (Tecla 2)!',
     category: 'core',
     tier: 2,
-    hp: 290,
-    mass: 1.5,
+    hp: 340,
+    mass: 2.3,
     cpu: 0,
     cpuCapacity: 245,
+    crewCapacity: 4,
     isHelm: true,
     grantedSkills: ['barrel'],
     accelBonus: 0.45,
@@ -170,13 +251,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_corsair_tempest: {
     id: 'helm_corsair_tempest',
     name: 'Leme da Tempestade',
-    shortDesc: 'Leme avançado Corsário: 390 CPU + Barris de Bombas e Holandês Voador!',
+    shortDesc: 'Leme avançado Corsário (3 blocos): 390 CPU · 7 trip. + Barris e Holandês Voador!',
     category: 'core',
     tier: 3,
-    hp: 380,
-    mass: 1.7,
+    hp: 440,
+    mass: 2.6,
     cpu: 0,
     cpuCapacity: 390,
+    crewCapacity: 7,
     isHelm: true,
     grantedSkills: ['barrel', 'dutchman'],
     accelBonus: 0.9,
@@ -190,13 +272,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_corsair_sovereign: {
     id: 'helm_corsair_sovereign',
     name: 'Leme Soberano',
-    shortDesc: 'Leme ápice dos Corsários: 580 CPU, bônus de manobra + Barris e Holandês Voador!',
+    shortDesc: 'Leme ápice Corsário (3 blocos): 580 CPU · 10 trip. + Barris e Holandês Voador!',
     category: 'core',
     tier: 4,
-    hp: 500,
-    mass: 1.9,
+    hp: 580,
+    mass: 2.9,
     cpu: 0,
     cpuCapacity: 580,
+    crewCapacity: 10,
     isHelm: true,
     grantedSkills: ['barrel', 'dutchman'],
     accelBonus: 1.6,
@@ -207,17 +290,17 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
     directional: true,
     maxPerShip: 1,
   },
-  // Imperial Armada Faction Helms
   helm_imperial_guard: {
     id: 'helm_imperial_guard',
     name: 'Leme Guarda Real',
-    shortDesc: 'Leme reforçado Imperial: 260 CPU + Skill Barris de Bombas (Tecla 2) inclusa!',
+    shortDesc: 'Leme blindado Imperial (3 blocos): 260 CPU · 4 trip. + Barris de Bombas!',
     category: 'core',
     tier: 2,
-    hp: 360,
-    mass: 2.0,
+    hp: 420,
+    mass: 3.0,
     cpu: 0,
     cpuCapacity: 260,
+    crewCapacity: 4,
     isHelm: true,
     grantedSkills: ['barrel'],
     color: '#475569',
@@ -229,13 +312,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_imperial_admiral: {
     id: 'helm_imperial_admiral',
     name: 'Leme do Almirante',
-    shortDesc: 'Ponte blindada Imperial: 430 CPU + Barris de Bombas e Morteiros (Tecla 3)!',
+    shortDesc: 'Ponte blindada Imperial (3 blocos): 430 CPU · 7 trip. + Barris e Morteiros!',
     category: 'core',
     tier: 3,
-    hp: 500,
-    mass: 2.5,
+    hp: 580,
+    mass: 3.6,
     cpu: 0,
     cpuCapacity: 430,
+    crewCapacity: 7,
     isHelm: true,
     grantedSkills: ['barrel', 'mortar'],
     color: '#1e3a5f',
@@ -247,13 +331,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_imperial_dreadnought: {
     id: 'helm_imperial_dreadnought',
     name: 'Leme Encouraçado',
-    shortDesc: 'Cidadela suprema Imperial: 640 CPU, casco ultra-resistente + Barris e Morteiros!',
+    shortDesc: 'Cidadela suprema Imperial (3 blocos): 640 CPU · 10 trip. + Barris e Morteiros!',
     category: 'core',
     tier: 4,
-    hp: 680,
-    mass: 3.1,
+    hp: 760,
+    mass: 4.3,
     cpu: 0,
     cpuCapacity: 640,
+    crewCapacity: 10,
     isHelm: true,
     grantedSkills: ['barrel', 'mortar'],
     color: '#1e293b',
@@ -262,17 +347,17 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
     directional: true,
     maxPerShip: 1,
   },
-  // Cursed Fleet Faction Helms
   helm_cursed_wraith: {
     id: 'helm_cursed_wraith',
     name: 'Leme Espectral',
-    shortDesc: 'Leme assombrado: 250 CPU + Skill Névoa Fantasma (Tecla 4) inclusa!',
+    shortDesc: 'Leme assombrado (3 blocos): 250 CPU · 4 trip. + Névoa Fantasma (Tecla 4)!',
     category: 'core',
     tier: 2,
-    hp: 300,
-    mass: 1.5,
+    hp: 360,
+    mass: 2.3,
     cpu: 0,
     cpuCapacity: 250,
+    crewCapacity: 4,
     isHelm: true,
     grantedSkills: ['ghost'],
     color: '#1f2937',
@@ -284,13 +369,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_cursed_alchemist: {
     id: 'helm_cursed_alchemist',
     name: 'Leme Fogo Abissal',
-    shortDesc: 'Leme alquímico da Frota Amaldiçoada: 410 CPU + Névoa Fantasma e Fogo Grego!',
+    shortDesc: 'Leme alquímico (3 blocos): 410 CPU · 7 trip. + Névoa Fantasma e Fogo Grego!',
     category: 'core',
     tier: 3,
-    hp: 420,
-    mass: 1.8,
+    hp: 490,
+    mass: 2.7,
     cpu: 0,
     cpuCapacity: 410,
+    crewCapacity: 7,
     isHelm: true,
     grantedSkills: ['ghost', 'greek'],
     color: '#1e1b4b',
@@ -302,13 +388,14 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
   helm_cursed_abyss: {
     id: 'helm_cursed_abyss',
     name: 'Leme do Holandês',
-    shortDesc: 'Leme lendário abissal: 610 CPU + Névoa, Fogo Grego e Holandês Voador!',
+    shortDesc: 'Leme lendário abissal (3 blocos): 610 CPU · 10 trip. + Névoa, Fogo Grego e Holandês!',
     category: 'core',
     tier: 4,
-    hp: 560,
-    mass: 2.1,
+    hp: 650,
+    mass: 3.1,
     cpu: 0,
     cpuCapacity: 610,
+    crewCapacity: 10,
     isHelm: true,
     grantedSkills: ['ghost', 'greek', 'dutchman'],
     color: '#0f172a',
@@ -896,11 +983,16 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.0,
     fireRateMult: 1.12,
     techTree: [
-      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'helm_corsair_raider', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
       { partId: 'helm_corsair_tempest', tier: 3, lane: 3, requires: ['helm_corsair_raider'], unlockGold: 210, unlockXp: 130 },
       { partId: 'helm_corsair_sovereign', tier: 4, lane: 3, requires: ['helm_corsair_tempest'], unlockGold: 380, unlockXp: 280 },
+      // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
+      { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_corsair_raider'], unlockGold: 65, unlockXp: 35 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_corsair_tempest'], unlockGold: 165, unlockXp: 105 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_corsair_sovereign'], unlockGold: 290, unlockXp: 210 },
       // Tier 1 (Starter)
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -936,11 +1028,16 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.05,
     fireRateMult: 0.98,
     techTree: [
-      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'helm_imperial_guard', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
       { partId: 'helm_imperial_admiral', tier: 3, lane: 3, requires: ['helm_imperial_guard'], unlockGold: 220, unlockXp: 135 },
       { partId: 'helm_imperial_dreadnought', tier: 4, lane: 3, requires: ['helm_imperial_admiral'], unlockGold: 400, unlockXp: 300 },
+      // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
+      { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_imperial_guard'], unlockGold: 65, unlockXp: 35 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_imperial_admiral'], unlockGold: 165, unlockXp: 105 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_imperial_dreadnought'], unlockGold: 290, unlockXp: 210 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -976,11 +1073,16 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     ramMult: 1.25,
     fireRateMult: 1.02,
     techTree: [
-      // Helm Progression Chain (Lane 3: CPU + Built-in Faction Skills!)
+      // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'helm_cursed_wraith', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
       { partId: 'helm_cursed_alchemist', tier: 3, lane: 3, requires: ['helm_cursed_wraith'], unlockGold: 215, unlockXp: 135 },
       { partId: 'helm_cursed_abyss', tier: 4, lane: 3, requires: ['helm_cursed_alchemist'], unlockGold: 390, unlockXp: 290 },
+      // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
+      { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_cursed_wraith'], unlockGold: 65, unlockXp: 35 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_cursed_alchemist'], unlockGold: 165, unlockXp: 105 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_cursed_abyss'], unlockGold: 290, unlockXp: 210 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
@@ -1033,6 +1135,50 @@ export function getHelmCpuCapacity(
     }
   }
   return 0;
+}
+
+/** True when a PartId is a passive Crew Roster Tech upgrade */
+export function isCrewTechPart(partId: PartId): boolean {
+  return Boolean(PARTS_CATALOG[partId]?.isCrewTech);
+}
+
+/** Computes active crew count & HP/s repair regeneration from unlocked Crew Techs capped by the mounted Helm! */
+export function computeCrewStats(
+  unlocked: readonly PartId[] | undefined,
+  helmPartId: PartId | null
+): {
+  activeCrew: number;
+  helmCrewCap: number;
+  unlockedCrew: number;
+  regenPerSec: number;
+} {
+  const helmSpec = helmPartId ? PARTS_CATALOG[helmPartId] : null;
+  const helmCrewCap = helmSpec?.isHelm ? (helmSpec.crewCapacity ?? 2) : 0;
+
+  let unlockedCrew = 2;
+  let unlockedRegen = 4;
+  if (unlocked && unlocked.length > 0) {
+    for (let i = 0; i < unlocked.length; i++) {
+      const spec = PARTS_CATALOG[unlocked[i]];
+      if (spec?.isCrewTech) {
+        if ((spec.crewProvided ?? 0) > unlockedCrew) {
+          unlockedCrew = spec.crewProvided ?? unlockedCrew;
+        }
+        if ((spec.regenPerSec ?? 0) > unlockedRegen) {
+          unlockedRegen = spec.regenPerSec ?? unlockedRegen;
+        }
+      }
+    }
+  } else if (helmSpec?.isHelm) {
+    unlockedCrew = helmCrewCap;
+    unlockedRegen =
+      helmSpec.tier >= 4 ? 22 : helmSpec.tier === 3 ? 15 : helmSpec.tier === 2 ? 9 : 4;
+  }
+
+  const activeCrew = Math.min(unlockedCrew, helmCrewCap);
+  const ratio = unlockedCrew > 0 ? activeCrew / unlockedCrew : 0;
+  const regenPerSec = helmCrewCap > 0 ? Math.max(2, Math.round(unlockedRegen * ratio)) : 0;
+  return { activeCrew, helmCrewCap, unlockedCrew, regenPerSec };
 }
 
 /** Collects every skill unlocked through either standalone skill modules OR unlocked Faction Helms! */

@@ -51,10 +51,38 @@ const DESKTOP_MAX_PARTICLES = 1200;
 const MOBILE_MAX_PARTICLES = 360;
 const DESKTOP_MAX_RINGS = 72;
 const MOBILE_MAX_RINGS = 24;
+const DESKTOP_MAX_THROWN_BLOCKS = 84;
+const MOBILE_MAX_THROWN_BLOCKS = 36;
+
+interface ThrownVoxelBlock {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  rvx: number;
+  rvy: number;
+  rvz: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  age: number;
+  maxAge: number;
+  splashed: boolean;
+}
 
 export class VfxManager {
   private particles: VoxelParticle[] = [];
   private rings: ExpandingRing[] = [];
+  private thrownBlocks: ThrownVoxelBlock[] = [];
+  private thrownInstanced: THREE.InstancedMesh;
+  private thrownColorDirty = false;
+  private thrownNextSlot = 0;
   private instanced: THREE.InstancedMesh;
   private ringGroup = new THREE.Group();
   private dummy = new THREE.Object3D();
@@ -113,6 +141,51 @@ export class VfxManager {
     this.instanced.instanceMatrix.needsUpdate = true;
     if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
     scene.add(this.instanced);
+
+    // Dedicated single-draw-call InstancedMesh pool for FULL-SIZE 3D THROWN BLOCKS flying off ships on hit!
+    const maxThrown = isTouchDevice ? MOBILE_MAX_THROWN_BLOCKS : DESKTOP_MAX_THROWN_BLOCKS;
+    const blockGeom = new THREE.BoxGeometry(1.18, 1.12, 1.18);
+    const blockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.72,
+      metalness: 0.12,
+    });
+    this.thrownInstanced = new THREE.InstancedMesh(blockGeom, blockMat, maxThrown);
+    this.thrownInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.thrownInstanced.frustumCulled = false;
+    this.thrownInstanced.castShadow = !isTouchDevice;
+    this.thrownInstanced.count = 0;
+    for (let i = 0; i < maxThrown; i++) {
+      this.thrownBlocks.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        rvx: 0,
+        rvy: 0,
+        rvz: 0,
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
+        age: 0,
+        maxAge: 2.2,
+        splashed: false,
+      });
+      this.dummy.position.set(0, -100, 0);
+      this.dummy.scale.setScalar(0.001);
+      this.dummy.updateMatrix();
+      this.thrownInstanced.setMatrixAt(i, this.dummy.matrix);
+      this.thrownInstanced.setColorAt(i, new THREE.Color(0x8f5c38));
+    }
+    this.thrownInstanced.instanceMatrix.needsUpdate = true;
+    if (this.thrownInstanced.instanceColor) this.thrownInstanced.instanceColor.needsUpdate = true;
+    scene.add(this.thrownInstanced);
 
     // Pooled expanding rings for ocean ripples, splash waves, and cannon muzzle shockwaves
     const ringGeom = new THREE.RingGeometry(0.76, 1.0, isTouchDevice ? 16 : 24);
@@ -237,20 +310,23 @@ export class VfxManager {
       });
     });
 
-    // 2b. Robocraft / Crossout Block Destroyed / Detached: dramatic tumbling colored voxel chunks!
+    // 2b. Robocraft / Crossout Block Destroyed / Detached: LAUNCHES REAL FULL-SIZE 3D TUMBLING VOXEL BLOCKS!
     events.on('block:destroyed', (e) => {
       const hex = Number.parseInt(e.colorHex.replace('#', ''), 16) || 0x8f5c38;
-      this.burst(e.x, e.y, e.z, e.detached ? 7 : 10, {
+      // Launch actual full-sized 3D block flying outward & spinning through the air!
+      this.spawnThrownBlock(e.x, e.y, e.z, hex, e.detached, e.partId.includes('helm'));
+
+      this.burst(e.x, e.y, e.z, e.detached ? 5 : 8, {
         behavior: 'debris',
         colors: [hex, hex, 0x5d4037, 0xffab40],
-        speed: e.detached ? 7.5 : 11.5,
-        upSpeed: e.detached ? 7.2 : 9.8,
-        drag: 0.38,
-        gravity: 16.5,
-        size: e.detached ? 0.56 : 0.48,
-        maxAge: 1.15,
+        speed: e.detached ? 8.5 : 12.0,
+        upSpeed: e.detached ? 7.5 : 10.2,
+        drag: 0.36,
+        gravity: 17.5,
+        size: e.detached ? 0.44 : 0.38,
+        maxAge: 1.05,
       });
-      this.burst(e.x, e.y + 0.25, e.z, 5, {
+      this.burst(e.x, e.y + 0.25, e.z, 4, {
         behavior: 'smoke',
         colors: [0x455a64, 0x78909c, 0xff8f00],
         speed: 3.6,
@@ -258,7 +334,7 @@ export class VfxManager {
         drag: 1.8,
         gravity: -1.1,
         size: 0.42,
-        maxAge: 0.95,
+        maxAge: 0.9,
       });
     });
 
@@ -1534,5 +1610,152 @@ export class VfxManager {
         r.mesh.position.y = getWaveHeight(r.x, r.z, time) + 0.14;
       }
     }
+
+    // 6. Advance full-sized 3D THROWN VOXEL BLOCKS flying through the air & splashing into the sea!
+    let maxThrownIdx = -1;
+    let thrownDirty = false;
+    for (let i = 0; i < this.thrownBlocks.length; i++) {
+      const tb = this.thrownBlocks[i];
+      if (!tb.active) continue;
+      tb.age += dt;
+      if (tb.age >= tb.maxAge) {
+        tb.active = false;
+        this.dummy.position.set(0, -100, 0);
+        this.dummy.scale.setScalar(0.001);
+        this.dummy.updateMatrix();
+        this.thrownInstanced.setMatrixAt(i, this.dummy.matrix);
+        thrownDirty = true;
+        continue;
+      }
+
+      maxThrownIdx = i;
+      thrownDirty = true;
+
+      const waveY = getWaveHeight(tb.x, tb.z, time);
+      if (!tb.splashed) {
+        // Ballistic aerial flight with energetic 3D tumble!
+        tb.vy -= 24.5 * dt;
+        const airDrag = Math.exp(-0.35 * dt);
+        tb.vx *= airDrag;
+        tb.vz *= airDrag;
+        tb.x += tb.vx * dt;
+        tb.y += tb.vy * dt;
+        tb.z += tb.vz * dt;
+        tb.rx += tb.rvx * dt;
+        tb.ry += tb.rvy * dt;
+        tb.rz += tb.rvz * dt;
+
+        if (tb.y <= waveY + 0.25 && tb.vy < 0) {
+          tb.splashed = true;
+          tb.vx *= 0.28;
+          tb.vz *= 0.28;
+          tb.vy = -1.6;
+          tb.rvx *= 0.25;
+          tb.rvy *= 0.25;
+          tb.rvz *= 0.25;
+          // Crisp water splash when the thrown block hits the ocean!
+          this.burst(tb.x, waveY + 0.2, tb.z, 5, {
+            behavior: 'debris',
+            colors: [0xffffff, 0xe0f7fa, 0x80deea],
+            speed: 4.5,
+            upSpeed: 6.2,
+            drag: 1.2,
+            gravity: 16,
+            size: 0.28,
+            maxAge: 0.55,
+          });
+          this.spawnRing({
+            x: tb.x,
+            y: waveY + 0.14,
+            z: tb.z,
+            nx: 0,
+            ny: 1,
+            nz: 0,
+            startRadius: 0.5,
+            endRadius: 3.1,
+            maxAge: 0.65,
+            colorHex: 0xe0f7fa,
+            opacity: 0.62,
+            followWave: true,
+          });
+        }
+      } else {
+        // Slowly sink beneath the waves & shrink away cleanly
+        tb.x += tb.vx * dt;
+        tb.z += tb.vz * dt;
+        tb.y += tb.vy * dt;
+        tb.vx *= Math.exp(-2.8 * dt);
+        tb.vz *= Math.exp(-2.8 * dt);
+        tb.rx += tb.rvx * dt;
+        tb.ry += tb.rvy * dt;
+        tb.rz += tb.rvz * dt;
+      }
+
+      const lifeT = tb.age / tb.maxAge;
+      const shrink = lifeT > 0.72 ? Math.max(0.02, 1 - (lifeT - 0.72) / 0.28) : 1;
+      this.dummy.position.set(tb.x, tb.y, tb.z);
+      this.dummy.rotation.set(tb.rx, tb.ry, tb.rz);
+      this.dummy.scale.set(tb.scaleX * shrink, tb.scaleY * shrink, tb.scaleZ * shrink);
+      this.dummy.updateMatrix();
+      this.thrownInstanced.setMatrixAt(i, this.dummy.matrix);
+    }
+
+    this.thrownInstanced.count = maxThrownIdx + 1;
+    if (thrownDirty) {
+      this.thrownInstanced.instanceMatrix.needsUpdate = true;
+    }
+    if (this.thrownColorDirty && this.thrownInstanced.instanceColor) {
+      this.thrownInstanced.instanceColor.needsUpdate = true;
+      this.thrownColorDirty = false;
+    }
+  }
+
+  private spawnThrownBlock(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    detached: boolean,
+    isHelm: boolean
+  ): void {
+    const pool = this.thrownBlocks;
+    let slot = -1;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      slot = this.thrownNextSlot % pool.length;
+      this.thrownNextSlot++;
+    }
+
+    const angle = Math.random() * Math.PI * 2;
+    const horizSpeed = (detached ? 6.5 : 10.5) + Math.random() * 8.5;
+    const upSpeed = (detached ? 7.5 : 10.5) + Math.random() * 7.2;
+    const tb = pool[slot];
+    tb.active = true;
+    tb.x = x;
+    tb.y = y + 0.35;
+    tb.z = z;
+    tb.vx = Math.cos(angle) * horizSpeed;
+    tb.vy = upSpeed;
+    tb.vz = Math.sin(angle) * horizSpeed;
+    tb.rx = Math.random() * Math.PI;
+    tb.ry = Math.random() * Math.PI;
+    tb.rz = Math.random() * Math.PI;
+    tb.rvx = (Math.random() - 0.5) * 14;
+    tb.rvy = (Math.random() - 0.5) * 14;
+    tb.rvz = (Math.random() - 0.5) * 14;
+    tb.scaleX = isHelm ? 1.15 : 0.92 + Math.random() * 0.22;
+    tb.scaleY = isHelm ? 1.15 : 0.88 + Math.random() * 0.22;
+    tb.scaleZ = isHelm ? 2.1 : 0.92 + Math.random() * 0.22;
+    tb.age = 0;
+    tb.maxAge = 2.1 + Math.random() * 0.8;
+    tb.splashed = false;
+
+    this.thrownInstanced.setColorAt(slot, new THREE.Color(colorHex));
+    this.thrownColorDirty = true;
   }
 }

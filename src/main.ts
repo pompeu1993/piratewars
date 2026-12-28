@@ -608,30 +608,10 @@ async function bootstrap(): Promise<void> {
     onRespawn: () => {
       if (currentProfile) startShipyardCustomization(currentProfile);
     },
-    onBuyDutchman: () => {
-      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
-      return false;
-    },
     onUseDutchman: () => triggerPlayerDutchman(),
-    onBuyBarrel: () => {
-      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
-      return false;
-    },
     onUseBarrel: () => triggerPlayerBarrels(),
-    onBuyMortar: () => {
-      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
-      return false;
-    },
     onUseMortar: () => triggerPlayerMortars(),
-    onBuyGhostMist: () => {
-      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
-      return false;
-    },
     onUseGhostMist: () => triggerPlayerGhostMist(),
-    onBuyGreekFire: () => {
-      hud.showToast('Desbloqueie na Tech Tree e monte o módulo no Estaleiro!');
-      return false;
-    },
     onUseGreekFire: () => triggerPlayerGreekFire(),
     onSkillDragStart: (skill, cx, cy) => updateDraggedSkillPreview(skill, cx, cy, false),
     onSkillDragMove: (skill, cx, cy, cancelled) => updateDraggedSkillPreview(skill, cx, cy, cancelled),
@@ -669,10 +649,13 @@ async function bootstrap(): Promise<void> {
   });
 
   const shipyardScreen = new ShipyardScreen(container, auth, {
-    onPreviewChange: (captainName, flag, shipStyle, blueprint) => {
+    onPreviewChange: (captainName, flag, shipStyle, blueprint, unlockedTechs) => {
       if (gameMode !== 'customize' || !showcaseShip) return;
+      showcaseShip.unlockedTechs = unlockedTechs;
       if (JSON.stringify(showcaseShip.blueprint) !== JSON.stringify(blueprint)) {
         showcaseShip.setBlueprint(blueprint, true);
+      } else {
+        showcaseShip.recomputeModularStats(false);
       }
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
       shipyardDock?.setFaction(blueprint.faction);
@@ -727,6 +710,9 @@ async function bootstrap(): Promise<void> {
     },
     onOrbitDrag: (deltaRad) => {
       showcaseOrbitOffset += deltaRad;
+    },
+    onZoomWheel: (delta) => {
+      cameraCtrl.adjustShowcaseZoom(delta);
     },
     onSail: (updatedProfile) => {
       void startGameplayForCaptain(updatedProfile);
@@ -1267,6 +1253,7 @@ async function bootstrap(): Promise<void> {
     gameMode = 'customize';
     currentProfile = profile;
     showcaseOrbitOffset = 0;
+    cameraCtrl.resetShowcaseZoom();
     input.setEnabled(false);
     hud.setGameplayVisible(false);
     hud.updateRoundView(null);
@@ -1280,6 +1267,7 @@ async function bootstrap(): Promise<void> {
       shipStyle: profile.ship_config,
       faction: profile.faction_id,
       blueprint: bp,
+      unlockedTechs: profile.unlocked_techs[profile.faction_id],
     });
     showcaseShip.isRemoteControlled = true;
     showcaseShip.y = 0;
@@ -1316,6 +1304,7 @@ async function bootstrap(): Promise<void> {
       shipStyle: currentProfile.ship_config,
       faction: currentProfile.faction_id,
       blueprint: activeBp,
+      unlockedTechs: currentProfile.unlocked_techs[currentProfile.faction_id],
     });
     ships.push(playerShip);
     localRoundStatus = 'fighting';
@@ -1731,7 +1720,6 @@ async function bootstrap(): Promise<void> {
             : '🎥 Câmera Perseguição'
       );
     }
-    if (sampled.grimoireToggleJustPressed) hud.toggleGrimoire();
     cameraCtrl.adjustZoom(input.consumeZoomDelta());
 
     lastTouchAimHeld = sampled.touchAimHeld;
@@ -1871,6 +1859,7 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
+      s.tickCrewRegeneration(dt);
       const moveEvents = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
       if (moveEvents.dutchmanSubmerged) {
         events.emit('dutchman:submerge', {

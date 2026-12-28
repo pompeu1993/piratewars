@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { computeFactionRank, FACTIONS, getUnlockedSkillKeys, type PartId } from '../config/factions';
+import { FACTIONS, getUnlockedSkillKeys, type PartId } from '../config/factions';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
@@ -25,15 +25,10 @@ export interface HudRoundView {
 
 export interface HudCallbacks {
   onRespawn: () => void;
-  onBuyDutchman: () => boolean;
   onUseDutchman: () => void;
-  onBuyBarrel: () => boolean;
   onUseBarrel: () => void;
-  onBuyMortar: () => boolean;
   onUseMortar: () => void;
-  onBuyGhostMist: () => boolean;
   onUseGhostMist: () => void;
-  onBuyGreekFire: () => boolean;
   onUseGreekFire: () => void;
   onSkillDragStart: (skill: AimableSkillId, clientX: number, clientY: number) => void;
   onSkillDragMove: (skill: AimableSkillId, clientX: number, clientY: number, cancelled: boolean) => void;
@@ -81,21 +76,8 @@ export class HudController {
   private readonly shotCount: HTMLSpanElement;
   private readonly sideIndicator: HTMLSpanElement;
 
-  private readonly grimoireBtn: HTMLButtonElement;
-  private readonly grimoireGoldBadge: HTMLSpanElement;
-  private readonly grimoirePopover: HTMLDivElement;
-  private readonly grimoireGoldText: HTMLSpanElement;
-  private readonly grimoireEmptySkills: HTMLDivElement;
-  private readonly skillCardBarrel: HTMLDivElement;
-  private readonly skillCardDutchman: HTMLDivElement;
-  private readonly skillCardGhost: HTMLDivElement;
-  private readonly skillCardGreek: HTMLDivElement;
-  private readonly skillCardMortar: HTMLDivElement;
-  private readonly buyDutchmanBtn: HTMLButtonElement;
-  private readonly buyBarrelBtn: HTMLButtonElement;
-  private readonly buyMortarBtn: HTMLButtonElement;
-  private readonly buyGhostBtn: HTMLButtonElement;
-  private readonly buyGreekBtn: HTMLButtonElement;
+  private readonly shipyardQuickBtn: HTMLButtonElement;
+  private readonly shipyardGoldBadge: HTMLSpanElement;
 
   private readonly bottomHudBar: HTMLDivElement;
   private readonly touchControlsEl: HTMLDivElement;
@@ -146,16 +128,12 @@ export class HudController {
   private readonly touchFireBtn: HTMLButtonElement;
   private readonly touchSideBtn: HTMLButtonElement;
   private readonly mobileMuteBtn: HTMLButtonElement;
-  private readonly accountFlagSlot: HTMLDivElement;
-  private readonly accountNameEl: HTMLSpanElement;
-  private readonly accountMetaEl: HTMLSpanElement;
   private readonly gameOverRecord: HTMLDivElement;
   private currentProfile: CaptainProfile | null = null;
 
   private readonly isCompactTouch: boolean;
   private lastHudDomUpdateMs = 0;
   private lastTrackerUpdateMs = 0;
-  private grimoireOpen = false;
   private rankingCollapsed = false;
   private joyPointerId: number | null = null;
   private firePointerId: number | null = null;
@@ -232,89 +210,6 @@ export class HudController {
         <span class="leader-dist" data-el="leaderDist">Man-o'-War</span>
       </div>
 
-      <div class="grimoire-popover" data-el="grimoirePopover">
-        <div class="grimoire-header">
-          <span class="grimoire-title">Habilidades & Estaleiro</span>
-          <div class="grimoire-header-right">
-            <span class="grimoire-gold" data-el="grimoireGoldText">0 Gold</span>
-            <button class="grimoire-close-btn" data-el="grimoireCloseBtn" aria-label="Fechar">✕</button>
-          </div>
-        </div>
-
-        <div class="grimoire-empty-skills" data-el="grimoireEmptySkills">
-          Nenhuma habilidade pesquisada nesta facção. Abra o Estaleiro e desbloqueie módulos na Árvore de Techs!
-        </div>
-
-        <div class="grimoire-skill-card hidden" data-el="skillCardBarrel">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#ffcc80">💣 Barris de Bombas</span>
-            <span class="grimoire-skill-cost">Tecla 2</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Joga barris explosivos flutuantes no mar que detonam ao contato com inimigos ou tiros.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyBarrelBtn">Módulo Equipado</button>
-        </div>
-
-        <div class="grimoire-skill-card hidden" data-el="skillCardDutchman">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name">🌊 Holandês Voador</span>
-            <span class="grimoire-skill-cost">Tecla 1 / F</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Submerge sob as ondas com imunidade, dispara um dash subaquático e emerge causando dano de impacto na área.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyDutchmanBtn">Módulo Equipado</button>
-        </div>
-
-        <div class="grimoire-skill-card hidden" data-el="skillCardGhost">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#b2f5ff">👻 Névoa Fantasma</span>
-            <span class="grimoire-skill-cost">Tecla 4</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Transforma o navio em névoa espectral por 4s: não pode ser atingido por tiros, habilidades ou colisões.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyGhostBtn">Módulo Equipado</button>
-        </div>
-
-        <div class="grimoire-skill-card hidden" data-el="skillCardGreek">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#69f0ae">🔥 Barril de Fogo Grego</span>
-            <span class="grimoire-skill-cost">Tecla 5</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Arremessa um barril alquímico que espalha fogo esmeralda na água, queimando todos os navios na área.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyGreekBtn">Módulo Equipado</button>
-        </div>
-
-        <div class="grimoire-skill-card hidden" data-el="skillCardMortar">
-          <div class="grimoire-skill-top">
-            <span class="grimoire-skill-name" style="color:#ff8a80">🎯 Morteiros</span>
-            <span class="grimoire-skill-cost">Tecla 3</span>
-          </div>
-          <div class="grimoire-skill-desc">
-            Dispara uma salva de morteiros pro alto mirando o cursor; zonas vermelhas demarcam onde as bombas vão cair.
-          </div>
-          <button class="grimoire-buy-btn" data-el="buyMortarBtn">Módulo Equipado</button>
-        </div>
-
-        <div class="grimoire-account-bar">
-          <div class="grimoire-account-info">
-            <div class="grimoire-account-flag" data-el="accountFlagSlot"></div>
-            <div class="grimoire-account-text">
-              <span class="grimoire-account-name" data-el="accountName">Capitão</span>
-              <span class="grimoire-account-meta" data-el="accountMeta">Recorde Nv.1 · 0 abates</span>
-            </div>
-          </div>
-          <div class="grimoire-account-actions">
-            <button type="button" class="grimoire-shipyard-btn" data-el="grimoireShipyardBtn" title="Personalizar navio, bandeira e nick">Estaleiro</button>
-            <button type="button" class="grimoire-logout-btn" data-el="grimoireLogoutBtn" title="Sair da conta">Sair</button>
-          </div>
-        </div>
-      </div>
-
       <div class="hud-minimal-bottom" data-el="bottomHudBar">
         <div class="shot-icon-wrap" data-el="shotWrap" title="Disparo Lateral">
           <svg class="shot-ring" viewBox="0 0 34 34" width="34" height="34" aria-hidden="true">
@@ -346,13 +241,13 @@ export class HudController {
 
         <span class="hud-divider"></span>
 
-        <button class="grimoire-btn" data-el="grimoireBtn" title="Grimório Pirata (G)">
+        <button class="grimoire-btn" data-el="shipyardQuickBtn" title="Voltar ao Estaleiro & Tech Tree">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            <path d="M9 7h7M9 11h5" />
+            <circle cx="12" cy="5" r="2.5" />
+            <line x1="12" y1="7.5" x2="12" y2="21" />
+            <path d="M5 13H2a10 10 0 0 0 20 0h-3" />
           </svg>
-          <span class="grimoire-gold-badge" data-el="grimoireGoldBadge">0</span>
+          <span class="grimoire-gold-badge" data-el="shipyardGoldBadge">0</span>
         </button>
 
         <button class="skill-btn hidden" data-el="dutchmanSkillBtn" title="Holandês Voador (1 / F / Shift)">
@@ -526,21 +421,8 @@ export class HudController {
     this.shotRingProgress = q('shotRingProgress');
     this.shotCount = q('shotCount');
     this.sideIndicator = q('sideIndicator');
-    this.grimoireBtn = q('grimoireBtn');
-    this.grimoireGoldBadge = q('grimoireGoldBadge');
-    this.grimoirePopover = q('grimoirePopover');
-    this.grimoireGoldText = q('grimoireGoldText');
-    this.grimoireEmptySkills = q('grimoireEmptySkills');
-    this.skillCardBarrel = q('skillCardBarrel');
-    this.skillCardDutchman = q('skillCardDutchman');
-    this.skillCardGhost = q('skillCardGhost');
-    this.skillCardGreek = q('skillCardGreek');
-    this.skillCardMortar = q('skillCardMortar');
-    this.buyDutchmanBtn = q('buyDutchmanBtn');
-    this.buyBarrelBtn = q('buyBarrelBtn');
-    this.buyMortarBtn = q('buyMortarBtn');
-    this.buyGhostBtn = q('buyGhostBtn');
-    this.buyGreekBtn = q('buyGreekBtn');
+    this.shipyardQuickBtn = q('shipyardQuickBtn');
+    this.shipyardGoldBadge = q('shipyardGoldBadge');
 
     this.bottomHudBar = q('bottomHudBar');
     this.touchControlsEl = q('touchControlsEl');
@@ -611,18 +493,11 @@ export class HudController {
     this.touchFireBtn = q('touchFireBtn');
     this.touchSideBtn = q('touchSideBtn');
     this.mobileMuteBtn = q('mobileMuteBtn');
-    this.accountFlagSlot = q('accountFlagSlot');
-    this.accountNameEl = q('accountName');
-    this.accountMetaEl = q('accountMeta');
     this.gameOverRecord = q('gameOverRecord');
 
-    this.grimoireBtn.addEventListener('click', (e) => {
+    this.shipyardQuickBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.toggleGrimoire();
-    });
-    q<HTMLButtonElement>('grimoireCloseBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setGrimoireOpen(false);
+      callbacks.onOpenShipyard();
     });
     this.rankingTitle.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -670,68 +545,26 @@ export class HudController {
       }
     });
 
-    this.buyDutchmanBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (callbacks.onBuyDutchman()) this.setGrimoireOpen(false);
-    });
-    this.buyBarrelBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (callbacks.onBuyBarrel()) this.setGrimoireOpen(false);
-    });
-    this.buyMortarBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (callbacks.onBuyMortar()) this.setGrimoireOpen(false);
-    });
-    this.buyGhostBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (callbacks.onBuyGhostMist()) this.setGrimoireOpen(false);
-    });
-    this.buyGreekBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (callbacks.onBuyGreekFire()) this.setGrimoireOpen(false);
-    });
-
     this.bindDraggableSkill(this.dutchmanSkillBtn, 'dutchman', '🌊', callbacks);
     this.bindDraggableSkill(this.barrelSkillBtn, 'barrel', '💣', callbacks);
     this.bindDraggableSkill(this.mortarSkillBtn, 'mortar', '🎯', callbacks);
     this.bindDraggableSkill(this.ghostSkillBtn, 'ghost', '👻', callbacks);
     this.bindDraggableSkill(this.greekSkillBtn, 'greek', '🔥', callbacks);
 
-    window.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape' && this.grimoireOpen) {
-        this.setGrimoireOpen(false);
-      }
-    });
-
     q<HTMLButtonElement>('respawnBtn').addEventListener('click', () => {
       this.hideGameOver();
-      this.setGrimoireOpen(false);
       callbacks.onRespawn();
-    });
-
-    q<HTMLButtonElement>('grimoireLogoutBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setGrimoireOpen(false);
-      callbacks.onSignOut();
-    });
-
-    q<HTMLButtonElement>('grimoireShipyardBtn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.setGrimoireOpen(false);
-      callbacks.onOpenShipyard();
     });
 
     q<HTMLButtonElement>('gameOverShipyardBtn').addEventListener('click', (e) => {
       e.stopPropagation();
       this.hideGameOver();
-      this.setGrimoireOpen(false);
       callbacks.onOpenShipyard();
     });
 
     q<HTMLButtonElement>('gameOverLogoutBtn').addEventListener('click', (e) => {
       e.stopPropagation();
       this.hideGameOver();
-      this.setGrimoireOpen(false);
       callbacks.onSignOut();
     });
 
@@ -741,12 +574,10 @@ export class HudController {
     });
     q<HTMLButtonElement>('roundQueueShipyardBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      this.setGrimoireOpen(false);
       callbacks.onOpenShipyard();
     });
     q<HTMLButtonElement>('roundVictoryShipyardBtn').addEventListener('click', (e) => {
       e.stopPropagation();
-      this.setGrimoireOpen(false);
       callbacks.onOpenShipyard();
     });
   }
@@ -754,7 +585,6 @@ export class HudController {
   setGameplayVisible(visible: boolean): void {
     this.root.classList.toggle('gameplay-hidden', !visible);
     if (!visible) {
-      this.setGrimoireOpen(false);
       this.hideGameOver();
       this.roundPill.classList.add('hidden');
       this.roundQueueBanner.classList.add('hidden');
@@ -949,12 +779,6 @@ export class HudController {
 
   setAccountProfile(profile: CaptainProfile | null): void {
     this.currentProfile = profile;
-    if (!profile) return;
-    const fDef = FACTIONS[profile.faction_id];
-    const rank = computeFactionRank(profile.faction_xp[profile.faction_id] ?? 0).rank;
-    this.accountFlagSlot.innerHTML = renderFlagSvg(profile.flag_config);
-    this.accountNameEl.textContent = `${fDef.badgeIcon} ${profile.captain_name}`;
-    this.accountMetaEl.textContent = `${fDef.name} Pat.${rank} · 🪙${profile.gold_bank} · ${profile.total_kills} abates`;
   }
 
   updateNetworkStatus(net: NetworkHudStatus): void {
@@ -1115,16 +939,6 @@ export class HudController {
     });
   }
 
-  toggleGrimoire(): void {
-    this.setGrimoireOpen(!this.grimoireOpen);
-  }
-
-  setGrimoireOpen(open: boolean): void {
-    this.grimoireOpen = open;
-    this.grimoirePopover.classList.toggle('open', open);
-    this.grimoireBtn.classList.toggle('open', open);
-  }
-
   setLoadingProgress(pct: number, label: string): void {
     this.loadingBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
     this.loadingText.textContent = label;
@@ -1144,14 +958,13 @@ export class HudController {
   }
 
   showGameOver(player: ShipEntity): void {
-    this.setGrimoireOpen(false);
     const fDef = FACTIONS[player.faction];
     this.gameOverSummary.innerHTML =
       `<strong>${fDef.badgeIcon} ${escapeHtml(fDef.name)}</strong> (${player.metrics?.totalCpu ?? 60} CPU) • ` +
       `+<strong>${player.gold}</strong> Gold • +<strong>${player.factionXp}</strong> XP • ` +
       `<strong>${player.shipsDefeated}</strong> navios afundados.`;
     if (this.currentProfile) {
-      this.gameOverRecord.textContent = `Banco: 🪙 ${this.currentProfile.gold_bank} Gold • Volte ao Estaleiro para desbloquear peças na Tech Tree!`;
+      this.gameOverRecord.textContent = `Banco: 🪙 ${this.currentProfile.gold_bank} Gold • Volte ao Estaleiro para evoluir seu Leme e Tech Tree!`;
       this.gameOverRecord.classList.remove('hidden');
     } else {
       this.gameOverRecord.classList.add('hidden');
@@ -1161,27 +974,6 @@ export class HudController {
 
   hideGameOver(): void {
     this.gameOverScreen.classList.add('hidden');
-  }
-
-  private syncSkillCardVisibility(
-    card: HTMLDivElement,
-    btn: HTMLButtonElement,
-    hasTech: boolean,
-    mounted: boolean,
-    keyHint: string
-  ): boolean {
-    card.classList.toggle('hidden', !hasTech);
-    if (!hasTech) return false;
-    if (mounted) {
-      btn.textContent = `✓ Módulo Equipado · Tecla ${keyHint}`;
-      btn.disabled = true;
-      btn.classList.add('owned');
-    } else {
-      btn.textContent = 'Tech Liberada · Monte no Estaleiro';
-      btn.disabled = true;
-      btn.classList.remove('owned');
-    }
-    return true;
   }
 
   private syncSkillIcon(
@@ -1221,27 +1013,31 @@ export class HudController {
         this.hpBar.classList.toggle('warn', hpPct <= 55 && hpPct > 28);
         this.hpBar.classList.toggle('low', hpPct <= 28);
 
-        // 2. Minimalist shot icon + radial reload/ammo ring
-        const reloading = player.isReloading;
+        // 2. Minimalist shot icon + radial reload/ammo ring (shows 0 when all cannons were destroyed!)
+        const intactGunsTotal = player.portCannons.length + player.starboardCannons.length;
+        const reloading = player.isReloading && intactGunsTotal > 0;
         this.shotWrap.classList.toggle('reloading', reloading);
         this.shotRingProgress.classList.toggle('reloading', reloading);
 
-        const ringFrac = reloading
-          ? player.reloadProgress
-          : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
+        const ringFrac =
+          intactGunsTotal === 0
+            ? 0
+            : reloading
+              ? player.reloadProgress
+              : player.ammoInSalvo / Math.max(1, player.stats.shotsPerSalvo);
         const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, ringFrac)));
         this.shotRingProgress.style.strokeDashoffset = offset.toFixed(2);
-        this.shotCount.textContent = reloading ? '…' : String(player.ammoInSalvo);
+        this.shotCount.textContent =
+          intactGunsTotal === 0 ? '0' : reloading ? '…' : String(player.ammoInSalvo);
         const sideArrow = player.aimSide === 1 ? '◄' : '►';
         this.sideIndicator.textContent = sideArrow;
         this.touchSideBtn.textContent = sideArrow;
         this.touchFireBtn.classList.toggle('reloading', reloading);
 
-        // 3. Gold/XP badge & STRICT tech-gated skill cards inside popover
+        // 3. Minimalist Shipyard quick anchor button + Gold badge
         const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
-        this.grimoireGoldBadge.textContent = String(totalGold);
-        this.grimoireBtn.classList.toggle('can-afford', totalGold >= 50);
-        this.grimoireGoldText.textContent = `🪙 ${totalGold} Gold · ⭐ +${player.factionXp} XP`;
+        this.shipyardGoldBadge.textContent = String(totalGold);
+        this.shipyardQuickBtn.classList.toggle('can-afford', totalGold >= 50);
 
         const unlocked: PartId[] = this.currentProfile?.unlocked_techs[player.faction] ?? [];
         const unlockedSkills = getUnlockedSkillKeys(unlocked);
@@ -1251,17 +1047,7 @@ export class HudController {
         const techGreek = unlockedSkills.has('greek') || player.hasGreekFireSkill;
         const techMortar = unlockedSkills.has('mortar') || player.hasMortarSkill;
 
-        if (this.grimoireOpen) {
-          let shownSkills = 0;
-          if (this.syncSkillCardVisibility(this.skillCardBarrel, this.buyBarrelBtn, techBarrel, player.hasBarrelSkill, '2')) shownSkills++;
-          if (this.syncSkillCardVisibility(this.skillCardDutchman, this.buyDutchmanBtn, techDutchman, player.hasDutchmanSkill, '1 / F')) shownSkills++;
-          if (this.syncSkillCardVisibility(this.skillCardGhost, this.buyGhostBtn, techGhost, player.hasGhostMistSkill, '4')) shownSkills++;
-          if (this.syncSkillCardVisibility(this.skillCardGreek, this.buyGreekBtn, techGreek, player.hasGreekFireSkill, '5')) shownSkills++;
-          if (this.syncSkillCardVisibility(this.skillCardMortar, this.buyMortarBtn, techMortar, player.hasMortarSkill, '3')) shownSkills++;
-          this.grimoireEmptySkills.classList.toggle('hidden', shownSkills > 0);
-        }
-
-        // 4. Minimalist skill cooldown icons — ONLY shown when tech is unlocked AND module is intact!
+        // 4. Minimalist skill cooldown icons — ONLY shown when required Tech is unlocked AND Helm/module is intact!
         this.syncSkillIcon(
           this.dutchmanSkillBtn,
           this.dutchmanRing,

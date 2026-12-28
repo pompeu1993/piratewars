@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { getHelmCpuCapacity, isHelmPart, PARTS_CATALOG, type PartId } from '../config/factions';
+import { getHelmCpuCapacity, isCrewTechPart, isHelmPart, PARTS_CATALOG, type PartId } from '../config/factions';
 import {
   blockKey,
+  getBlockOccupiedCells,
   GRID_BOUNDS,
   isWithinGridBounds,
   mirrorFacingX,
@@ -240,8 +241,10 @@ export class ShipBuilderEditor {
           if (isWithinGridBounds(gx, 0, gz)) {
             const validation = this.validatePlacement(blueprint, gx, 0, gz, this.selectedPart, this.facing, maxCpu);
             const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, gx);
+            const isHelmSel = isHelmPart(this.selectedPart);
             this.ghostPrimary.position.set(gx * S, 0.5 * S, gz * S);
             this.ghostPrimary.rotation.set(0, facingToYaw(autoFacing), 0);
+            this.ghostPrimary.scale.set(1, 1, isHelmSel ? 3 : 1);
             this.ghostPrimaryMat.color.setHex(validation.ok ? 0x34d399 : 0xff4455);
             (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x6ee7b7 : 0xff7788);
             this.arrowPrimary.visible = Boolean(spec.directional);
@@ -273,10 +276,14 @@ export class ShipBuilderEditor {
     if (activeMode === 'remove') {
       // Captain's Helm CAN now be removed so players can relocate or swap to a higher-tier Faction Helm!
       const removingHelm = isHelmPart(grid.partId);
+      const helmBlock = removingHelm
+        ? blueprint.blocks.find((b) => b.x === grid.x && b.y === grid.y && b.z === grid.z)
+        : undefined;
       const showMirror = this.mirrorX && !removingHelm && grid.x !== 0;
 
       this.ghostPrimary.position.set(grid.x * S, (grid.y + 0.5) * S, grid.z * S);
-      this.ghostPrimary.rotation.set(0, 0, 0);
+      this.ghostPrimary.rotation.set(0, helmBlock ? facingToYaw(helmBlock.facing) : 0, 0);
+      this.ghostPrimary.scale.set(1, 1, removingHelm ? 3 : 1);
       this.ghostPrimaryMat.color.setHex(0xff4455);
       (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(0xff7788);
       this.arrowPrimary.visible = false;
@@ -290,6 +297,7 @@ export class ShipBuilderEditor {
       ) {
         this.ghostMirror.position.set(-grid.x * S, (grid.y + 0.5) * S, grid.z * S);
         this.ghostMirror.rotation.set(0, 0, 0);
+        this.ghostMirror.scale.set(1, 1, 1);
         this.ghostMirrorMat.color.setHex(0xff4455);
         (this.ghostMirrorWire.material as THREE.LineBasicMaterial).color.setHex(0xff7788);
         this.arrowMirror.visible = false;
@@ -342,20 +350,23 @@ export class ShipBuilderEditor {
     const ty = grid.y + ny;
     const tz = grid.z + nz;
 
-    const validation = this.validatePlacement(blueprint, tx, ty, tz, this.selectedPart, this.facing, maxCpu);
     const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, tx);
+    const validation = this.validatePlacement(blueprint, tx, ty, tz, this.selectedPart, autoFacing, maxCpu);
+    const isHelmSel = isHelmPart(this.selectedPart);
 
     this.ghostPrimary.position.set(tx * S, (ty + 0.5) * S, tz * S);
     this.ghostPrimary.rotation.set(0, facingToYaw(autoFacing), 0);
+    this.ghostPrimary.scale.set(1, 1, isHelmSel ? 3 : 1);
     this.ghostPrimaryMat.color.setHex(validation.ok ? 0x34d399 : 0xff4455);
     (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x6ee7b7 : 0xff7788);
     this.arrowPrimary.visible = Boolean(spec.directional);
     this.ghostPrimary.visible = true;
 
-    const hasMirror = this.mirrorX && tx !== 0 && validation.willMirror;
+    const hasMirror = this.mirrorX && !isHelmSel && tx !== 0 && validation.willMirror;
     if (hasMirror) {
       this.ghostMirror.position.set(-tx * S, (ty + 0.5) * S, tz * S);
       this.ghostMirror.rotation.set(0, facingToYaw(mirrorFacingX(autoFacing)), 0);
+      this.ghostMirror.scale.set(1, 1, 1);
       this.ghostMirrorMat.color.setHex(validation.ok ? 0x38bdf8 : 0xff4455);
       (this.ghostMirrorWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x7dd3fc : 0xff7788);
       this.arrowMirror.visible = Boolean(spec.directional);
@@ -393,19 +404,34 @@ export class ShipBuilderEditor {
     facing: BlockFacing,
     maxCpu: number
   ): { ok: boolean; willMirror: boolean; reason?: string } {
-    if (!isWithinGridBounds(tx, ty, tz)) {
-      return { ok: false, willMirror: false, reason: 'Fora dos limites do estaleiro.' };
+    if (isCrewTechPart(partId)) {
+      return { ok: false, willMirror: false, reason: 'Tripulantes atuam automaticamente no convés.' };
     }
 
-    const occupied = new Set(blueprint.blocks.map((b) => blockKey(b.x, b.y, b.z)));
-    if (occupied.has(blockKey(tx, ty, tz))) {
-      return { ok: false, willMirror: false, reason: 'Espaço já ocupado.' };
+    const neededCells = getBlockOccupiedCells(tx, ty, tz, partId, facing);
+    for (const c of neededCells) {
+      if (!isWithinGridBounds(c.x, c.y, c.z)) {
+        return { ok: false, willMirror: false, reason: 'Fora dos limites do estaleiro.' };
+      }
+    }
+
+    // Build full occupied cell set (accounts for 3-cell Helm footprint cleanly!)
+    const occupied = new Set<string>();
+    for (let i = 0; i < blueprint.blocks.length; i++) {
+      const b = blueprint.blocks[i];
+      for (const c of getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing)) {
+        occupied.add(blockKey(c.x, c.y, c.z));
+      }
+    }
+    for (const c of neededCells) {
+      if (occupied.has(blockKey(c.x, c.y, c.z))) {
+        return { ok: false, willMirror: false, reason: 'Espaço já ocupado.' };
+      }
     }
 
     const spec = PARTS_CATALOG[partId];
-    void facing;
 
-    // Captain's Helm rule: strictly MAX 1 per ship across ALL helm types, never mirrored, defines CPU!
+    // Captain's Helm rule: strictly MAX 1 per ship across ALL helm types, 3-block footprint, never mirrored!
     if (isHelmPart(partId)) {
       const alreadyHasHelm = blueprint.blocks.some((b) => isHelmPart(b.partId));
       if (alreadyHasHelm) {
@@ -418,14 +444,10 @@ export class ShipBuilderEditor {
       return { ok: true, willMirror: false };
     }
 
-    const effectiveMaxCpu = maxCpu > 0 ? maxCpu : getHelmCpuCapacity(blueprint.blocks);
-    if (effectiveMaxCpu <= 0) {
-      return {
-        ok: false,
-        willMirror: false,
-        reason: 'Posicione 1 Leme do Capitão primeiro para liberar a CPU do navio!',
-      };
-    }
+    // Free drafting WITHOUT a Helm: player can freely build their hull/weapons/sails before placing the Helm!
+    // (Ship validation will enforce CPU <= mounted Helm capacity before sailing.)
+    const helmCpu = maxCpu > 0 ? maxCpu : getHelmCpuCapacity(blueprint.blocks);
+    const effectiveCap = helmCpu > 0 ? helmCpu : 700;
 
     const currentCpu = blueprint.blocks.reduce((sum, b) => sum + (PARTS_CATALOG[b.partId]?.cpu ?? 0), 0);
     const currentPartCount = blueprint.blocks.filter((b) => b.partId === partId).length;
@@ -436,17 +458,17 @@ export class ShipBuilderEditor {
       isWithinGridBounds(-tx, ty, tz) &&
       !occupied.has(blockKey(-tx, ty, tz)) &&
       (!spec.maxPerShip || currentPartCount + 2 <= spec.maxPerShip) &&
-      currentCpu + spec.cpu * 2 <= effectiveMaxCpu;
+      currentCpu + spec.cpu * 2 <= effectiveCap;
 
     const addCount = canMirrorSpot ? 2 : 1;
     if (spec.maxPerShip && currentPartCount + addCount > spec.maxPerShip) {
       return { ok: false, willMirror: false, reason: `Limite de ${spec.maxPerShip}x ${spec.name} atingido.` };
     }
-    if (currentCpu + spec.cpu * addCount > effectiveMaxCpu) {
+    if (currentCpu + spec.cpu * addCount > effectiveCap) {
       return {
         ok: false,
         willMirror: false,
-        reason: `CPU insuficiente (máx. ${effectiveMaxCpu}). Evolua o Leme na Tech Tree!`,
+        reason: `CPU insuficiente (máx. ${effectiveCap}). Evolua o Leme na Tech Tree!`,
       };
     }
     return { ok: true, willMirror: canMirrorSpot };

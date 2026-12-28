@@ -32,6 +32,10 @@ const S = VOXEL_SIZE;
 // Shared immutable unit geometries (zero per-ship geometry duplication -> 60 FPS on mobile!)
 const SHARED_GEOMS = {
   cube: new THREE.BoxGeometry(S * 0.98, S * 0.96, S * 0.98),
+  helmDeck3: new THREE.BoxGeometry(S * 0.98, S * 0.96, S * 2.94),
+  helmTrim3: new THREE.BoxGeometry(S * 1.02, S * 0.16, S * 2.98),
+  helmArmor3: new THREE.BoxGeometry(S * 1.04, S * 0.72, S * 2.96),
+  helmSideRail3: new THREE.BoxGeometry(S * 0.12, S * 0.14, S * 2.86),
   trimBand: new THREE.BoxGeometry(S * 1.02, S * 0.16, S * 1.02),
   armorPlate: new THREE.BoxGeometry(S * 1.03, S * 0.72, S * 1.03),
   rivet: new THREE.BoxGeometry(S * 0.12, S * 0.12, S * 1.08),
@@ -369,14 +373,15 @@ export function buildSingleBlockGroup(
 
   if (spec.isHelm) {
     // =========================================================================
-    // CAPTAIN'S HELM CORE (Starter + Tier 2/3/4 Faction Helms with leaning Captain!)
+    // 3-BLOCK CAPTAIN'S HELM QUARTERDECK (Starter + Tier 2/3/4 Faction Helms with leaning Captain!)
+    // Spans 3 contiguous blocks along local Z: front (+S), center (0), stern (-S)
     // =========================================================================
     const isImperialHelm = partId.startsWith('helm_imperial_');
     const isCursedHelm = partId.startsWith('helm_cursed_');
     const isCorsairHelm = partId.startsWith('helm_corsair_');
     const tier = spec.tier;
 
-    // 1. Helm deck pedestal (armored steel for Imperial, haunted obsidian for Cursed, rich oak for Corsairs/Starter)
+    // 1. 3-block-long Command Quarterdeck Base (oak / ironclad steel / cursed obsidian!)
     const baseMat = getMat(
       `helmBase_${partId}`,
       spec.color,
@@ -386,9 +391,9 @@ export function buildSingleBlockGroup(
       isCursedHelm ? 0.16 : 0,
       partId === 'core_helm'
     );
-    addMesh(SHARED_GEOMS.cube, baseMat, 0, 0, 0);
+    addMesh(SHARED_GEOMS.helmDeck3, baseMat, 0, 0, 0);
     if (isImperialHelm && tier >= 3) {
-      addMesh(SHARED_GEOMS.armorPlate, ironMat, 0, 0, 0);
+      addMesh(SHARED_GEOMS.helmArmor3, ironMat, 0, 0, 0);
     }
     const helmTrim = getMat(
       `helmTrim_${partId}`,
@@ -398,19 +403,22 @@ export function buildSingleBlockGroup(
       isCursedHelm ? spec.accentColor : undefined,
       isCursedHelm ? 0.35 : 0
     );
-    addMesh(SHARED_GEOMS.trimBand, helmTrim, 0, S * 0.42, 0);
+    addMesh(SHARED_GEOMS.helmTrim3, helmTrim, 0, S * 0.42, 0);
 
-    // Tier 3+ quarterdeck side railings framing the captain's command station
-    if (tier >= 3) {
-      addMesh(SHARED_GEOMS.helmPost, isImperialHelm ? ironMat : darkWoodMat, -S * 0.42, S * 0.72, -S * 0.36);
-      addMesh(SHARED_GEOMS.helmPost, isImperialHelm ? ironMat : darkWoodMat, S * 0.42, S * 0.72, -S * 0.36);
-      addMesh(SHARED_GEOMS.helmRail, helmTrim, 0, S * 0.98, -S * 0.38);
+    // Quarterdeck perimeter posts & timber/iron handrails along the 3-block length
+    const railMat = isImperialHelm ? ironMat : darkWoodMat;
+    for (const rz of [-S * 1.32, 0, S * 1.32]) {
+      addMesh(SHARED_GEOMS.helmPost, railMat, -S * 0.43, S * 0.72, rz);
+      addMesh(SHARED_GEOMS.helmPost, railMat, S * 0.43, S * 0.72, rz);
     }
+    addMesh(SHARED_GEOMS.helmSideRail3, helmTrim, -S * 0.43, S * 0.98, 0);
+    addMesh(SHARED_GEOMS.helmSideRail3, helmTrim, S * 0.43, S * 0.98, 0);
+    addMesh(SHARED_GEOMS.helmRail, helmTrim, 0, S * 0.98, -S * 1.34);
 
-    // 2. Forward Helm Binnacle Post + Detailed 8-Spoke Captain's Ship Wheel (at +Z forward)
-    const wheelZ = S * 0.24;
-    const wheelY = S * 1.06;
-    addMesh(SHARED_GEOMS.corePillar, isImperialHelm ? ironMat : darkWoodMat, 0, S * 0.78, S * 0.34);
+    // 2. Forward Helm Binnacle Post + Detailed 8-Spoke Captain's Ship Wheel (centered cleanly in front of Captain)
+    const wheelZ = S * 0.44;
+    const wheelY = S * 1.08;
+    addMesh(SHARED_GEOMS.corePillar, railMat, 0, S * 0.78, S * 0.56);
     const wheelMat = tier >= 2 ? helmTrim : darkWoodMat;
     addMesh(SHARED_GEOMS.wheelRing, wheelMat, 0, wheelY, wheelZ);
     addMesh(SHARED_GEOMS.wheelHub, trimMat, 0, wheelY, wheelZ);
@@ -420,15 +428,16 @@ export function buildSingleBlockGroup(
     addMesh(SHARED_GEOMS.wheelSpoke, wheelMat, 0, wheelY, wheelZ, 0, 0, Math.PI * 0.25);
     addMesh(SHARED_GEOMS.wheelSpoke, wheelMat, 0, wheelY, wheelZ, 0, 0, -Math.PI * 0.25);
 
-    // Compass binnacle / glowing faction crest in front of the wheel (scales up across Tiers 2-4!)
+    // Forward compass pedestal + glowing faction crest at the front cell (+S)
     const crestColor = tier >= 2 ? spec.accentColor : fDef.primaryColor;
     const gemMat = getMat(`helmGem_${partId}`, crestColor, 0.22, 0.2, crestColor, tier >= 3 ? 1.15 : 0.75);
-    const gemScale = 0.78 + tier * 0.16;
-    addMesh(SHARED_GEOMS.coreGem, gemMat, 0, S * 1.38, S * 0.34, 0, 0, 0, gemScale, gemScale, gemScale);
-    if (tier >= 4) {
-      // Apex Tier 4 dual side beacons/braziers flanking the helm!
-      addMesh(SHARED_GEOMS.coreGem, gemMat, -S * 0.42, S * 1.28, -S * 0.36, 0, 0, 0, 0.65, 0.65, 0.65);
-      addMesh(SHARED_GEOMS.coreGem, gemMat, S * 0.42, S * 1.28, -S * 0.36, 0, 0, 0, 0.65, 0.65, 0.65);
+    const gemScale = 0.82 + tier * 0.16;
+    addMesh(SHARED_GEOMS.corePillar, railMat, 0, S * 0.68, S * 1.12, 0, 0, 0, 0.8, 0.7, 0.8);
+    addMesh(SHARED_GEOMS.coreGem, gemMat, 0, S * 1.24, S * 1.12, 0, 0, 0, gemScale, gemScale, gemScale);
+    if (tier >= 3) {
+      // Stern quarterdeck lanterns / braziers on Tier 3+ Helms!
+      addMesh(SHARED_GEOMS.coreGem, gemMat, -S * 0.43, S * 1.26, -S * 1.32, 0, 0, 0, 0.62, 0.62, 0.62);
+      addMesh(SHARED_GEOMS.coreGem, gemMat, S * 0.43, S * 1.26, -S * 1.32, 0, 0, 0, 0.62, 0.62, 0.62);
     }
 
     // 3. CAPTAIN STANDING BEHIND & LEANING FORWARD ONTO THE WHEEL (O Leme vem com o capitão apoiado!)
@@ -452,34 +461,32 @@ export function buildSingleBlockGroup(
     const hatMat = getMat('hatDark', isImperialHelm ? '#0f172a' : '#1c1917', 0.82, 0.08);
     const plumeMat = getMat(`capPlume_${partId}`, tier >= 2 ? spec.accentColor : '#ef4444', 0.65, 0.12);
 
-    // Planted boots/legs standing on deck at -Z behind the wheel
-    addMesh(SHARED_GEOMS.capLeg, pantsMat, -0.11, S * 0.64, -S * 0.24, 0.14, 0, 0);
-    addMesh(SHARED_GEOMS.capLeg, pantsMat, 0.11, S * 0.64, -S * 0.24, 0.14, 0, 0);
-    // Torso leaning forward over the helm wheel (rx = +0.26 tilts shoulders toward +Z wheel!)
-    addMesh(SHARED_GEOMS.capBody, coatMat, 0, S * 0.92, -S * 0.17, 0.26, 0, 0);
-    // Golden/faction sash & shoulder epaulettes for Tier 2+ commanders
+    // Planted boots/legs standing firmly on deck behind the wheel
+    addMesh(SHARED_GEOMS.capLeg, pantsMat, -0.12, S * 0.64, -S * 0.12, 0.16, 0, 0);
+    addMesh(SHARED_GEOMS.capLeg, pantsMat, 0.12, S * 0.64, -S * 0.12, 0.16, 0, 0);
+    // Torso leaning forward over the helm wheel (rx = +0.28 tilts shoulders straight toward +Z wheel!)
+    addMesh(SHARED_GEOMS.capBody, coatMat, 0, S * 0.94, -S * 0.04, 0.28, 0, 0);
     if (tier >= 2) {
-      addMesh(SHARED_GEOMS.capArm, helmTrim, -0.22, S * 1.07, -S * 0.13, 0, 0, 0, 1.15, 0.85, 0.35);
-      addMesh(SHARED_GEOMS.capArm, helmTrim, 0.22, S * 1.07, -S * 0.13, 0, 0, 0, 1.15, 0.85, 0.35);
+      addMesh(SHARED_GEOMS.capArm, helmTrim, -0.22, S * 1.09, 0.0, 0, 0, 0, 1.15, 0.85, 0.35);
+      addMesh(SHARED_GEOMS.capArm, helmTrim, 0.22, S * 1.09, 0.0, 0, 0, 0, 1.15, 0.85, 0.35);
     }
-    // BOTH outstretched arms reaching forward from captain's shoulders straight onto the wheel rim!
-    addMesh(SHARED_GEOMS.capArm, coatMat, -0.24, S * 1.04, S * 0.04, -0.08, -0.18, 0);
-    addMesh(SHARED_GEOMS.capArm, coatMat, 0.24, S * 1.04, S * 0.04, -0.08, 0.18, 0);
+    // BOTH outstretched arms reaching forward gripping the left & right rims of the wheel!
+    addMesh(SHARED_GEOMS.capArm, coatMat, -0.25, S * 1.06, S * 0.2, -0.06, -0.18, 0);
+    addMesh(SHARED_GEOMS.capArm, coatMat, 0.25, S * 1.06, S * 0.2, -0.06, 0.18, 0);
     // Captain head looking forward across the bow
-    addMesh(SHARED_GEOMS.capHead, skinMat, 0, S * 1.24, -S * 0.08, 0.08, 0, 0);
-    // Glowing phantom eyes on Cursed Captains!
+    addMesh(SHARED_GEOMS.capHead, skinMat, 0, S * 1.26, S * 0.04, 0.08, 0, 0);
     if (isCursedHelm) {
       const eyeMat = getMat('cursedEye', '#5eead4', 0.1, 0.1, '#2dd4bf', 1.8);
-      addMesh(SHARED_GEOMS.capEye, eyeMat, -0.06, S * 1.26, -S * 0.08 + 0.14);
-      addMesh(SHARED_GEOMS.capEye, eyeMat, 0.06, S * 1.26, -S * 0.08 + 0.14);
+      addMesh(SHARED_GEOMS.capEye, eyeMat, -0.06, S * 1.28, S * 0.04 + 0.14);
+      addMesh(SHARED_GEOMS.capEye, eyeMat, 0.06, S * 1.28, S * 0.04 + 0.14);
     }
     // Captain Tricorn / Admiral Bicorn hat + feather plume!
-    addMesh(SHARED_GEOMS.capHat, hatMat, 0, S * 1.4, -S * 0.08, 0.06, 0, 0);
-    addMesh(SHARED_GEOMS.capHatCrown, hatMat, 0, S * 1.5, -S * 0.08, 0.06, 0, 0);
+    addMesh(SHARED_GEOMS.capHat, hatMat, 0, S * 1.42, S * 0.04, 0.06, 0, 0);
+    addMesh(SHARED_GEOMS.capHatCrown, hatMat, 0, S * 1.52, S * 0.04, 0.06, 0, 0);
     if (tier >= 2 || isCorsairHelm) {
-      addMesh(SHARED_GEOMS.capPlume, plumeMat, 0.18, S * 1.58, -S * 0.12, -0.25, 0, -0.28);
+      addMesh(SHARED_GEOMS.capPlume, plumeMat, 0.18, S * 1.6, 0.0, -0.25, 0, -0.28);
     }
-    topLocalY = S * 1.85;
+    topLocalY = S * 1.88;
   } else if (partId === 'prow_wood') {
     addMesh(SHARED_GEOMS.prowWedge, woodMat, 0, 0, 0);
     addMesh(SHARED_GEOMS.trimBand, trimMat, 0, S * 0.42, -S * 0.28, 0, 0, 0, 0.72, 0.8, 0.45);
@@ -630,13 +637,14 @@ export function buildSingleBlockGroup(
   return { group, topLocalY, ownMaterials };
 }
 
-/** Builds the complete live 3D modular voxel ship from a list of BlueprintBlocks */
+/** Builds the complete live 3D modular voxel ship from a list of BlueprintBlocks (with visible deck crew!) */
 export function buildModularShipVisual(
   blocks: readonly BlueprintBlock[],
   faction: FactionId,
   flag: ShipFlag,
   shipStyle: ShipStyle = DEFAULT_SHIP_STYLE,
-  compactMobile = false
+  compactMobile = false,
+  activeCrewCount = 2
 ): ModularShipVisualResult {
   const group = new THREE.Group();
   const blockVisuals: ModularBlockVisual[] = [];
@@ -706,6 +714,73 @@ export function buildModularShipVisual(
       group: built.group,
       materials: built.ownMaterials,
     });
+  }
+
+  // Place active mini voxel repair crewmates standing right on open hull deck blocks!
+  if (activeCrewCount > 0 && blockVisuals.length > 0) {
+    const occupiedSet = new Set<string>();
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (PARTS_CATALOG[b.partId]?.isHelm) {
+        occupiedSet.add(`${b.x},${b.y},${b.z}`);
+        if (b.facing === 1 || b.facing === 3) {
+          occupiedSet.add(`${b.x - 1},${b.y},${b.z}`);
+          occupiedSet.add(`${b.x + 1},${b.y},${b.z}`);
+        } else {
+          occupiedSet.add(`${b.x},${b.y},${b.z - 1}`);
+          occupiedSet.add(`${b.x},${b.y},${b.z + 1}`);
+        }
+      } else {
+        occupiedSet.add(`${b.x},${b.y},${b.z}`);
+      }
+    }
+
+    const shirtMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(FACTIONS[faction].primaryColor),
+      roughness: 0.82,
+    });
+    const skinMat = new THREE.MeshStandardMaterial({
+      color: faction === 'cursed' ? 0xa7f3d0 : 0xf1c29b,
+      roughness: 0.84,
+    });
+    const bandanaMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(flag.bg),
+      roughness: 0.82,
+    });
+    disposables.push(shirtMat, skinMat, bandanaMat);
+
+    let placedCrew = 0;
+    for (let i = 0; i < blockVisuals.length && placedCrew < activeCrewCount; i++) {
+      const bv = blockVisuals[i];
+      const spec = PARTS_CATALOG[bv.partId];
+      if (!spec || spec.category !== 'hull') continue;
+      if (occupiedSet.has(`${bv.x},${bv.y + 1},${bv.z}`)) continue;
+
+      const sailor = new THREE.Group();
+      const ox = ((placedCrew % 2) * 2 - 1) * 0.22;
+      const oz = ((placedCrew % 3) - 1) * 0.16;
+      sailor.position.set(ox, S * 0.5, oz);
+      sailor.rotation.y = (placedCrew * 1.7) % (Math.PI * 2);
+
+      const torso = new THREE.Mesh(SHARED_GEOMS.capBody, shirtMat);
+      torso.scale.setScalar(0.74);
+      torso.position.y = 0.22;
+      sailor.add(torso);
+
+      const head = new THREE.Mesh(SHARED_GEOMS.capHead, skinMat);
+      head.scale.setScalar(0.76);
+      head.position.y = 0.48;
+      sailor.add(head);
+
+      const band = new THREE.Mesh(SHARED_GEOMS.capHat, bandanaMat);
+      band.scale.set(0.62, 0.72, 0.72);
+      band.position.y = 0.6;
+      sailor.add(band);
+
+      // Attach sailor directly to their deck block so if that block breaks, they disappear with it!
+      bv.group.add(sailor);
+      placedCrew++;
+    }
   }
 
   const hullEmissiveMaterials: THREE.MeshStandardMaterial[] = Array.from(matCache.values());

@@ -1,10 +1,12 @@
 import {
   canUnlockTechNode,
+  computeCrewStats,
   computeFactionRank,
   FACTION_LIST,
   FACTIONS,
   getFactionPartList,
   getHelmCpuCapacity,
+  isCrewTechPart,
   isHelmPart,
   PARTS_CATALOG,
   SKILL_SHORT_BADGES,
@@ -53,7 +55,8 @@ export interface ShipyardCallbacks {
     captainName: string,
     flag: ShipFlag,
     shipStyle: ShipStyle,
-    blueprint: ShipBlueprint
+    blueprint: ShipBlueprint,
+    unlockedTechs: readonly PartId[]
   ) => void;
   onEditorStateChange: (
     mode: BuilderToolMode,
@@ -65,6 +68,7 @@ export interface ShipyardCallbacks {
   onEditorClick: (clientX: number, clientY: number, forceRemove: boolean) => void;
   onEditorLeave: () => void;
   onOrbitDrag: (deltaRad: number) => void;
+  onZoomWheel: (delta: number) => void;
   onSail: (profile: CaptainProfile) => void;
   onSignOut: () => void;
 }
@@ -125,6 +129,7 @@ export class ShipyardScreen {
   private readonly statSpeed: HTMLSpanElement;
   private readonly statGuns: HTMLSpanElement;
   private readonly statMass: HTMLSpanElement;
+  private readonly statCrew: HTMLSpanElement;
 
   private readonly tabBuildBtn: HTMLButtonElement;
   private readonly tabTechBtn: HTMLButtonElement;
@@ -211,7 +216,7 @@ export class ShipyardScreen {
         </div>
 
         <div class="shipyard-drag-hint">
-          Clique num bloco para encaixar · Botão direito remove · Arraste no mar para girar 360°
+          Clique para encaixar · Botão direito remove · Roda do mouse dá zoom · Arraste para girar 360°
         </div>
       </div>
 
@@ -226,11 +231,12 @@ export class ShipyardScreen {
           </button>
         </div>
 
-        <div class="builder-stats-bar">
+        <div class="builder-stats-bar cols-5">
           <div class="builder-stat"><span class="builder-stat-lbl">HP</span><strong data-el="statHp">1200</strong></div>
-          <div class="builder-stat"><span class="builder-stat-lbl">Vel. Máx</span><strong data-el="statSpeed">18 m/s</strong></div>
-          <div class="builder-stat"><span class="builder-stat-lbl">Canhões</span><strong data-el="statGuns">1E / 1D</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Vel.</span><strong data-el="statSpeed">18 m/s</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Canhões</span><strong data-el="statGuns">1E/1D</strong></div>
           <div class="builder-stat"><span class="builder-stat-lbl">Peso</span><strong data-el="statMass">12t</strong></div>
+          <div class="builder-stat"><span class="builder-stat-lbl">Trip.</span><strong data-el="statCrew">2 (+4/s)</strong></div>
         </div>
 
         <div class="shipyard-tabs-3" role="tablist">
@@ -337,6 +343,7 @@ export class ShipyardScreen {
     this.statSpeed = q('statSpeed');
     this.statGuns = q('statGuns');
     this.statMass = q('statMass');
+    this.statCrew = q('statCrew');
 
     this.tabBuildBtn = q('tabBuildBtn');
     this.tabTechBtn = q('tabTechBtn');
@@ -366,6 +373,16 @@ export class ShipyardScreen {
     this.root.addEventListener('mousedown', (e) => e.stopPropagation());
     this.root.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
     this.dragZone.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Mouse wheel smoothly zooms in/out around the ship inside the 3D Shipyard!
+    this.dragZone.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.visible) return;
+        e.preventDefault();
+        this.callbacks.onZoomWheel(Math.sign(e.deltaY));
+      },
+      { passive: false }
+    );
 
     // Interactive 3D Viewport: hover ghost + short click places/removes + drag orbits 360°!
     this.dragZone.addEventListener('pointerdown', (e) => {
@@ -631,7 +648,7 @@ export class ShipyardScreen {
   private renderPartsPalette(): void {
     if (!this.profile) return;
     const unlocked = new Set<PartId>(this.profile.unlocked_techs[this.faction] ?? []);
-    const factionParts = getFactionPartList(this.faction);
+    const factionParts = getFactionPartList(this.faction).filter((id) => !isCrewTechPart(id));
 
     // Count currently placed pieces per partId + total mounted Helms (max 1 across all helm types!)
     const usedCounts = new Map<PartId, number>();
@@ -672,7 +689,7 @@ export class ShipyardScreen {
           : '';
 
         const statPill = spec.isHelm
-          ? `❤️ ${spec.hp}`
+          ? `❤️ ${spec.hp} · 👥 ${spec.crewCapacity ?? 2}`
           : spec.cannon
             ? `⚔ ${spec.cannon.damage}×${spec.cannon.barrels}`
             : spec.sailArea
@@ -784,7 +801,7 @@ export class ShipyardScreen {
             <span class="tech-node-cpu helm-cpu">⚡${spec.cpuCapacity ?? 145} CPU</span>
           </div>
           <div class="tech-node-name">${spec.name}</div>
-          <div class="tech-helm-skills">${skillLine}</div>
+          <div class="tech-helm-skills">${skillLine} · 👥 ${spec.crewCapacity ?? 2} trip.</div>
           ${costLine}
         `;
 
@@ -820,6 +837,60 @@ export class ShipyardScreen {
 
       helmSec.appendChild(strip);
       this.techTreeContainer.appendChild(helmSec);
+    }
+
+    // Dedicated Crew Roster & Ship Regeneration Section (Lane 4: unlocked according to Captain's Helm!)
+    const crewNodes = fDef.techTree
+      .filter((n) => n.lane === 4)
+      .sort((a, b) => a.tier - b.tier);
+
+    if (crewNodes.length > 0) {
+      const crewSec = document.createElement('div');
+      crewSec.className = 'tech-crew-section';
+      crewSec.innerHTML = `<div class="tech-crew-title">👥 Tripulação & Regeneração (Desbloqueada pelo Leme)</div>`;
+      const strip = document.createElement('div');
+      strip.className = 'tech-helm-strip';
+
+      for (const node of crewNodes) {
+        const spec = PARTS_CATALOG[node.partId];
+        const isUnlocked = unlocked.includes(node.partId);
+        const check = canUnlockTechNode(this.faction, node.partId, unlocked, gold, xp);
+
+        const card = document.createElement('div');
+        card.className = `tech-node-card ${isUnlocked ? 'unlocked' : check.ok ? 'available' : 'locked'}`;
+        card.title = spec.shortDesc;
+
+        const costLine = isUnlocked
+          ? `<span class="tech-node-owned">✓ Ativo no Navio</span>`
+          : `<div class="tech-node-cost">
+               <span class="${gold >= node.unlockGold ? 'ok' : 'miss'}">🪙${node.unlockGold}</span>
+               <span class="${xp >= node.unlockXp ? 'ok' : 'miss'}">⭐${node.unlockXp}</span>
+             </div>`;
+
+        card.innerHTML = `
+          <div class="tech-node-head">
+            <span class="tech-node-icon">${spec.icon} ${spec.crewProvided ?? 2} Trip.</span>
+            <span class="tech-node-cpu">+${spec.regenPerSec ?? 4} HP/s</span>
+          </div>
+          <div class="tech-node-name">${spec.name}</div>
+          <div class="tech-node-desc">${spec.shortDesc}</div>
+          ${costLine}
+        `;
+
+        if (!isUnlocked) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'tech-unlock-btn';
+          btn.disabled = !check.ok || this.busy;
+          btn.textContent = check.ok ? 'Recrutar' : (check.reason ?? 'Bloqueado');
+          btn.addEventListener('click', () => void this.handleUnlockTech(node.partId));
+          card.appendChild(btn);
+        }
+        strip.appendChild(card);
+      }
+
+      crewSec.appendChild(strip);
+      this.techTreeContainer.appendChild(crewSec);
     }
 
     const headers = document.createElement('div');
@@ -916,9 +987,12 @@ export class ShipyardScreen {
         return;
       }
       this.profile = res.profile;
-      this.selectedPart = partId;
-      this.toolMode = 'build';
+      if (!isCrewTechPart(partId)) {
+        this.selectedPart = partId;
+        this.toolMode = 'build';
+      }
       this.syncAll();
+      this.emitPreview();
       this.emitEditorState();
       this.showStatus('success', `${PARTS_CATALOG[partId].icon} ${PARTS_CATALOG[partId].name} desbloqueado!`);
     } finally {
@@ -1068,8 +1142,10 @@ export class ShipyardScreen {
 
     this.statHp.textContent = String(metrics.maxHp);
     this.statSpeed.textContent = `${metrics.maxSpeed.toFixed(1)} m/s`;
-    this.statGuns.textContent = `${metrics.portCannons.length}E / ${metrics.starboardCannons.length}D`;
+    this.statGuns.textContent = `${metrics.portCannons.length}E/${metrics.starboardCannons.length}D`;
     this.statMass.textContent = `${metrics.mass.toFixed(1)}t`;
+    const crewInfo = computeCrewStats(this.profile?.unlocked_techs[this.faction], metrics.helmPartId);
+    this.statCrew.textContent = `${crewInfo.activeCrew} (+${crewInfo.regenPerSec}/s)`;
   }
 
   private syncStylePickers(): void {
@@ -1109,7 +1185,8 @@ export class ShipyardScreen {
 
   private emitPreview(): void {
     if (!this.visible) return;
-    this.callbacks.onPreviewChange(this.captainName, this.flag, this.shipStyle, this.blueprint);
+    const unlocked = this.profile?.unlocked_techs[this.faction] ?? [];
+    this.callbacks.onPreviewChange(this.captainName, this.flag, this.shipStyle, this.blueprint, unlocked);
   }
 
   private emitEditorState(): void {

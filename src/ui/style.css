@@ -2609,6 +2609,16 @@ canvas {
   border: 1px solid rgba(255, 255, 255, 0.09);
 }
 
+.builder-stats-bar.cols-5 {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  padding: 7px 6px;
+}
+
+.builder-stats-bar.cols-5 strong {
+  font-size: 11.5px;
+}
+
 .builder-stat {
   display: flex;
   flex-direction: column;
@@ -2783,6 +2793,24 @@ canvas {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 6px;
+}
+
+.tech-crew-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.tech-crew-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #7dd3fc;
 }
 
 .shipyard-invalid-banner {

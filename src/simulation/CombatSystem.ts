@@ -203,11 +203,11 @@ export class CombatSystem {
   }
 
   private fireCannon(ship: ShipEntity): void {
-    // True Robocraft/Crossout broadside: fires strictly from INTACT cannons mounted on the aimed side!
+    // True Robocraft/Crossout broadside: fires strictly from INTACT cannons!
+    // If 1 cannon survives on the ship, fires ONLY that 1 cannon (never fake ghost guns, and never fails while any weapon remains!).
     let side = ship.aimSide;
     let activeGuns = ship.getCannonsForSide(side);
-    // On mobile auto-aim (or if active side was shot off while opposite side still has guns), flip seamlessly
-    if (activeGuns.length === 0 && ship.aimOverrideYaw !== null) {
+    if (activeGuns.length === 0) {
       const otherSide: -1 | 1 = side === 1 ? -1 : 1;
       const otherGuns = ship.getCannonsForSide(otherSide);
       if (otherGuns.length > 0) {
@@ -223,16 +223,14 @@ export class CombatSystem {
     const sinY = Math.sin(ship.yaw);
     const cosY = Math.cos(ship.yaw);
 
-    // Fire up to 3 cannons per ripple shot (cycling through mounted guns smoothly when a dreadnought mounts 4+ per side!)
-    const salvoCap = Math.max(1, ship.stats.shotsPerSalvo);
-    const shotIndex = salvoCap - ship.ammoInSalvo;
-    const gunsPerVolley = Math.min(activeGuns.length, activeGuns.length <= 3 ? activeGuns.length : Math.ceil(activeGuns.length * 0.65));
+    // Fire strictly the intact cannons mounted on this side (if only 1 remains, fires strictly 1!)
+    const gunsPerVolley = activeGuns.length;
 
     let firedAny = false;
     let totalBarrels = 0;
 
     for (let g = 0; g < gunsPerVolley; g++) {
-      const gun = activeGuns[(shotIndex + g) % activeGuns.length];
+      const gun = activeGuns[g];
       const barrels = gun.spec.barrels;
       const speed = gun.spec.projectileSpeed;
       const flightTime = gun.spec.range / speed;
