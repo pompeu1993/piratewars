@@ -13,7 +13,15 @@ import {
 } from '../core/ShipBlueprint';
 import { facingToYaw } from './ModularShipBuilder';
 
-export type BuilderToolMode = 'build' | 'remove';
+export type BuilderToolMode = 'build' | 'select' | 'move' | 'remove';
+
+export interface SelectedBlockRef {
+  x: number;
+  y: number;
+  z: number;
+  partId: PartId;
+  facing: BlockFacing;
+}
 
 export interface BuilderHoverResult {
   valid: boolean;
@@ -22,6 +30,8 @@ export interface BuilderHoverResult {
   targetY: number;
   targetZ: number;
   mirrorX: number | null;
+  partId?: PartId;
+  facing?: BlockFacing;
   reason?: string;
 }
 
@@ -30,20 +40,30 @@ const S = VOXEL_SIZE;
 /**
  * Interactive 3D Robocraft / Crossout Voxel Ship Builder overlay inside the Shipyard scene!
  * - Renders subtle 3D build-envelope grid + Bow (+Z) indicator around the floating ship
- * - Raycasts mouse/touch directly onto ship block faces for exact 1-click snapping & removal
- * - Supports Mirror Symmetry X (dual synchronized ghosts!) and directional rotation
+ * - Supports Build (snap & mirror), Select (inspect, rotate in place, or grab & relocate), and Remove modes
+ * - Renders live directional orientation arrows on every preview & selected block so rotation is unmistakable
  */
 export class ShipBuilderEditor {
   private readonly root = new THREE.Group();
   private readonly gridGroup = new THREE.Group();
+
+  // Primary + Mirrored 3D Ghost placement/hover/removal boxes with directional arrows
   private readonly ghostPrimary: THREE.Group;
   private readonly ghostMirror: THREE.Group;
+  private readonly ghostPrimaryBox: THREE.Mesh;
   private readonly ghostPrimaryMat: THREE.MeshBasicMaterial;
   private readonly ghostMirrorMat: THREE.MeshBasicMaterial;
   private readonly ghostPrimaryWire: THREE.LineSegments;
   private readonly ghostMirrorWire: THREE.LineSegments;
   private readonly arrowPrimary: THREE.Mesh;
   private readonly arrowMirror: THREE.Mesh;
+
+  // Persistent golden 3D frame highlighting the currently SELECTED block (and origin during Move!)
+  private readonly selectionGroup: THREE.Group;
+  private readonly selectionBox: THREE.Mesh;
+  private readonly selectionMat: THREE.MeshBasicMaterial;
+  private readonly selectionWire: THREE.LineSegments;
+  private readonly selectionArrow: THREE.Mesh;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -58,6 +78,7 @@ export class ShipBuilderEditor {
   private selectedPart: PartId = 'hull_wood';
   private facing: BlockFacing = 0;
   private mirrorX = true;
+  private selectedBlock: SelectedBlockRef | null = null;
 
   constructor(scene: THREE.Scene) {
     this.root.visible = false;
@@ -116,10 +137,10 @@ export class ShipBuilderEditor {
 
     this.root.add(this.gridGroup);
 
-    // 2. Primary + Mirrored 3D Ghost placement/removal boxes with directional arrows
+    // 2. Primary + Mirrored 3D Ghost placement/removal boxes with directional orientation arrows
     const boxGeom = new THREE.BoxGeometry(S * 1.02, S * 1.02, S * 1.02);
     const wireGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(S * 1.06, S * 1.06, S * 1.06));
-    const dirCone = new THREE.ConeGeometry(S * 0.22, S * 0.58, 4);
+    const dirCone = new THREE.ConeGeometry(S * 0.22, S * 0.56, 4);
     dirCone.rotateX(Math.PI / 2);
 
     this.ghostPrimaryMat = new THREE.MeshBasicMaterial({
@@ -136,7 +157,8 @@ export class ShipBuilderEditor {
     });
 
     this.ghostPrimary = new THREE.Group();
-    this.ghostPrimary.add(new THREE.Mesh(boxGeom, this.ghostPrimaryMat));
+    this.ghostPrimaryBox = new THREE.Mesh(boxGeom, this.ghostPrimaryMat);
+    this.ghostPrimary.add(this.ghostPrimaryBox);
     this.ghostPrimaryWire = new THREE.LineSegments(
       wireGeom,
       new THREE.LineBasicMaterial({ color: 0x6ee7b7, transparent: true, opacity: 0.95 })
@@ -144,9 +166,9 @@ export class ShipBuilderEditor {
     this.ghostPrimary.add(this.ghostPrimaryWire);
     this.arrowPrimary = new THREE.Mesh(
       dirCone,
-      new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.92 })
+      new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.95 })
     );
-    this.arrowPrimary.position.set(0, 0, S * 0.72);
+    this.arrowPrimary.position.set(0, 0, S * 0.78);
     this.ghostPrimary.add(this.arrowPrimary);
     this.ghostPrimary.visible = false;
     this.root.add(this.ghostPrimary);
@@ -160,12 +182,36 @@ export class ShipBuilderEditor {
     this.ghostMirror.add(this.ghostMirrorWire);
     this.arrowMirror = new THREE.Mesh(
       dirCone,
-      new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.85 })
+      new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.88 })
     );
-    this.arrowMirror.position.set(0, 0, S * 0.72);
+    this.arrowMirror.position.set(0, 0, S * 0.78);
     this.ghostMirror.add(this.arrowMirror);
     this.ghostMirror.visible = false;
     this.root.add(this.ghostMirror);
+
+    // 3. Persistent golden 3D selection highlight frame (tracks the currently selected block!)
+    this.selectionGroup = new THREE.Group();
+    this.selectionMat = new THREE.MeshBasicMaterial({
+      color: 0xffd54f,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    this.selectionBox = new THREE.Mesh(boxGeom, this.selectionMat);
+    this.selectionGroup.add(this.selectionBox);
+    this.selectionWire = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(S * 1.1, S * 1.1, S * 1.1)),
+      new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 1.0 })
+    );
+    this.selectionGroup.add(this.selectionWire);
+    this.selectionArrow = new THREE.Mesh(
+      dirCone,
+      new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.98 })
+    );
+    this.selectionArrow.position.set(0, 0, S * 0.82);
+    this.selectionGroup.add(this.selectionArrow);
+    this.selectionGroup.visible = false;
+    this.root.add(this.selectionGroup);
 
     scene.add(this.root);
   }
@@ -176,14 +222,47 @@ export class ShipBuilderEditor {
     if (!active) {
       this.ghostPrimary.visible = false;
       this.ghostMirror.visible = false;
+      this.selectionGroup.visible = false;
+    } else {
+      this.refreshSelectionVisual();
     }
   }
 
-  setState(mode: BuilderToolMode, partId: PartId, facing: BlockFacing, mirrorX: boolean): void {
+  setState(
+    mode: BuilderToolMode,
+    partId: PartId,
+    facing: BlockFacing,
+    mirrorX: boolean,
+    selectedBlock: SelectedBlockRef | null = null
+  ): void {
     this.mode = mode;
     this.selectedPart = partId;
     this.facing = facing;
     this.mirrorX = mirrorX;
+    this.selectedBlock = selectedBlock ? { ...selectedBlock } : null;
+    this.refreshSelectionVisual();
+  }
+
+  /** Updates the persistent golden selection cage around the selected block (dimmed amber when actively moving it) */
+  private refreshSelectionVisual(): void {
+    if (!this.active || !this.selectedBlock) {
+      this.selectionGroup.visible = false;
+      return;
+    }
+    const sel = this.selectedBlock;
+    const isHelm = isHelmPart(sel.partId);
+    const isMoving = this.mode === 'move';
+    this.selectionGroup.position.set(sel.x * S, (sel.y + 0.5) * S, sel.z * S);
+    this.selectionGroup.rotation.set(0, facingToYaw(sel.facing), 0);
+    this.selectionBox.scale.set(1, 1, isHelm ? 3 : 1);
+    this.selectionWire.scale.set(1, 1, isHelm ? 3 : 1);
+    this.selectionArrow.position.set(0, 0, isHelm ? S * 1.85 : S * 0.84);
+    this.selectionArrow.visible = !isMoving;
+    this.selectionMat.color.setHex(isMoving ? 0xf59e0b : 0xffd54f);
+    this.selectionMat.opacity = isMoving ? 0.14 : 0.25;
+    (this.selectionWire.material as THREE.LineBasicMaterial).color.setHex(isMoving ? 0xfbbf24 : 0xffe066);
+    (this.selectionWire.material as THREE.LineBasicMaterial).opacity = isMoving ? 0.6 : 1.0;
+    this.selectionGroup.visible = true;
   }
 
   /** Syncs the editor coordinate frame seamlessly with the live floating showcase ship! */
@@ -197,6 +276,12 @@ export class ShipBuilderEditor {
   hideGhost(): void {
     this.ghostPrimary.visible = false;
     this.ghostMirror.visible = false;
+  }
+
+  private setPrimaryGhostFootprint(isHelm: boolean): void {
+    this.ghostPrimaryBox.scale.set(1, 1, isHelm ? 3 : 1);
+    this.ghostPrimaryWire.scale.set(1, 1, isHelm ? 3 : 1);
+    this.arrowPrimary.position.set(0, 0, isHelm ? S * 1.82 : S * 0.78);
   }
 
   /** Raycasts screen pointer onto the live 3D showcase ship blocks and updates ghost preview */
@@ -226,12 +311,149 @@ export class ShipBuilderEditor {
     this.raycaster.setFromCamera(this.ndc, camera);
 
     const activeMode: BuilderToolMode = forceRemove ? 'remove' : this.mode;
-    const spec = PARTS_CATALOG[this.selectedPart];
+    const rawHits =
+      pickMeshes.length > 0 ? this.raycaster.intersectObjects(pickMeshes as THREE.Object3D[], false) : [];
 
-    const hits = pickMeshes.length > 0 ? this.raycaster.intersectObjects(pickMeshes as THREE.Object3D[], false) : [];
+    // In MOVE mode, ignore rays hitting the block currently being relocated so you can place right through/beside it!
+    const hits =
+      activeMode === 'move' && this.selectedBlock
+        ? rawHits.filter((h) => {
+            const g = h.object.userData.blockGrid as { x: number; y: number; z: number } | undefined;
+            if (!g) return false;
+            return !(
+              g.x === this.selectedBlock!.x &&
+              g.y === this.selectedBlock!.y &&
+              g.z === this.selectedBlock!.z
+            );
+          })
+        : rawHits;
+
+    // ---------------------------------------------------------
+    // MODE: SELECT (hover any existing block to pick it!)
+    // ---------------------------------------------------------
+    if (activeMode === 'select') {
+      if (hits.length === 0) {
+        this.hideGhost();
+        return null;
+      }
+      const grid = hits[0].object.userData.blockGrid as
+        | { x: number; y: number; z: number; partId: PartId }
+        | undefined;
+      if (!grid) {
+        this.hideGhost();
+        return null;
+      }
+      const blk = blueprint.blocks.find((b) => b.x === grid.x && b.y === grid.y && b.z === grid.z);
+      if (!blk) {
+        this.hideGhost();
+        return null;
+      }
+      const isHelm = isHelmPart(blk.partId);
+      this.ghostPrimary.position.set(blk.x * S, (blk.y + 0.5) * S, blk.z * S);
+      this.ghostPrimary.rotation.set(0, facingToYaw(blk.facing), 0);
+      this.setPrimaryGhostFootprint(isHelm);
+      this.ghostPrimaryMat.color.setHex(0x38bdf8);
+      (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(0x7dd3fc);
+      this.arrowPrimary.visible = true;
+      this.ghostPrimary.visible = true;
+      this.ghostMirror.visible = false;
+      return {
+        valid: true,
+        mode: 'select',
+        targetX: blk.x,
+        targetY: blk.y,
+        targetZ: blk.z,
+        mirrorX: null,
+        partId: blk.partId,
+        facing: blk.facing,
+      };
+    }
+
+    // ---------------------------------------------------------
+    // MODE: MOVE (relocate the currently selected block anywhere!)
+    // ---------------------------------------------------------
+    if (activeMode === 'move') {
+      if (!this.selectedBlock) {
+        this.hideGhost();
+        return null;
+      }
+      const sel = this.selectedBlock;
+      const moveFacing = this.facing;
+      const isHelm = isHelmPart(sel.partId);
+
+      let tx = 0;
+      let ty = 0;
+      let tz = 0;
+      let hasTarget = false;
+
+      if (hits.length > 0) {
+        const hit = hits[0];
+        const grid = hit.object.userData.blockGrid as { x: number; y: number; z: number } | undefined;
+        if (grid) {
+          const { nx, ny, nz } = this.computeLocalFaceStep(hit, shipHullPivot);
+          tx = grid.x + nx;
+          ty = grid.y + ny;
+          tz = grid.z + nz;
+          hasTarget = true;
+        }
+      } else if (this.raycaster.ray.intersectPlane(this.floorPlane, this.floorHit)) {
+        shipHullPivot.updateMatrixWorld(true);
+        this.invShipMat.copy(shipHullPivot.matrixWorld).invert();
+        const localPt = this.floorHit.clone().applyMatrix4(this.invShipMat);
+        const gx = Math.round(localPt.x / S);
+        const gz = Math.round(localPt.z / S);
+        if (isWithinGridBounds(gx, 0, gz)) {
+          tx = gx;
+          ty = 0;
+          tz = gz;
+          hasTarget = true;
+        }
+      }
+
+      if (!hasTarget) {
+        this.hideGhost();
+        return null;
+      }
+
+      const check = this.validateMove(blueprint, sel, tx, ty, tz, moveFacing);
+      this.ghostPrimary.position.set(tx * S, (ty + 0.5) * S, tz * S);
+      this.ghostPrimary.rotation.set(0, facingToYaw(moveFacing), 0);
+      this.setPrimaryGhostFootprint(isHelm);
+      this.ghostPrimaryMat.color.setHex(check.ok ? 0x34d399 : 0xff4455);
+      (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(check.ok ? 0x6ee7b7 : 0xff7788);
+      this.arrowPrimary.visible = true;
+      this.ghostPrimary.visible = true;
+
+      if (check.willMirrorMove) {
+        this.ghostMirror.position.set(-tx * S, (ty + 0.5) * S, tz * S);
+        this.ghostMirror.rotation.set(0, facingToYaw(mirrorFacingX(moveFacing)), 0);
+        this.ghostMirror.scale.set(1, 1, 1);
+        this.ghostMirrorMat.color.setHex(check.ok ? 0x38bdf8 : 0xff4455);
+        (this.ghostMirrorWire.material as THREE.LineBasicMaterial).color.setHex(check.ok ? 0x7dd3fc : 0xff7788);
+        this.arrowMirror.visible = true;
+        this.ghostMirror.visible = true;
+      } else {
+        this.ghostMirror.visible = false;
+      }
+
+      return {
+        valid: check.ok,
+        mode: 'move',
+        targetX: tx,
+        targetY: ty,
+        targetZ: tz,
+        mirrorX: check.willMirrorMove ? -tx : null,
+        partId: sel.partId,
+        facing: moveFacing,
+        reason: check.reason,
+      };
+    }
+
+    // ---------------------------------------------------------
+    // MODE: BUILD (empty dock floor fallback)
+    // ---------------------------------------------------------
     if (hits.length === 0) {
-      // Fallback: when building on an empty dock (0 blocks left), allow snapping onto the y=0 build grid!
-      if (activeMode === 'build' && blueprint.blocks.length === 0) {
+      if (activeMode === 'build') {
         if (this.raycaster.ray.intersectPlane(this.floorPlane, this.floorHit)) {
           shipHullPivot.updateMatrixWorld(true);
           this.invShipMat.copy(shipHullPivot.matrixWorld).invert();
@@ -240,23 +462,39 @@ export class ShipBuilderEditor {
           const gz = Math.round(localPt.z / S);
           if (isWithinGridBounds(gx, 0, gz)) {
             const validation = this.validatePlacement(blueprint, gx, 0, gz, this.selectedPart, this.facing, maxCpu);
-            const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, gx);
             const isHelmSel = isHelmPart(this.selectedPart);
             this.ghostPrimary.position.set(gx * S, 0.5 * S, gz * S);
-            this.ghostPrimary.rotation.set(0, facingToYaw(autoFacing), 0);
-            this.ghostPrimary.scale.set(1, 1, isHelmSel ? 3 : 1);
+            this.ghostPrimary.rotation.set(0, facingToYaw(this.facing), 0);
+            this.setPrimaryGhostFootprint(isHelmSel);
             this.ghostPrimaryMat.color.setHex(validation.ok ? 0x34d399 : 0xff4455);
-            (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x6ee7b7 : 0xff7788);
-            this.arrowPrimary.visible = Boolean(spec.directional);
+            (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(
+              validation.ok ? 0x6ee7b7 : 0xff7788
+            );
+            this.arrowPrimary.visible = true;
             this.ghostPrimary.visible = true;
-            this.ghostMirror.visible = false;
+
+            const hasMirror = this.mirrorX && !isHelmSel && gx !== 0 && validation.willMirror;
+            if (hasMirror) {
+              this.ghostMirror.position.set(-gx * S, 0.5 * S, gz * S);
+              this.ghostMirror.rotation.set(0, facingToYaw(mirrorFacingX(this.facing)), 0);
+              this.ghostMirror.scale.set(1, 1, 1);
+              this.ghostMirrorMat.color.setHex(validation.ok ? 0x38bdf8 : 0xff4455);
+              (this.ghostMirrorWire.material as THREE.LineBasicMaterial).color.setHex(
+                validation.ok ? 0x7dd3fc : 0xff7788
+              );
+              this.arrowMirror.visible = true;
+              this.ghostMirror.visible = true;
+            } else {
+              this.ghostMirror.visible = false;
+            }
+
             return {
               valid: validation.ok,
               mode: 'build',
               targetX: gx,
               targetY: 0,
               targetZ: gz,
-              mirrorX: null,
+              mirrorX: hasMirror ? -gx : null,
               reason: validation.reason,
             };
           }
@@ -273,8 +511,10 @@ export class ShipBuilderEditor {
       return null;
     }
 
+    // ---------------------------------------------------------
+    // MODE: REMOVE
+    // ---------------------------------------------------------
     if (activeMode === 'remove') {
-      // Captain's Helm CAN now be removed so players can relocate or swap to a higher-tier Faction Helm!
       const removingHelm = isHelmPart(grid.partId);
       const helmBlock = removingHelm
         ? blueprint.blocks.find((b) => b.x === grid.x && b.y === grid.y && b.z === grid.z)
@@ -283,7 +523,7 @@ export class ShipBuilderEditor {
 
       this.ghostPrimary.position.set(grid.x * S, (grid.y + 0.5) * S, grid.z * S);
       this.ghostPrimary.rotation.set(0, helmBlock ? facingToYaw(helmBlock.facing) : 0, 0);
-      this.ghostPrimary.scale.set(1, 1, removingHelm ? 3 : 1);
+      this.setPrimaryGhostFootprint(removingHelm);
       this.ghostPrimaryMat.color.setHex(0xff4455);
       (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(0xff7788);
       this.arrowPrimary.visible = false;
@@ -316,60 +556,34 @@ export class ShipBuilderEditor {
       };
     }
 
-    // Build mode: compute snapped adjacent voxel cell along clicked face normal in ship-local space!
-    let nx = 0;
-    let ny = 1;
-    let nz = 0;
-    if (hit.face) {
-      shipHullPivot.updateMatrixWorld(true);
-      this.invShipMat.copy(shipHullPivot.matrixWorld).invert();
-      const worldNorm = hit.face.normal
-        .clone()
-        .applyMatrix3(this.normalMat.getNormalMatrix(hit.object.matrixWorld))
-        .normalize();
-      this.localNormal.copy(worldNorm).transformDirection(this.invShipMat).normalize();
-      const ax = Math.abs(this.localNormal.x);
-      const ay = Math.abs(this.localNormal.y);
-      const az = Math.abs(this.localNormal.z);
-      if (ax >= ay && ax >= az) {
-        nx = Math.sign(this.localNormal.x) || 1;
-        ny = 0;
-        nz = 0;
-      } else if (ay >= ax && ay >= az) {
-        nx = 0;
-        ny = Math.sign(this.localNormal.y) || 1;
-        nz = 0;
-      } else {
-        nx = 0;
-        ny = 0;
-        nz = Math.sign(this.localNormal.z) || 1;
-      }
-    }
-
+    // ---------------------------------------------------------
+    // MODE: BUILD (snap onto clicked block face using exact player-chosen rotation!)
+    // ---------------------------------------------------------
+    const { nx, ny, nz } = this.computeLocalFaceStep(hit, shipHullPivot);
     const tx = grid.x + nx;
     const ty = grid.y + ny;
     const tz = grid.z + nz;
 
-    const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, tx);
-    const validation = this.validatePlacement(blueprint, tx, ty, tz, this.selectedPart, autoFacing, maxCpu);
+    const placeFacing = this.facing;
+    const validation = this.validatePlacement(blueprint, tx, ty, tz, this.selectedPart, placeFacing, maxCpu);
     const isHelmSel = isHelmPart(this.selectedPart);
 
     this.ghostPrimary.position.set(tx * S, (ty + 0.5) * S, tz * S);
-    this.ghostPrimary.rotation.set(0, facingToYaw(autoFacing), 0);
-    this.ghostPrimary.scale.set(1, 1, isHelmSel ? 3 : 1);
+    this.ghostPrimary.rotation.set(0, facingToYaw(placeFacing), 0);
+    this.setPrimaryGhostFootprint(isHelmSel);
     this.ghostPrimaryMat.color.setHex(validation.ok ? 0x34d399 : 0xff4455);
     (this.ghostPrimaryWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x6ee7b7 : 0xff7788);
-    this.arrowPrimary.visible = Boolean(spec.directional);
+    this.arrowPrimary.visible = true;
     this.ghostPrimary.visible = true;
 
     const hasMirror = this.mirrorX && !isHelmSel && tx !== 0 && validation.willMirror;
     if (hasMirror) {
       this.ghostMirror.position.set(-tx * S, (ty + 0.5) * S, tz * S);
-      this.ghostMirror.rotation.set(0, facingToYaw(mirrorFacingX(autoFacing)), 0);
+      this.ghostMirror.rotation.set(0, facingToYaw(mirrorFacingX(placeFacing)), 0);
       this.ghostMirror.scale.set(1, 1, 1);
       this.ghostMirrorMat.color.setHex(validation.ok ? 0x38bdf8 : 0xff4455);
       (this.ghostMirrorWire.material as THREE.LineBasicMaterial).color.setHex(validation.ok ? 0x7dd3fc : 0xff7788);
-      this.arrowMirror.visible = Boolean(spec.directional);
+      this.arrowMirror.visible = true;
       this.ghostMirror.visible = true;
     } else {
       this.ghostMirror.visible = false;
@@ -386,13 +600,211 @@ export class ShipBuilderEditor {
     };
   }
 
-  /** Smart cannon facing helper: cannons default to pointing outward off whichever flank you place them on! */
-  resolveAutoFacing(partId: PartId, userFacing: BlockFacing, tx: number): BlockFacing {
-    const spec = PARTS_CATALOG[partId];
-    if (spec.cannon && (userFacing === 0 || userFacing === 2) && tx !== 0) {
-      return tx > 0 ? 1 : 3;
+  private computeLocalFaceStep(
+    hit: THREE.Intersection,
+    shipHullPivot: THREE.Object3D
+  ): { nx: number; ny: number; nz: number } {
+    if (!hit.face) return { nx: 0, ny: 1, nz: 0 };
+    shipHullPivot.updateMatrixWorld(true);
+    this.invShipMat.copy(shipHullPivot.matrixWorld).invert();
+    const worldNorm = hit.face.normal
+      .clone()
+      .applyMatrix3(this.normalMat.getNormalMatrix(hit.object.matrixWorld))
+      .normalize();
+    this.localNormal.copy(worldNorm).transformDirection(this.invShipMat).normalize();
+    const ax = Math.abs(this.localNormal.x);
+    const ay = Math.abs(this.localNormal.y);
+    const az = Math.abs(this.localNormal.z);
+    if (ax >= ay && ax >= az) {
+      return { nx: Math.sign(this.localNormal.x) || 1, ny: 0, nz: 0 };
     }
-    return userFacing;
+    if (ay >= ax && ay >= az) {
+      return { nx: 0, ny: Math.sign(this.localNormal.y) || 1, nz: 0 };
+    }
+    return { nx: 0, ny: 0, nz: Math.sign(this.localNormal.z) || 1 };
+  }
+
+  /** Finds a symmetric mirror twin block at (-x, y, z) of the same partId (never for Helms or centerline blocks) */
+  private findMirrorTwinIndex(blueprint: ShipBlueprint, sel: SelectedBlockRef): number {
+    if (!this.mirrorX || sel.x === 0 || isHelmPart(sel.partId)) return -1;
+    return blueprint.blocks.findIndex(
+      (b) => b.x === -sel.x && b.y === sel.y && b.z === sel.z && b.partId === sel.partId
+    );
+  }
+
+  private validateMove(
+    blueprint: ShipBlueprint,
+    sel: SelectedBlockRef,
+    tx: number,
+    ty: number,
+    tz: number,
+    newFacing: BlockFacing
+  ): { ok: boolean; willMirrorMove: boolean; reason?: string } {
+    const neededCells = getBlockOccupiedCells(tx, ty, tz, sel.partId, newFacing);
+    for (const c of neededCells) {
+      if (!isWithinGridBounds(c.x, c.y, c.z)) {
+        return { ok: false, willMirrorMove: false, reason: 'Fora dos limites do estaleiro.' };
+      }
+    }
+
+    const selIdx = blueprint.blocks.findIndex((b) => b.x === sel.x && b.y === sel.y && b.z === sel.z);
+    if (selIdx < 0) {
+      return { ok: false, willMirrorMove: false, reason: 'Bloco selecionado não encontrado.' };
+    }
+    const twinIdx = this.findMirrorTwinIndex(blueprint, sel);
+
+    // Occupancy of all OTHER blocks (excluding the block being moved & its mirror twin if mirroring)
+    const occupied = new Set<string>();
+    for (let i = 0; i < blueprint.blocks.length; i++) {
+      if (i === selIdx || i === twinIdx) continue;
+      const b = blueprint.blocks[i];
+      for (const c of getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing)) {
+        occupied.add(blockKey(c.x, c.y, c.z));
+      }
+    }
+
+    for (const c of neededCells) {
+      if (occupied.has(blockKey(c.x, c.y, c.z))) {
+        return { ok: false, willMirrorMove: false, reason: 'Espaço já ocupado por outro bloco.' };
+      }
+    }
+
+    const canMirrorMove =
+      twinIdx >= 0 &&
+      !isHelmPart(sel.partId) &&
+      tx !== 0 &&
+      isWithinGridBounds(-tx, ty, tz) &&
+      !occupied.has(blockKey(-tx, ty, tz));
+
+    return { ok: true, willMirrorMove: canMirrorMove };
+  }
+
+  /** Rotates an already-selected block in place (+1 = 90° clockwise, -1 = 90° counter-clockwise) */
+  rotateSelectedBlock(
+    blueprint: ShipBlueprint,
+    sel: SelectedBlockRef,
+    dir: 1 | -1 = 1
+  ): { ok: boolean; nextBlueprint: ShipBlueprint; nextSelected: SelectedBlockRef | null; message?: string } {
+    const selIdx = blueprint.blocks.findIndex((b) => b.x === sel.x && b.y === sel.y && b.z === sel.z);
+    if (selIdx < 0) {
+      return { ok: false, nextBlueprint: blueprint, nextSelected: null, message: 'Bloco selecionado não encontrado.' };
+    }
+
+    const current = blueprint.blocks[selIdx];
+    const candidateFacings: BlockFacing[] = [
+      (((current.facing + dir) % 4 + 4) % 4) as BlockFacing,
+      (((current.facing + 2) % 4 + 4) % 4) as BlockFacing,
+    ];
+
+    // Build occupancy of all OTHER blocks
+    const occupied = new Set<string>();
+    for (let i = 0; i < blueprint.blocks.length; i++) {
+      if (i === selIdx) continue;
+      const b = blueprint.blocks[i];
+      for (const c of getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing)) {
+        occupied.add(blockKey(c.x, c.y, c.z));
+      }
+    }
+
+    let chosenFacing: BlockFacing | null = null;
+    for (const f of candidateFacings) {
+      const cells = getBlockOccupiedCells(current.x, current.y, current.z, current.partId, f);
+      const fits = cells.every((c) => isWithinGridBounds(c.x, c.y, c.z) && !occupied.has(blockKey(c.x, c.y, c.z)));
+      if (fits) {
+        chosenFacing = f;
+        break;
+      }
+    }
+
+    if (chosenFacing === null) {
+      return {
+        ok: false,
+        nextBlueprint: blueprint,
+        nextSelected: sel,
+        message: 'Sem espaço para girar este bloco aqui — mova-o ou libere espaço ao redor.',
+      };
+    }
+
+    const twinIdx = this.findMirrorTwinIndex(blueprint, sel);
+    const nextBlocks = blueprint.blocks.map((b, idx) => {
+      if (idx === selIdx) return { ...b, facing: chosenFacing! };
+      if (idx === twinIdx) return { ...b, facing: mirrorFacingX(chosenFacing!) };
+      return { ...b };
+    });
+
+    const nextSelected: SelectedBlockRef = {
+      x: current.x,
+      y: current.y,
+      z: current.z,
+      partId: current.partId,
+      facing: chosenFacing,
+    };
+
+    return {
+      ok: true,
+      nextBlueprint: { faction: blueprint.faction, blocks: nextBlocks },
+      nextSelected,
+    };
+  }
+
+  /** Moves the selected block cleanly to a new grid position & facing (without altering CPU or limits) */
+  moveSelectedBlock(
+    blueprint: ShipBlueprint,
+    sel: SelectedBlockRef,
+    tx: number,
+    ty: number,
+    tz: number,
+    newFacing: BlockFacing
+  ): { ok: boolean; nextBlueprint: ShipBlueprint; nextSelected: SelectedBlockRef | null; message?: string } {
+    const check = this.validateMove(blueprint, sel, tx, ty, tz, newFacing);
+    if (!check.ok) {
+      return { ok: false, nextBlueprint: blueprint, nextSelected: sel, message: check.reason };
+    }
+
+    const selIdx = blueprint.blocks.findIndex((b) => b.x === sel.x && b.y === sel.y && b.z === sel.z);
+    if (selIdx < 0) {
+      return { ok: false, nextBlueprint: blueprint, nextSelected: null, message: 'Bloco selecionado não encontrado.' };
+    }
+    const twinIdx = this.findMirrorTwinIndex(blueprint, sel);
+
+    const nextBlocks = blueprint.blocks.map((b, idx) => {
+      if (idx === selIdx) {
+        return { ...b, x: tx, y: ty, z: tz, facing: newFacing };
+      }
+      if (check.willMirrorMove && idx === twinIdx) {
+        return { ...b, x: -tx, y: ty, z: tz, facing: mirrorFacingX(newFacing) };
+      }
+      return { ...b };
+    });
+
+    const nextSelected: SelectedBlockRef = {
+      x: tx,
+      y: ty,
+      z: tz,
+      partId: sel.partId,
+      facing: newFacing,
+    };
+
+    return {
+      ok: true,
+      nextBlueprint: { faction: blueprint.faction, blocks: nextBlocks },
+      nextSelected,
+    };
+  }
+
+  /** Removes the currently selected block (and its symmetric twin when Mirror X is active) */
+  removeSelectedBlock(
+    blueprint: ShipBlueprint,
+    sel: SelectedBlockRef
+  ): { ok: boolean; nextBlueprint: ShipBlueprint } {
+    const selIdx = blueprint.blocks.findIndex((b) => b.x === sel.x && b.y === sel.y && b.z === sel.z);
+    if (selIdx < 0) return { ok: false, nextBlueprint: blueprint };
+    const twinIdx = this.findMirrorTwinIndex(blueprint, sel);
+    const remaining = blueprint.blocks.filter((_, idx) => idx !== selIdx && idx !== twinIdx);
+    return {
+      ok: true,
+      nextBlueprint: { faction: blueprint.faction, blocks: remaining },
+    };
   }
 
   private validatePlacement(
@@ -438,7 +850,7 @@ export class ShipBuilderEditor {
         return {
           ok: false,
           willMirror: false,
-          reason: 'Cada navio só pode ter 1 Leme! Remova o Leme atual para reposicionar ou trocar.',
+          reason: 'Cada navio só pode ter 1 Leme! Use Selecionar para mover/girar ou remova o Leme atual.',
         };
       }
       return { ok: true, willMirror: false };
@@ -474,14 +886,61 @@ export class ShipBuilderEditor {
     return { ok: true, willMirror: canMirrorSpot };
   }
 
-  /** Applies a validated click/tap edit onto a cloned ShipBlueprint (supports moving/swapping the Helm freely!) */
+  /** Applies a validated click/tap edit onto a cloned ShipBlueprint (build, select, move, or remove!) */
   applyAction(
     blueprint: ShipBlueprint,
     hover: BuilderHoverResult,
     maxCpu: number
-  ): { ok: boolean; nextBlueprint: ShipBlueprint; message?: string } {
+  ): {
+    ok: boolean;
+    nextBlueprint: ShipBlueprint;
+    selectedBlock?: SelectedBlockRef | null;
+    completedMove?: boolean;
+    message?: string;
+  } {
     if (!hover.valid) {
       return { ok: false, nextBlueprint: blueprint, message: hover.reason };
+    }
+
+    if (hover.mode === 'select') {
+      const blk = blueprint.blocks.find(
+        (b) => b.x === hover.targetX && b.y === hover.targetY && b.z === hover.targetZ
+      );
+      if (!blk) {
+        return { ok: false, nextBlueprint: blueprint, message: 'Bloco não encontrado.' };
+      }
+      return {
+        ok: true,
+        nextBlueprint: blueprint,
+        selectedBlock: {
+          x: blk.x,
+          y: blk.y,
+          z: blk.z,
+          partId: blk.partId,
+          facing: blk.facing,
+        },
+      };
+    }
+
+    if (hover.mode === 'move') {
+      if (!this.selectedBlock) {
+        return { ok: false, nextBlueprint: blueprint, message: 'Nenhum bloco selecionado para mover.' };
+      }
+      const res = this.moveSelectedBlock(
+        blueprint,
+        this.selectedBlock,
+        hover.targetX,
+        hover.targetY,
+        hover.targetZ,
+        hover.facing ?? this.facing
+      );
+      return {
+        ok: res.ok,
+        nextBlueprint: res.nextBlueprint,
+        selectedBlock: res.nextSelected,
+        completedMove: res.ok,
+        message: res.message,
+      };
     }
 
     if (hover.mode === 'remove') {
@@ -493,10 +952,10 @@ export class ShipBuilderEditor {
         if (mirrorKey && k === mirrorKey && !isHelmPart(b.partId)) return false;
         return true;
       });
-      // Keep remaining blocks intact during Shipyard editing so players can relocate/swap the Helm cleanly!
       return {
         ok: true,
         nextBlueprint: { faction: blueprint.faction, blocks: remaining },
+        selectedBlock: null,
       };
     }
 
@@ -513,7 +972,7 @@ export class ShipBuilderEditor {
       return { ok: false, nextBlueprint: blueprint, message: validation.reason };
     }
 
-    const autoFacing = this.resolveAutoFacing(this.selectedPart, this.facing, hover.targetX);
+    const placeFacing = this.facing;
     const nextBlocks: BlueprintBlock[] = [
       ...blueprint.blocks,
       {
@@ -521,7 +980,7 @@ export class ShipBuilderEditor {
         y: hover.targetY,
         z: hover.targetZ,
         partId: this.selectedPart,
-        facing: autoFacing,
+        facing: placeFacing,
       },
     ];
 
@@ -531,7 +990,7 @@ export class ShipBuilderEditor {
         y: hover.targetY,
         z: hover.targetZ,
         partId: this.selectedPart,
-        facing: mirrorFacingX(autoFacing),
+        facing: mirrorFacingX(placeFacing),
       });
     }
 

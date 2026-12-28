@@ -48,7 +48,7 @@ import {
   TRIM_COLOR_OPTIONS,
   type ShipStyle,
 } from '../core/ShipStyle';
-import type { BuilderToolMode } from '../rendering/ShipBuilderEditor';
+import type { BuilderToolMode, SelectedBlockRef } from '../rendering/ShipBuilderEditor';
 import { DiabloTechTreeModal, type DiabloTechTreeState } from './DiabloTechTreeModal';
 
 export interface ShipyardCallbacks {
@@ -63,11 +63,14 @@ export interface ShipyardCallbacks {
     mode: BuilderToolMode,
     partId: PartId,
     facing: BlockFacing,
-    mirrorX: boolean
+    mirrorX: boolean,
+    selectedBlock: SelectedBlockRef | null
   ) => void;
   onEditorHover: (clientX: number, clientY: number, forceRemove: boolean) => void;
   onEditorClick: (clientX: number, clientY: number, forceRemove: boolean) => void;
   onEditorLeave: () => void;
+  onRotateSelectedBlock: (dir: 1 | -1) => void;
+  onRemoveSelectedBlock: () => void;
   onOrbitDrag: (deltaRad: number) => void;
   onZoomWheel: (delta: number) => void;
   onSail: (profile: CaptainProfile) => void;
@@ -121,10 +124,20 @@ export class ShipyardScreen {
   private readonly cpuFill: HTMLDivElement;
 
   private readonly toolBuildBtn: HTMLButtonElement;
+  private readonly toolSelectBtn: HTMLButtonElement;
   private readonly toolRemoveBtn: HTMLButtonElement;
   private readonly toolRotateBtn: HTMLButtonElement;
   private readonly toolMirrorBtn: HTMLButtonElement;
   private readonly toolResetBtn: HTMLButtonElement;
+  private readonly dragHintEl: HTMLDivElement;
+
+  private readonly selectionBar: HTMLDivElement;
+  private readonly selBlockInfo: HTMLSpanElement;
+  private readonly selRotLeftBtn: HTMLButtonElement;
+  private readonly selRotRightBtn: HTMLButtonElement;
+  private readonly selMoveBtn: HTMLButtonElement;
+  private readonly selRemoveBtn: HTMLButtonElement;
+  private readonly selClearBtn: HTMLButtonElement;
 
   private readonly statHp: HTMLSpanElement;
   private readonly statSpeed: HTMLSpanElement;
@@ -171,6 +184,9 @@ export class ShipyardScreen {
   private selectedPart: PartId = 'hull_wood';
   private facing: BlockFacing = 0;
   private mirrorX = true;
+  private selectedBlock: SelectedBlockRef | null = null;
+  private lastHoverClientX: number | null = null;
+  private lastHoverClientY: number | null = null;
 
   private visible = false;
   private busy = false;
@@ -214,16 +230,30 @@ export class ShipyardScreen {
           </div>
         </div>
 
-        <div class="builder-toolbar" data-el="builderToolbar">
-          <button type="button" class="builder-tool-btn active" data-el="toolBuildBtn">🔨 Construir</button>
-          <button type="button" class="builder-tool-btn danger" data-el="toolRemoveBtn">🗑 Remover</button>
-          <button type="button" class="builder-tool-btn" data-el="toolRotateBtn" title="Girar peça (Tecla R)">↻ ▲ Proa</button>
-          <button type="button" class="builder-tool-btn active" data-el="toolMirrorBtn" title="Espelhar blocos esquerda/direita">⇄ Espelho X</button>
-          <button type="button" class="builder-tool-btn" data-el="toolResetBtn" title="Voltar ao barco básico">↺ Básico</button>
+        <div class="builder-controls-dock">
+          <div class="builder-selection-bar hidden" data-el="selectionBar">
+            <span class="builder-sel-info" data-el="selBlockInfo">Bloco selecionado</span>
+            <div class="builder-sel-actions">
+              <button type="button" class="builder-sel-btn" data-el="selRotLeftBtn" title="Rodar -90° (Tecla Q)">↺ -90°</button>
+              <button type="button" class="builder-sel-btn" data-el="selRotRightBtn" title="Rodar +90° (Tecla R)">↻ +90°</button>
+              <button type="button" class="builder-sel-btn move" data-el="selMoveBtn" title="Mover este bloco para outra posição (Tecla G)">✋ Mover</button>
+              <button type="button" class="builder-sel-btn danger" data-el="selRemoveBtn" title="Remover bloco selecionado (Delete)">🗑</button>
+              <button type="button" class="builder-sel-btn ghost" data-el="selClearBtn" title="Desmarcar (ESC)">✕</button>
+            </div>
+          </div>
+
+          <div class="builder-toolbar" data-el="builderToolbar">
+            <button type="button" class="builder-tool-btn active" data-el="toolBuildBtn">🔨 Construir</button>
+            <button type="button" class="builder-tool-btn select" data-el="toolSelectBtn" title="Selecionar bloco já colocado para rodar ou mover">🖱 Selecionar</button>
+            <button type="button" class="builder-tool-btn danger" data-el="toolRemoveBtn">🗑 Remover</button>
+            <button type="button" class="builder-tool-btn" data-el="toolRotateBtn" title="Rodar bloco 90° (Tecla R / Q)">↻ ▲ Proa</button>
+            <button type="button" class="builder-tool-btn active" data-el="toolMirrorBtn" title="Espelhar blocos esquerda/direita (Tecla X)">⇄ Espelho X</button>
+            <button type="button" class="builder-tool-btn" data-el="toolResetBtn" title="Voltar ao barco básico">↺ Básico</button>
+          </div>
         </div>
 
-        <div class="shipyard-drag-hint">
-          Clique para encaixar · Botão direito remove · Roda do mouse dá zoom · Arraste para girar 360°
+        <div class="shipyard-drag-hint" data-el="dragHint">
+          Clique para encaixar · R/Q roda o bloco · Botão direito remove · Roda do mouse dá zoom · Arraste gira 360°
         </div>
       </div>
 
@@ -341,10 +371,20 @@ export class ShipyardScreen {
     this.cpuFill = q('cpuFill');
 
     this.toolBuildBtn = q('toolBuildBtn');
+    this.toolSelectBtn = q('toolSelectBtn');
     this.toolRemoveBtn = q('toolRemoveBtn');
     this.toolRotateBtn = q('toolRotateBtn');
     this.toolMirrorBtn = q('toolMirrorBtn');
     this.toolResetBtn = q('toolResetBtn');
+    this.dragHintEl = q('dragHint');
+
+    this.selectionBar = q('selectionBar');
+    this.selBlockInfo = q('selBlockInfo');
+    this.selRotLeftBtn = q('selRotLeftBtn');
+    this.selRotRightBtn = q('selRotRightBtn');
+    this.selMoveBtn = q('selMoveBtn');
+    this.selRemoveBtn = q('selRemoveBtn');
+    this.selClearBtn = q('selClearBtn');
 
     this.statHp = q('statHp');
     this.statSpeed = q('statSpeed');
@@ -391,9 +431,15 @@ export class ShipyardScreen {
       { passive: false }
     );
 
-    // Interactive 3D Viewport: hover ghost + short click places/removes + drag orbits 360°!
+    // Interactive 3D Viewport: hover ghost + short click places/selects/moves/removes + drag orbits 360°!
     this.dragZone.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('button, .builder-toolbar, .shipyard-top-bar')) return;
+      if (
+        (e.target as HTMLElement).closest(
+          'button, .builder-toolbar, .builder-selection-bar, .builder-controls-dock, .shipyard-top-bar'
+        )
+      ) {
+        return;
+      }
       this.pointerDown = true;
       this.pointerButton = e.button;
       this.downX = e.clientX;
@@ -408,7 +454,11 @@ export class ShipyardScreen {
     });
 
     this.dragZone.addEventListener('pointermove', (e) => {
-      if ((e.target as HTMLElement).closest('button, .builder-toolbar, .shipyard-top-bar')) {
+      if (
+        (e.target as HTMLElement).closest(
+          'button, .builder-toolbar, .builder-selection-bar, .builder-controls-dock, .shipyard-top-bar'
+        )
+      ) {
         if (!this.pointerDown) this.callbacks.onEditorLeave();
         return;
       }
@@ -425,6 +475,8 @@ export class ShipyardScreen {
         }
         return;
       }
+      this.lastHoverClientX = e.clientX;
+      this.lastHoverClientY = e.clientY;
       // Desktop live hover 3D ghost preview!
       this.callbacks.onEditorHover(e.clientX, e.clientY, false);
     });
@@ -443,6 +495,14 @@ export class ShipyardScreen {
         // Ignore
       }
       if (!wasDrag) {
+        if (btn === 2 && this.toolMode === 'move') {
+          // Right-click safely cancels Move without deleting any block!
+          this.toolMode = 'select';
+          this.syncToolbar();
+          this.emitEditorState();
+          this.callbacks.onEditorLeave();
+          return;
+        }
         const forceRemove = btn === 2;
         this.callbacks.onEditorClick(e.clientX, e.clientY, forceRemove);
       }
@@ -453,10 +513,12 @@ export class ShipyardScreen {
       this.didDragOrbit = false;
     });
     this.dragZone.addEventListener('pointerleave', () => {
+      this.lastHoverClientX = null;
+      this.lastHoverClientY = null;
       if (!this.pointerDown) this.callbacks.onEditorLeave();
     });
 
-    // Keyboard shortcuts inside Shipyard (R rotate, X mirror, T full Diablo Tech Tree)
+    // Keyboard shortcuts inside Shipyard (R/Q rotate, G move selected, X mirror, Del remove, Esc cancel, T full Tech Tree)
     window.addEventListener('keydown', (e) => {
       if (!this.visible) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -468,43 +530,84 @@ export class ShipyardScreen {
       }
       if (this.diabloTree.isVisible) return;
       if (e.code === 'KeyR') {
-        this.facing = rotateFacing(this.facing);
-        this.syncToolbar();
-        this.emitEditorState();
+        e.preventDefault();
+        this.handleRotateAction(1);
+      } else if (e.code === 'KeyQ') {
+        e.preventDefault();
+        this.handleRotateAction(-1);
+      } else if (e.code === 'KeyG') {
+        if (this.selectedBlock) {
+          e.preventDefault();
+          this.toggleMoveSelectedMode();
+        }
+      } else if (e.code === 'Delete' || e.code === 'Backspace') {
+        if (this.selectedBlock) {
+          e.preventDefault();
+          this.callbacks.onRemoveSelectedBlock();
+        }
+      } else if (e.code === 'Escape') {
+        if (this.toolMode === 'move') {
+          e.preventDefault();
+          this.toolMode = 'select';
+          this.syncToolbar();
+          this.emitEditorState();
+          this.callbacks.onEditorLeave();
+        } else if (this.selectedBlock) {
+          e.preventDefault();
+          this.clearSelection();
+        }
       } else if (e.code === 'KeyX') {
         this.mirrorX = !this.mirrorX;
         this.syncToolbar();
         this.emitEditorState();
+        this.refreshLastHover();
       }
     });
 
     // Toolbar buttons
     this.toolBuildBtn.addEventListener('click', () => {
       this.toolMode = 'build';
+      this.selectedBlock = null;
+      this.syncToolbar();
+      this.emitEditorState();
+    });
+    this.toolSelectBtn.addEventListener('click', () => {
+      this.toolMode = 'select';
       this.syncToolbar();
       this.emitEditorState();
     });
     this.toolRemoveBtn.addEventListener('click', () => {
       this.toolMode = 'remove';
+      this.selectedBlock = null;
       this.syncToolbar();
       this.emitEditorState();
     });
-    this.toolRotateBtn.addEventListener('click', () => {
-      this.facing = rotateFacing(this.facing);
-      this.syncToolbar();
-      this.emitEditorState();
-    });
+    this.toolRotateBtn.addEventListener('click', () => this.handleRotateAction(1));
     this.toolMirrorBtn.addEventListener('click', () => {
       this.mirrorX = !this.mirrorX;
       this.syncToolbar();
       this.emitEditorState();
+      this.refreshLastHover();
     });
     this.toolResetBtn.addEventListener('click', () => {
       this.blueprint = createStarterBlueprint(this.faction);
+      this.selectedBlock = null;
+      if (this.toolMode === 'move') this.toolMode = 'select';
+      this.syncToolbar();
       this.syncStatsAndCpu();
       this.emitPreview();
+      this.emitEditorState();
       this.showStatus('success', 'Navio restaurado para o modelo básico da facção.');
     });
+
+    // Contextual Selected-Block action bar buttons
+    this.selRotLeftBtn.addEventListener('click', () => this.handleRotateAction(-1));
+    this.selRotRightBtn.addEventListener('click', () => this.handleRotateAction(1));
+    this.selMoveBtn.addEventListener('click', () => this.toggleMoveSelectedMode());
+    this.selRemoveBtn.addEventListener('click', () => {
+      if (this.selectedBlock) this.callbacks.onRemoveSelectedBlock();
+    });
+    this.selClearBtn.addEventListener('click', () => this.clearSelection());
 
     this.factionPill.addEventListener('click', () => this.openFactionModal());
     q<HTMLButtonElement>('openDiabloTreeBtn').addEventListener('click', () => this.openFullTechTree());
@@ -522,6 +625,7 @@ export class ShipyardScreen {
         const spec = PARTS_CATALOG[partId];
         this.selectedPart = partId;
         this.toolMode = 'build';
+        this.selectedBlock = null;
         if (spec?.cannon) this.facing = 1;
         else if (spec?.directional || spec?.isHelm) this.facing = 0;
         this.setTab('build');
@@ -626,6 +730,8 @@ export class ShipyardScreen {
     };
     this.faction = nextFaction;
     this.blueprint = getActiveBlueprintForProfile(this.profile, nextFaction);
+    this.selectedBlock = null;
+    if (this.toolMode === 'move') this.toolMode = 'select';
 
     // Ensure selected part is unlocked in the new faction
     const unlocked = this.profile.unlocked_techs[nextFaction] ?? [];
@@ -660,8 +766,12 @@ export class ShipyardScreen {
       });
   }
 
-  /** Called by main.ts when the 3D Editor successfully places or removes a block */
-  setBlueprintFromEditor(nextBlueprint: ShipBlueprint): void {
+  /** Called by main.ts when the 3D Editor successfully places, rotates, moves, or removes a block */
+  setBlueprintFromEditor(
+    nextBlueprint: ShipBlueprint,
+    nextSelected?: SelectedBlockRef | null,
+    completedMove = false
+  ): void {
     this.blueprint = nextBlueprint;
     if (this.profile) {
       this.profile = {
@@ -672,9 +782,93 @@ export class ShipyardScreen {
         },
       };
     }
+    if (nextSelected !== undefined) {
+      this.selectedBlock = nextSelected ? { ...nextSelected } : null;
+      if (nextSelected) {
+        this.facing = nextSelected.facing;
+      }
+    } else if (this.selectedBlock) {
+      // Keep selection in sync if that block still exists in blueprint
+      const still = nextBlueprint.blocks.find(
+        (b) =>
+          b.x === this.selectedBlock!.x &&
+          b.y === this.selectedBlock!.y &&
+          b.z === this.selectedBlock!.z
+      );
+      this.selectedBlock = still
+        ? { x: still.x, y: still.y, z: still.z, partId: still.partId, facing: still.facing }
+        : null;
+    }
+    if (completedMove) {
+      this.toolMode = 'select';
+    } else if (!this.selectedBlock && this.toolMode === 'move') {
+      this.toolMode = 'select';
+    }
+    this.syncToolbar();
     this.syncStatsAndCpu();
     this.renderPartsPalette();
     this.emitPreview();
+    this.emitEditorState();
+  }
+
+  /** Called by main.ts when the player clicks an existing block in Select mode */
+  setSelectedBlockFromEditor(selected: SelectedBlockRef | null): void {
+    this.selectedBlock = selected ? { ...selected } : null;
+    if (selected) {
+      this.facing = selected.facing;
+      this.toolMode = 'select';
+    } else if (this.toolMode === 'move') {
+      this.toolMode = 'select';
+    }
+    this.syncToolbar();
+    this.emitEditorState();
+  }
+
+  getSelectedBlock(): SelectedBlockRef | null {
+    return this.selectedBlock ? { ...this.selectedBlock } : null;
+  }
+
+  getToolMode(): BuilderToolMode {
+    return this.toolMode;
+  }
+
+  private handleRotateAction(dir: 1 | -1): void {
+    if (this.toolMode === 'select' && this.selectedBlock) {
+      this.callbacks.onRotateSelectedBlock(dir);
+      return;
+    }
+    this.facing = (dir === 1 ? rotateFacing(this.facing) : (((this.facing + 3) & 3) as BlockFacing));
+    this.syncToolbar();
+    this.emitEditorState();
+    this.refreshLastHover();
+  }
+
+  private toggleMoveSelectedMode(): void {
+    if (!this.selectedBlock) return;
+    if (this.toolMode === 'move') {
+      this.toolMode = 'select';
+      this.facing = this.selectedBlock.facing;
+    } else {
+      this.toolMode = 'move';
+      this.facing = this.selectedBlock.facing;
+    }
+    this.syncToolbar();
+    this.emitEditorState();
+    this.refreshLastHover();
+  }
+
+  private clearSelection(): void {
+    this.selectedBlock = null;
+    if (this.toolMode === 'move') this.toolMode = 'select';
+    this.syncToolbar();
+    this.emitEditorState();
+    this.callbacks.onEditorLeave();
+  }
+
+  private refreshLastHover(): void {
+    if (this.lastHoverClientX !== null && this.lastHoverClientY !== null) {
+      this.callbacks.onEditorHover(this.lastHoverClientX, this.lastHoverClientY, false);
+    }
   }
 
   showEditorFeedback(msg: string, kind: 'error' | 'success' = 'error'): void {
@@ -776,6 +970,7 @@ export class ShipyardScreen {
           }
           this.selectedPart = pid;
           this.toolMode = 'build';
+          this.selectedBlock = null;
           if (spec.cannon) this.facing = 1;
           else if (spec.directional) this.facing = 0;
           this.syncToolbar();
@@ -964,9 +1159,36 @@ export class ShipyardScreen {
 
   private syncToolbar(): void {
     this.toolBuildBtn.classList.toggle('active', this.toolMode === 'build');
+    this.toolSelectBtn.classList.toggle('active', this.toolMode === 'select' || this.toolMode === 'move');
     this.toolRemoveBtn.classList.toggle('active', this.toolMode === 'remove');
     this.toolMirrorBtn.classList.toggle('active', this.mirrorX);
     this.toolRotateBtn.textContent = `↻ ${FACING_ARROWS[this.facing]}`;
+
+    if (this.selectedBlock) {
+      const spec = PARTS_CATALOG[this.selectedBlock.partId];
+      const shownFacing = this.toolMode === 'move' ? this.facing : this.selectedBlock.facing;
+      this.selBlockInfo.textContent = `${spec?.icon ?? '🧱'} ${spec?.name ?? this.selectedBlock.partId} · ${FACING_ARROWS[shownFacing]}`;
+      this.selMoveBtn.classList.toggle('active', this.toolMode === 'move');
+      this.selMoveBtn.textContent = this.toolMode === 'move' ? '✋ Soltar no Local' : '✋ Mover';
+      this.selectionBar.classList.remove('hidden');
+    } else {
+      this.selectionBar.classList.add('hidden');
+    }
+
+    if (this.toolMode === 'move') {
+      this.dragHintEl.textContent =
+        'Clique na face ou grade onde deseja soltar o bloco · R/Q roda antes de soltar · Botão direito ou ESC cancela';
+    } else if (this.toolMode === 'select') {
+      this.dragHintEl.textContent = this.selectedBlock
+        ? 'Bloco selecionado · R/Q rotaciona no lugar · G move para outra posição · Del remove · ESC desmarca'
+        : 'Clique em qualquer bloco do navio para selecionar · Arraste gira 360° · Roda do mouse dá zoom';
+    } else if (this.toolMode === 'remove') {
+      this.dragHintEl.textContent =
+        'Clique em um bloco para remover · Roda do mouse dá zoom · Arraste gira 360°';
+    } else {
+      this.dragHintEl.textContent =
+        'Clique para encaixar · R/Q roda o bloco · Botão direito remove · Roda do mouse dá zoom · Arraste gira 360°';
+    }
   }
 
   private syncStatsAndCpu(): void {
@@ -1057,7 +1279,13 @@ export class ShipyardScreen {
 
   private emitEditorState(): void {
     if (!this.visible) return;
-    this.callbacks.onEditorStateChange(this.toolMode, this.selectedPart, this.facing, this.mirrorX);
+    this.callbacks.onEditorStateChange(
+      this.toolMode,
+      this.selectedPart,
+      this.facing,
+      this.mirrorX,
+      this.selectedBlock
+    );
   }
 
   show(profile: CaptainProfile): void {
@@ -1076,6 +1304,8 @@ export class ShipyardScreen {
 
     this.visible = true;
     this.busy = false;
+    this.selectedBlock = null;
+    if (this.toolMode === 'move') this.toolMode = 'select';
     this.sailBtn.disabled = false;
     this.sailBtn.classList.remove('loading');
     this.clearStatus();
@@ -1097,6 +1327,8 @@ export class ShipyardScreen {
   hide(): void {
     this.visible = false;
     this.pointerDown = false;
+    this.selectedBlock = null;
+    if (this.toolMode === 'move') this.toolMode = 'select';
     this.diabloTree.close();
     this.factionModal.classList.add('hidden');
     this.root.classList.add('hidden');

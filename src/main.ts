@@ -678,8 +678,8 @@ async function bootstrap(): Promise<void> {
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
       shipyardDock?.setFaction(blueprint.faction);
     },
-    onEditorStateChange: (mode, partId, facing, mirrorX) => {
-      builderEditor?.setState(mode, partId, facing, mirrorX);
+    onEditorStateChange: (mode, partId, facing, mirrorX, selectedBlock) => {
+      builderEditor?.setState(mode, partId, facing, mirrorX, selectedBlock);
     },
     onEditorHover: (clientX, clientY, forceRemove) => {
       if (gameMode !== 'customize' || !showcaseShip || !builderEditor) return;
@@ -714,17 +714,57 @@ async function bootstrap(): Promise<void> {
         maxCpu,
         forceRemove
       );
-      if (!hover) return;
+      if (!hover) {
+        if (shipyardScreen.getToolMode() === 'select' && shipyardScreen.getSelectedBlock() && !forceRemove) {
+          shipyardScreen.setSelectedBlockFromEditor(null);
+        }
+        return;
+      }
       const res = builderEditor.applyAction(bp, hover, maxCpu);
       if (res.ok) {
-        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint);
-        builderEditor.hideGhost();
+        if (hover.mode === 'select') {
+          shipyardScreen.setSelectedBlockFromEditor(res.selectedBlock ?? null);
+          builderEditor.hideGhost();
+        } else {
+          shipyardScreen.setBlueprintFromEditor(
+            res.nextBlueprint,
+            res.selectedBlock,
+            Boolean(res.completedMove)
+          );
+          builderEditor.hideGhost();
+          if (res.completedMove) {
+            shipyardScreen.showEditorFeedback('Bloco reposicionado! Você pode girar ou mover novamente.', 'success');
+          }
+        }
       } else if (res.message) {
         shipyardScreen.showEditorFeedback(res.message, 'error');
       }
     },
     onEditorLeave: () => {
       builderEditor?.hideGhost();
+    },
+    onRotateSelectedBlock: (dir) => {
+      if (gameMode !== 'customize' || !builderEditor) return;
+      const sel = shipyardScreen.getSelectedBlock();
+      if (!sel) return;
+      const bp = shipyardScreen.getCurrentBlueprint();
+      const res = builderEditor.rotateSelectedBlock(bp, sel, dir);
+      if (res.ok) {
+        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint, res.nextSelected);
+      } else if (res.message) {
+        shipyardScreen.showEditorFeedback(res.message, 'error');
+      }
+    },
+    onRemoveSelectedBlock: () => {
+      if (gameMode !== 'customize' || !builderEditor) return;
+      const sel = shipyardScreen.getSelectedBlock();
+      if (!sel) return;
+      const bp = shipyardScreen.getCurrentBlueprint();
+      const res = builderEditor.removeSelectedBlock(bp, sel);
+      if (res.ok) {
+        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint, null);
+        builderEditor.hideGhost();
+      }
     },
     onOrbitDrag: (deltaRad) => {
       showcaseOrbitOffset += deltaRad;

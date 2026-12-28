@@ -4234,3 +4234,132 @@ canvas {
     gap: 9px;
   }
 }
+
+
+/* =========================================================
+   BUILDER SELECT / ROTATE / MOVE CONTROLS BAR
+   ========================================================= */
+
+.builder-controls-dock {
+  pointer-events: none;
+  align-self: center;
+  margin-top: auto;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.builder-controls-dock .builder-toolbar {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.builder-tool-btn.select.active {
+  background: rgba(251, 191, 36, 0.25);
+  border-color: rgba(255, 213, 79, 0.88);
+  color: #fde68a;
+}
+
+.builder-selection-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(36, 26, 12, 0.92), rgba(11, 22, 34, 0.92));
+  border: 1px solid rgba(255, 213, 79, 0.62);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45), 0 0 18px rgba(251, 191, 36, 0.18);
+}
+
+.builder-selection-bar.hidden {
+  display: none;
+}
+
+.builder-sel-info {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fef3c7;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.builder-sel-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.builder-sel-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 213, 79, 0.32);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.builder-sel-btn:hover {
+  background: rgba(255, 213, 79, 0.2);
+  border-color: rgba(255, 213, 79, 0.72);
+}
+
+.builder-sel-btn.move {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(14, 165, 233, 0.18);
+  color: #bae6fd;
+}
+
+.builder-sel-btn.move.active {
+  background: rgba(52, 211, 153, 0.34);
+  border-color: #6ee7b7;
+  color: #ecfdf5;
+  box-shadow: 0 0 14px rgba(52, 211, 153, 0.38);
+}
+
+.builder-sel-btn.danger {
+  border-color: rgba(248, 113, 113, 0.48);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+.builder-sel-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.35);
+}
+
+.builder-sel-btn.ghost {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(226, 238, 248, 0.8);
+}
+
+@media (max-width: 919px) {
+  .builder-controls-dock {
+    margin-bottom: 4px;
+    gap: 5px;
+  }
+
+  .builder-selection-bar {
+    padding: 5px 8px;
+    gap: 5px;
+  }
+
+  .builder-sel-info {
+    font-size: 11px;
+  }
+
+  .builder-sel-btn {
+    padding: 5px 8px;
+    font-size: 11px;
+  }
+}
