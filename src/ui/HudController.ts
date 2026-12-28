@@ -640,11 +640,11 @@ export class HudController {
     if (isSpectating && round.phase !== 'ended') {
       this.roundQueueBanner.classList.remove('hidden');
       if (localStatus === 'waiting_queue') {
-        this.roundQueueTitle.textContent = '⏳ FILA DE ESPERA';
-        this.roundQueueSub.textContent = `Rodada #${round.roundNumber} em andamento (${round.aliveTotal} sobreviventes) — você entrará automaticamente na próxima!`;
+        this.roundQueueTitle.textContent = '👁 ASSISTINDO À PARTIDA';
+        this.roundQueueSub.textContent = `A Rodada #${round.roundNumber} já foi iniciada (${round.aliveTotal} navios vivos) — aguardando reiniciar para você entrar!`;
       } else {
-        this.roundQueueTitle.textContent = '☠ CAPITÃO DERROTADO';
-        this.roundQueueSub.textContent = `Seu Leme do Capitão foi destruído · Aguardando o fim da Rodada #${round.roundNumber} (${round.aliveTotal} restantes)`;
+        this.roundQueueTitle.textContent = '☠ VOCÊ FOI ELIMINADO';
+        this.roundQueueSub.textContent = `Assistindo à Rodada #${round.roundNumber} (${round.aliveTotal} restantes) — aguardando a partida reiniciar!`;
       }
       this.roundSpecTargetEl.textContent = spectatingName
         ? `👁 Assistindo: ${spectatingName}`
@@ -653,7 +653,7 @@ export class HudController {
       this.roundQueueBanner.classList.add('hidden');
     }
 
-    // 3. Round Winner & Intermission overlay
+    // 3. Round Winner & Auto-Restart Intermission overlay
     if (round.phase === 'ended') {
       this.roundVictoryOverlay.classList.remove('hidden');
       const fDef = FACTIONS[round.winnerFaction] ?? FACTIONS.corsairs;
@@ -661,7 +661,7 @@ export class HudController {
         ? `VITÓRIA NA RODADA #${round.roundNumber}!`
         : `CAMPEÃO DA RODADA #${round.roundNumber}`;
       this.roundVictoryWinner.textContent = `${fDef.badgeIcon} ${round.winnerName}`;
-      this.roundVictoryCountdown.textContent = `Próxima rodada automática em ${secsLeft}s (todos da fila vão zarpar!)`;
+      this.roundVictoryCountdown.textContent = `Reiniciando partida automaticamente em ${secsLeft}s…`;
     } else {
       this.roundVictoryOverlay.classList.add('hidden');
     }
@@ -1037,7 +1037,7 @@ export class HudController {
         // 3. Minimalist Shipyard quick anchor button + Gold badge
         const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
         this.shipyardGoldBadge.textContent = String(totalGold);
-        this.shipyardQuickBtn.classList.toggle('can-afford', totalGold >= 50);
+        this.shipyardQuickBtn.classList.toggle('can-afford', totalGold >= 130);
 
         const unlocked: PartId[] = this.currentProfile?.unlocked_techs[player.faction] ?? [];
         const unlockedSkills = getUnlockedSkillKeys(unlocked);

@@ -985,30 +985,30 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     techTree: [
       // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
-      { partId: 'helm_corsair_raider', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
-      { partId: 'helm_corsair_tempest', tier: 3, lane: 3, requires: ['helm_corsair_raider'], unlockGold: 210, unlockXp: 130 },
-      { partId: 'helm_corsair_sovereign', tier: 4, lane: 3, requires: ['helm_corsair_tempest'], unlockGold: 380, unlockXp: 280 },
+      { partId: 'helm_corsair_raider', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 240, unlockXp: 160 },
+      { partId: 'helm_corsair_tempest', tier: 3, lane: 3, requires: ['helm_corsair_raider'], unlockGold: 640, unlockXp: 450 },
+      { partId: 'helm_corsair_sovereign', tier: 4, lane: 3, requires: ['helm_corsair_tempest'], unlockGold: 1350, unlockXp: 980 },
       // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
       { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
-      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_corsair_raider'], unlockGold: 65, unlockXp: 35 },
-      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_corsair_tempest'], unlockGold: 165, unlockXp: 105 },
-      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_corsair_sovereign'], unlockGold: 290, unlockXp: 210 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_corsair_raider'], unlockGold: 160, unlockXp: 110 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_corsair_tempest'], unlockGold: 420, unlockXp: 300 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_corsair_sovereign'], unlockGold: 920, unlockXp: 680 },
       // Tier 1 (Starter)
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'cannon_light', tier: 1, lane: 2, requires: [], unlockGold: 0, unlockXp: 0 },
       // Tier 2
-      { partId: 'hull_light', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 50, unlockXp: 25 },
-      { partId: 'sail_corsair', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 60, unlockXp: 30 },
-      { partId: 'cannon_swivel', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 70, unlockXp: 35 },
+      { partId: 'hull_light', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
+      { partId: 'sail_corsair', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
+      { partId: 'cannon_swivel', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 180, unlockXp: 125 },
       // Tier 3
-      { partId: 'skill_barrel', tier: 3, lane: 0, requires: ['hull_light'], unlockGold: 130, unlockXp: 80 },
-      { partId: 'sail_grand_corsair', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 160, unlockXp: 100 },
-      { partId: 'cannon_twin', tier: 3, lane: 2, requires: ['cannon_swivel'], unlockGold: 180, unlockXp: 110 },
+      { partId: 'skill_barrel', tier: 3, lane: 0, requires: ['hull_light'], unlockGold: 360, unlockXp: 260 },
+      { partId: 'sail_grand_corsair', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 440, unlockXp: 320 },
+      { partId: 'cannon_twin', tier: 3, lane: 2, requires: ['cannon_swivel'], unlockGold: 500, unlockXp: 360 },
       // Tier 4
-      { partId: 'rudder_turbo', tier: 4, lane: 0, requires: ['skill_barrel'], unlockGold: 220, unlockXp: 150 },
-      { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['sail_grand_corsair'], unlockGold: 320, unlockXp: 240 },
-      { partId: 'cannon_volley', tier: 4, lane: 2, requires: ['cannon_twin'], unlockGold: 340, unlockXp: 260 },
+      { partId: 'rudder_turbo', tier: 4, lane: 0, requires: ['skill_barrel'], unlockGold: 780, unlockXp: 560 },
+      { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['sail_grand_corsair'], unlockGold: 1020, unlockXp: 760 },
+      { partId: 'cannon_volley', tier: 4, lane: 2, requires: ['cannon_twin'], unlockGold: 1120, unlockXp: 840 },
     ],
   },
   imperial: {
@@ -1030,30 +1030,30 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     techTree: [
       // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
-      { partId: 'helm_imperial_guard', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
-      { partId: 'helm_imperial_admiral', tier: 3, lane: 3, requires: ['helm_imperial_guard'], unlockGold: 220, unlockXp: 135 },
-      { partId: 'helm_imperial_dreadnought', tier: 4, lane: 3, requires: ['helm_imperial_admiral'], unlockGold: 400, unlockXp: 300 },
+      { partId: 'helm_imperial_guard', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 240, unlockXp: 160 },
+      { partId: 'helm_imperial_admiral', tier: 3, lane: 3, requires: ['helm_imperial_guard'], unlockGold: 660, unlockXp: 470 },
+      { partId: 'helm_imperial_dreadnought', tier: 4, lane: 3, requires: ['helm_imperial_admiral'], unlockGold: 1450, unlockXp: 1060 },
       // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
       { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
-      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_imperial_guard'], unlockGold: 65, unlockXp: 35 },
-      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_imperial_admiral'], unlockGold: 165, unlockXp: 105 },
-      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_imperial_dreadnought'], unlockGold: 290, unlockXp: 210 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_imperial_guard'], unlockGold: 160, unlockXp: 110 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_imperial_admiral'], unlockGold: 420, unlockXp: 300 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_imperial_dreadnought'], unlockGold: 920, unlockXp: 680 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'cannon_light', tier: 1, lane: 2, requires: [], unlockGold: 0, unlockXp: 0 },
       // Tier 2
-      { partId: 'hull_oak', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 50, unlockXp: 25 },
-      { partId: 'sail_royal', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 60, unlockXp: 30 },
-      { partId: 'cannon_heavy', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 75, unlockXp: 35 },
+      { partId: 'hull_oak', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
+      { partId: 'sail_royal', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
+      { partId: 'cannon_heavy', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 185, unlockXp: 130 },
       // Tier 3
-      { partId: 'armor_iron', tier: 3, lane: 0, requires: ['hull_oak'], unlockGold: 145, unlockXp: 90 },
-      { partId: 'skill_mortar', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 175, unlockXp: 110 },
-      { partId: 'cannon_imperial_twin', tier: 3, lane: 2, requires: ['cannon_heavy'], unlockGold: 190, unlockXp: 120 },
+      { partId: 'armor_iron', tier: 3, lane: 0, requires: ['hull_oak'], unlockGold: 400, unlockXp: 285 },
+      { partId: 'skill_mortar', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 480, unlockXp: 345 },
+      { partId: 'cannon_imperial_twin', tier: 3, lane: 2, requires: ['cannon_heavy'], unlockGold: 540, unlockXp: 390 },
       // Tier 4
-      { partId: 'hull_citadel', tier: 4, lane: 0, requires: ['armor_iron'], unlockGold: 270, unlockXp: 200 },
-      { partId: 'sail_galleon', tier: 4, lane: 1, requires: ['skill_mortar'], unlockGold: 300, unlockXp: 230 },
-      { partId: 'cannon_colossus', tier: 4, lane: 2, requires: ['cannon_imperial_twin'], unlockGold: 360, unlockXp: 280 },
+      { partId: 'hull_citadel', tier: 4, lane: 0, requires: ['armor_iron'], unlockGold: 860, unlockXp: 640 },
+      { partId: 'sail_galleon', tier: 4, lane: 1, requires: ['skill_mortar'], unlockGold: 960, unlockXp: 720 },
+      { partId: 'cannon_colossus', tier: 4, lane: 2, requires: ['cannon_imperial_twin'], unlockGold: 1200, unlockXp: 900 },
     ],
   },
   cursed: {
@@ -1075,30 +1075,30 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
     techTree: [
       // Helm Progression Chain (Lane 3: CPU + Crew Cap + Built-in Faction Skills!)
       { partId: 'core_helm', tier: 1, lane: 3, requires: [], unlockGold: 0, unlockXp: 0 },
-      { partId: 'helm_cursed_wraith', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 85, unlockXp: 40 },
-      { partId: 'helm_cursed_alchemist', tier: 3, lane: 3, requires: ['helm_cursed_wraith'], unlockGold: 215, unlockXp: 135 },
-      { partId: 'helm_cursed_abyss', tier: 4, lane: 3, requires: ['helm_cursed_alchemist'], unlockGold: 390, unlockXp: 290 },
+      { partId: 'helm_cursed_wraith', tier: 2, lane: 3, requires: ['core_helm'], unlockGold: 240, unlockXp: 160 },
+      { partId: 'helm_cursed_alchemist', tier: 3, lane: 3, requires: ['helm_cursed_wraith'], unlockGold: 650, unlockXp: 460 },
+      { partId: 'helm_cursed_abyss', tier: 4, lane: 3, requires: ['helm_cursed_alchemist'], unlockGold: 1400, unlockXp: 1020 },
       // Crew Roster Chain (Lane 4: Ship Regeneration — gated by Captain's Helm Tier!)
       { partId: 'crew_deckhands', tier: 1, lane: 4, requires: ['core_helm'], unlockGold: 0, unlockXp: 0 },
-      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_cursed_wraith'], unlockGold: 65, unlockXp: 35 },
-      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_cursed_alchemist'], unlockGold: 165, unlockXp: 105 },
-      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_cursed_abyss'], unlockGold: 290, unlockXp: 210 },
+      { partId: 'crew_carpenters', tier: 2, lane: 4, requires: ['crew_deckhands', 'helm_cursed_wraith'], unlockGold: 160, unlockXp: 110 },
+      { partId: 'crew_shipwrights', tier: 3, lane: 4, requires: ['crew_carpenters', 'helm_cursed_alchemist'], unlockGold: 420, unlockXp: 300 },
+      { partId: 'crew_masters', tier: 4, lane: 4, requires: ['crew_shipwrights', 'helm_cursed_abyss'], unlockGold: 920, unlockXp: 680 },
       // Tier 1
       { partId: 'hull_wood', tier: 1, lane: 0, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'sail_basic', tier: 1, lane: 1, requires: [], unlockGold: 0, unlockXp: 0 },
       { partId: 'cannon_light', tier: 1, lane: 2, requires: [], unlockGold: 0, unlockXp: 0 },
       // Tier 2
-      { partId: 'hull_cursed', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 50, unlockXp: 25 },
-      { partId: 'sail_tattered', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 60, unlockXp: 30 },
-      { partId: 'ram_spike', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 65, unlockXp: 30 },
+      { partId: 'hull_cursed', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
+      { partId: 'sail_tattered', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
+      { partId: 'ram_spike', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 170, unlockXp: 115 },
       // Tier 3
-      { partId: 'cannon_cursed', tier: 3, lane: 0, requires: ['hull_cursed'], unlockGold: 135, unlockXp: 85 },
-      { partId: 'skill_ghost', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 165, unlockXp: 105 },
-      { partId: 'ram_leviathan', tier: 3, lane: 2, requires: ['ram_spike'], unlockGold: 185, unlockXp: 115 },
+      { partId: 'cannon_cursed', tier: 3, lane: 0, requires: ['hull_cursed'], unlockGold: 380, unlockXp: 270 },
+      { partId: 'skill_ghost', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 460, unlockXp: 335 },
+      { partId: 'ram_leviathan', tier: 3, lane: 2, requires: ['ram_spike'], unlockGold: 520, unlockXp: 375 },
       // Tier 4
-      { partId: 'skill_greek', tier: 4, lane: 0, requires: ['cannon_cursed'], unlockGold: 260, unlockXp: 190 },
-      { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['skill_ghost'], unlockGold: 320, unlockXp: 245 },
-      { partId: 'cannon_hellfire', tier: 4, lane: 2, requires: ['ram_leviathan'], unlockGold: 340, unlockXp: 265 },
+      { partId: 'skill_greek', tier: 4, lane: 0, requires: ['cannon_cursed'], unlockGold: 840, unlockXp: 620 },
+      { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['skill_ghost'], unlockGold: 1020, unlockXp: 760 },
+      { partId: 'cannon_hellfire', tier: 4, lane: 2, requires: ['ram_leviathan'], unlockGold: 1140, unlockXp: 860 },
     ],
   },
 };
@@ -1229,9 +1229,9 @@ export function getDefaultUnlockedTechsMap(): Record<FactionId, PartId[]> {
 
 export function getDefaultFactionXpMap(): Record<FactionId, number> {
   return {
-    corsairs: 30,
-    imperial: 30,
-    cursed: 30,
+    corsairs: 0,
+    imperial: 0,
+    cursed: 0,
   };
 }
 

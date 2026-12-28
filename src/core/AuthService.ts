@@ -102,7 +102,7 @@ function mapRow(row: ProfileRow): CaptainProfile {
     ship_config: sanitizeShipStyle(row.ship_config),
     faction_id,
     faction_selected: Boolean(row.faction_selected),
-    gold_bank: Number.isFinite(goldRaw) && goldRaw >= 0 ? Math.floor(goldRaw) : 80,
+    gold_bank: Number.isFinite(goldRaw) && goldRaw >= 0 ? Math.floor(goldRaw) : 0,
     faction_xp,
     unlocked_techs,
     ship_blueprints,
@@ -398,7 +398,7 @@ export class AuthService {
       ship_config: preferredShip ?? sanitizeShipStyle(user.user_metadata?.ship_config ?? DEFAULT_SHIP_STYLE),
       faction_id: 'corsairs',
       faction_selected: false,
-      gold_bank: 80,
+      gold_bank: 0,
       faction_xp: getDefaultFactionXpMap(),
       unlocked_techs: getDefaultUnlockedTechsMap(),
       ship_blueprints: {},
@@ -429,6 +429,8 @@ export class AuthService {
           captain_name: defaultProfile.captain_name,
           flag_config: defaultProfile.flag_config,
           ship_config: defaultProfile.ship_config,
+          gold_bank: 0,
+          faction_xp: defaultProfile.faction_xp,
         },
         { onConflict: 'id' }
       )

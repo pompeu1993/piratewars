@@ -62,6 +62,7 @@ export interface MultiplayerCallbacks {
   onRemoteSkillCast: (packet: CombatPacket) => void;
   onRemoteShipSunk: (packet: CombatPacket) => void;
   onRoundState?: (state: RoundStatePayload) => void;
+  onRoundSyncRequested?: (sessionId: string) => void;
   onRemoteBlockDamage?: (payload: BlockDamagePayload) => void;
   onPeerJoined?: (peer: PeerPresenceMeta) => void;
   onPeerLeft?: (peer: PeerPresenceMeta) => void;
@@ -683,6 +684,9 @@ export class MultiplayerManager {
 
     if (payload.reply) {
       this.sendHello(false);
+      if (this.isHostFlag) {
+        this.callbacks.onRoundSyncRequested?.(sessionKey);
+      }
     }
     this.lastSentHp = -1;
   }
@@ -731,16 +735,27 @@ export class MultiplayerManager {
   }
 
   private recomputeHostAndSendRate(ships: ShipEntity[]): void {
-    // Deterministic Sea Host election: lexicographically smallest active resolved sessionId owns the AI bots!
-    const allSessionIds: string[] = [this.activeSessionId];
+    // Deterministic Sea Host election: OLDEST captain in the room (smallest joinedAt, tie-break by sessionId)
+    // ALWAYS remains Host so late-joining players NEVER steal Host or interrupt an already-started round!
+    const candidates: Array<{ sessionId: string; joinedAt: number }> = [
+      { sessionId: this.activeSessionId, joinedAt: this.lastRoomJoinedAtMs },
+    ];
     for (const [sessionKey, peer] of this.peersBySession) {
       if (peer.identityResolved) {
-        allSessionIds.push(sessionKey);
+        candidates.push({ sessionId: sessionKey, joinedAt: peer.meta.joinedAt });
       }
     }
-    allSessionIds.sort();
+    candidates.sort((a, b) =>
+      a.joinedAt !== b.joinedAt
+        ? a.joinedAt - b.joinedAt
+        : a.sessionId < b.sessionId
+          ? -1
+          : a.sessionId > b.sessionId
+            ? 1
+            : 0
+    );
 
-    const shouldBeHost = allSessionIds[0] === this.activeSessionId;
+    const shouldBeHost = candidates[0]?.sessionId === this.activeSessionId;
     if (shouldBeHost !== this.isHostFlag) {
       this.isHostFlag = shouldBeHost;
       if (shouldBeHost) {
@@ -763,7 +778,7 @@ export class MultiplayerManager {
     }
 
     // Adaptive congestion control: automatically tune broadcast Hz to stay cleanly under Supabase Realtime limits!
-    const humanCount = Math.max(1, allSessionIds.length);
+    const humanCount = Math.max(1, candidates.length);
     const maxRoomHz = this.currentRoom.tick_rate_hz || 12;
     this.currentSendHz = Math.max(6, Math.min(maxRoomHz, Math.floor(66 / humanCount)));
   }
@@ -1135,14 +1150,25 @@ export class MultiplayerManager {
   private sendHostBotBatch(playerShip: ShipEntity | null, ships: ShipEntity[]): void {
     if (!this.channel || !this.connected) return;
 
+    // When any remote captain is spectating in the waiting queue (ship === null), send ALL alive bots so their spectator camera never sees an empty sea!
+    let hasSpectatingPeer = false;
+    for (const peer of this.peersBySession.values()) {
+      if (!peer.ship) {
+        hasSpectatingPeer = true;
+        break;
+      }
+    }
+
     const entries: BotWireEntry[] = [];
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
       if (s.isPlayer || s.isRemotePlayer || !s.alive || s.netBotId <= 0) continue;
 
-      let nearAnyHuman = playerShip
-        ? Math.hypot(s.x - playerShip.x, s.z - playerShip.z) <= REMOTE_INTEREST_RADIUS
-        : Math.hypot(s.x, s.z) <= REMOTE_INTEREST_RADIUS;
+      let nearAnyHuman =
+        hasSpectatingPeer ||
+        (playerShip
+          ? Math.hypot(s.x - playerShip.x, s.z - playerShip.z) <= REMOTE_INTEREST_RADIUS
+          : Math.hypot(s.x, s.z) <= REMOTE_INTEREST_RADIUS);
       if (!nearAnyHuman) {
         for (const peer of this.peersBySession.values()) {
           if (peer.ship && Math.hypot(s.x - peer.ship.x, s.z - peer.ship.z) <= REMOTE_INTEREST_RADIUS) {

@@ -219,8 +219,8 @@ export class ShipyardScreen {
           </div>
 
           <div class="shipyard-economy-strip">
-            <span class="shipyard-econ-pill gold" data-el="goldPill">🪙 80 Gold</span>
-            <span class="shipyard-econ-pill xp" data-el="xpPill">⭐ 30 XP · Pat. 1</span>
+            <span class="shipyard-econ-pill gold" data-el="goldPill">🪙 0 Gold</span>
+            <span class="shipyard-econ-pill xp" data-el="xpPill">⭐ 0 XP · Pat. 1</span>
             <div class="shipyard-cpu-box" title="Capacidade de blocos (CPU) definida pelo Leme do Capitão montado no navio — evolua o Leme na Tech Tree!">
               <span data-el="cpuText">58 / 145 CPU</span>
               <div class="shipyard-cpu-track">
@@ -1193,8 +1193,8 @@ export class ShipyardScreen {
 
   private syncStatsAndCpu(): void {
     const fDef = FACTIONS[this.faction];
-    const xp = this.profile?.faction_xp[this.faction] ?? 30;
-    const gold = this.profile?.gold_bank ?? 80;
+    const xp = this.profile?.faction_xp[this.faction] ?? 0;
+    const gold = this.profile?.gold_bank ?? 0;
     const rankInfo = computeFactionRank(xp);
     const metrics = compileBlocksMetrics(this.blueprint.blocks, this.faction);
     const validation = validateShipBlueprint(

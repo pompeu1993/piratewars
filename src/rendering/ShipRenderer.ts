@@ -88,7 +88,8 @@ export class ShipRenderer {
     time: number,
     hideAimIndicator = false,
     colliders?: readonly IslandCollider[],
-    renderAlpha = 1.0
+    renderAlpha = 1.0,
+    hideCrew = false
   ): void {
     this.aliveIds.clear();
     const a = Math.max(0, Math.min(1, renderAlpha));
@@ -99,7 +100,8 @@ export class ShipRenderer {
       const ship = ships[i];
       this.aliveIds.add(ship.id);
       let vis = this.visuals.get(ship.id);
-      const appearanceKey = `${ship.faction}|${ship.activeCrew}|${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
+      const visibleCrew = hideCrew ? 0 : ship.activeCrew;
+      const appearanceKey = `${ship.faction}|${visibleCrew}|${shipStyleSignature(ship.shipStyle)}|${ship.flag.bg}|${ship.flag.secondary}|${ship.flag.emblemColor}|${ship.flag.pattern}|${ship.flag.emblem}`;
 
       if (
         !vis ||
@@ -109,7 +111,7 @@ export class ShipRenderer {
         if (vis) {
           this.disposeVisual(vis);
         }
-        vis = this.buildVisual(ship, appearanceKey);
+        vis = this.buildVisual(ship, appearanceKey, visibleCrew);
         this.visuals.set(ship.id, vis);
       }
 
@@ -128,19 +130,19 @@ export class ShipRenderer {
     }
   }
 
-  private buildVisual(ship: ShipEntity, visualAppearanceKey: string): ShipVisual {
+  private buildVisual(ship: ShipEntity, visualAppearanceKey: string, visibleCrew: number): ShipVisual {
     const root = new THREE.Group();
     const hullPivot = new THREE.Group();
     root.add(hullPivot);
 
-    // Build real Robocraft / Crossout 3D modular voxel ship from blueprint with visible repair crew!
+    // Build real Robocraft / Crossout 3D modular voxel ship (deck crewmates hidden while editing in Shipyard!)
     const modular = buildModularShipVisual(
       ship.blueprint.blocks,
       ship.faction,
       ship.flag,
       ship.shipStyle,
       this.isTouchDevice,
-      ship.activeCrew
+      visibleCrew
     );
     hullPivot.add(modular.group);
 

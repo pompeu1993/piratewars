@@ -101,6 +101,24 @@ async function bootstrap(): Promise<void> {
   let awaitingHostSyncUntilMs = 0;
   const dirtyBlockSyncIds = new Set<number>();
 
+  /** Hard-earned rewards credited STRICTLY when a ship is eliminated (higher bounty for human captains!) */
+  function computeEliminationBounty(
+    victimLevel: number,
+    isHumanVictim: boolean
+  ): { gold: number; xp: number } {
+    const lvl = Math.max(1, Math.min(20, Math.round(victimLevel)));
+    if (isHumanVictim) {
+      return {
+        gold: 10 + Math.floor(lvl * 2.0),
+        xp: 8 + Math.floor(lvl * 1.5),
+      };
+    }
+    return {
+      gold: 5 + Math.floor(lvl * 1.2),
+      xp: 4 + Math.floor(lvl * 1.0),
+    };
+  }
+
   function emitDestroyedBlocks(ship: ShipEntity, destroyed: DestroyedBlockEvent[]): void {
     for (let i = 0; i < destroyed.length; i++) {
       const d = destroyed[i];
@@ -277,8 +295,10 @@ async function bootstrap(): Promise<void> {
 
       if (pkt.targetHash === mp.localPeerHash && playerShip) {
         const victimLvl = victim ? victim.stats.level : 2;
-        const bountyGold = 35 + victimLvl * 12;
-        const bountyXp = 30 + victimLvl * 10;
+        const { gold: bountyGold, xp: bountyXp } = computeEliminationBounty(
+          victimLvl,
+          Boolean(victim?.isRemotePlayer)
+        );
         playerShip.shipsDefeated++;
         playerShip.gold += bountyGold;
         playerShip.factionXp += bountyXp;
@@ -292,8 +312,8 @@ async function bootstrap(): Promise<void> {
         if (victim) {
           hud.showToast(
             victim.isRemotePlayer
-              ? `☠ Capitão ${victim.name} afundado! +${bountyGold}g · +${bountyXp} XP`
-              : `☠ ${victim.name} derrotado! +${bountyGold}g · +${bountyXp} XP`
+              ? `☠ Capitão ${victim.name} eliminado! +${bountyGold}g · +${bountyXp} XP`
+              : `☠ ${victim.name} eliminado! +${bountyGold}g · +${bountyXp} XP`
           );
         }
       }
@@ -301,6 +321,16 @@ async function bootstrap(): Promise<void> {
     onRoundState: (state: RoundStatePayload) => {
       if (gameMode !== 'playing') return;
       applyRoundStateLocally(state);
+    },
+    onRoundSyncRequested: (sessionId: string) => {
+      if (gameMode !== 'playing' || !mp.isHost || !currentRound) return;
+      if (
+        currentRound.phase === 'countdown' &&
+        !currentRound.participantSessions.includes(sessionId)
+      ) {
+        currentRound.participantSessions.push(sessionId);
+      }
+      mp.broadcastRoundState(currentRound);
     },
     onRemoteBlockDamage: (payload: BlockDamagePayload) => {
       if (gameMode !== 'playing') return;
@@ -904,13 +934,8 @@ async function bootstrap(): Promise<void> {
       dirtyBlockSyncIds.add(e.shipId);
     }
   });
-  events.on('supply:collected', (e) => {
-    if (gameMode !== 'playing' || !e.isPlayer) return;
-    unsyncedGold += e.goldGained ?? 0;
-    unsyncedXp += e.xpGained ?? 0;
-    if (unsyncedGold >= 45 || unsyncedXp >= 36) {
-      void flushCaptainStats(false);
-    }
+  events.on('supply:collected', () => {
+    // Rewards are strictly credited ONLY by eliminating enemy ships (never by collecting map crates).
   });
   events.on('ship:levelUp', (e) => {
     if (gameMode === 'playing' && e.isPlayer) {
@@ -1071,8 +1096,10 @@ async function bootstrap(): Promise<void> {
     if (killer && killer.id !== victim.id) {
       killer.shipsDefeated++;
       if (gameMode === 'playing' && killer.isPlayer) {
-        const bountyGold = 35 + victim.stats.level * 12;
-        const bountyXp = 30 + victim.stats.level * 10;
+        const { gold: bountyGold, xp: bountyXp } = computeEliminationBounty(
+          victim.stats.level,
+          victim.isRemotePlayer
+        );
         killer.gold += bountyGold;
         killer.factionXp += bountyXp;
         if (killer.alive) {
@@ -1082,9 +1109,11 @@ async function bootstrap(): Promise<void> {
         unsyncedGold += bountyGold;
         unsyncedXp += bountyXp;
         void flushCaptainStats(false);
-        if (!victim.isRankLeader) {
-          hud.showToast(`☠ ${victim.name} afundado! +${bountyGold}g · +${bountyXp} XP`);
-        }
+        hud.showToast(
+          victim.isRankLeader
+            ? `☠ Man-o'-War ${victim.name} eliminado! +${bountyGold}g · +${bountyXp} XP`
+            : `☠ ${victim.name} eliminado! +${bountyGold}g · +${bountyXp} XP`
+        );
       }
     }
 
@@ -1367,33 +1396,52 @@ async function bootstrap(): Promise<void> {
     const localInRound = currentRound.participantSessions.includes(mp.localSessionId);
 
     if (isNewRound) {
-      // Fresh round reset: clear projectiles, skills, wrecks and spawn everyone cleanly!
-      sound.stopReloadLoop();
-      clearOceanShockwaves();
-      clearWakeTrails();
-      activeSkillAim = null;
-      skillAimPreview?.hide();
-      combat?.clearAll();
-      skills?.clearAll();
-      whirlpools.clearAll();
-      ai?.reset();
-      mp.resetRoundEntities(ships);
-      ships.length = 0;
-      playerShip = null;
-      roundBotsSpawnedForNumber = 0;
-      spectateTargetShipId = null;
-      worldChunks.update(0, 0);
-      whirlpools.spawnInitialWhirlpools(0, 0, worldChunks.activeColliders);
-
-      if (localInRound && currentRound.phase !== 'ended') {
-        const slotIdx = Math.max(0, currentRound.participantSessions.indexOf(mp.localSessionId));
-        spawnLocalShipForRound(slotIdx, currentRound.participantSessions.length);
-        hud.showToast(`⚔ Rodada #${currentRound.roundNumber} — Prepare-se para a batalha!`);
-      } else {
+      // Latecomer joining an ALREADY STARTED match -> stay strictly as spectator without wiping live ships!
+      if (prevRoundNum === 0 && !localInRound) {
         localRoundStatus = 'waiting_queue';
+        if (playerShip) {
+          const idx = ships.indexOf(playerShip);
+          if (idx !== -1) ships.splice(idx, 1);
+          playerShip = null;
+        }
+        spectateTargetShipId = null;
+        const watchShip = resolveSpectateShip();
+        if (watchShip) {
+          worldChunks.update(watchShip.x, watchShip.z);
+          cameraCtrl.snapTo(watchShip.x, watchShip.z, watchShip.yaw, watchShip.stats.effectiveLength);
+        }
         hud.showToast(
-          `⏳ Rodada #${currentRound.roundNumber} já começou — Você entrou na Fila de Espera!`
+          `👁 Partida #${currentRound.roundNumber} em andamento — Assistindo até reiniciar!`
         );
+      } else {
+        // Fresh round launch / automatic restart: clear old wrecks & spawn all participants cleanly!
+        sound.stopReloadLoop();
+        clearOceanShockwaves();
+        clearWakeTrails();
+        activeSkillAim = null;
+        skillAimPreview?.hide();
+        combat?.clearAll();
+        skills?.clearAll();
+        whirlpools.clearAll();
+        ai?.reset();
+        mp.resetRoundEntities(ships);
+        ships.length = 0;
+        playerShip = null;
+        roundBotsSpawnedForNumber = 0;
+        spectateTargetShipId = null;
+        worldChunks.update(0, 0);
+        whirlpools.spawnInitialWhirlpools(0, 0, worldChunks.activeColliders);
+
+        if (localInRound && currentRound.phase !== 'ended') {
+          const slotIdx = Math.max(0, currentRound.participantSessions.indexOf(mp.localSessionId));
+          spawnLocalShipForRound(slotIdx, currentRound.participantSessions.length);
+          hud.showToast(`⚔ Rodada #${currentRound.roundNumber} — Prepare-se para a batalha!`);
+        } else {
+          localRoundStatus = 'waiting_queue';
+          hud.showToast(
+            `👁 Partida #${currentRound.roundNumber} em andamento — Assistindo até reiniciar!`
+          );
+        }
       }
     } else if (
       currentRound.phase === 'countdown' &&
@@ -1426,34 +1474,27 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Active -> Ended transition: crown the sole survivor & award victory bounty!
+    // Active -> Ended transition: announce winner & prepare automatic instant restart (NO free victory Gold/XP!)
     if (currentRound.phase === 'ended' && prevPhase !== 'ended') {
-      if (
-        currentRound.winnerSessionId === mp.localSessionId &&
-        roundVictoryRewardedNumber !== currentRound.roundNumber
-      ) {
+      if (roundVictoryRewardedNumber !== currentRound.roundNumber) {
         roundVictoryRewardedNumber = currentRound.roundNumber;
-        const winGold = 100;
-        const winXp = 80;
-        if (playerShip) {
-          playerShip.gold += winGold;
-          playerShip.factionXp += winXp;
+        if (currentRound.winnerSessionId === mp.localSessionId) {
+          hud.showToast(`🏆 VITÓRIA NA RODADA #${currentRound.roundNumber}! Reiniciando partida…`);
+        } else if (currentRound.winnerName) {
+          hud.showToast(`🏆 ${currentRound.winnerName} venceu a Rodada #${currentRound.roundNumber}! Reiniciando…`);
         }
-        unsyncedGold += winGold;
-        unsyncedXp += winXp;
-        hud.showToast(`🏆 VITÓRIA NA RODADA #${currentRound.roundNumber}! +${winGold}g · +${winXp} XP`);
       }
       void flushCaptainStats(true);
     }
   }
 
-  /** Sea Host creates a brand-new automatic Last-Ship-Standing round including ALL waiting captains! */
+  /** Sea Host creates a brand-new automatic Last-Ship-Standing round including ALL waiting spectators! */
   function hostCreateRound(roundNumber: number): void {
     const allHumans = mp.getAllHumanSessionIds();
     const nextRound: RoundStatePayload = {
       roundNumber,
       phase: 'countdown',
-      phaseEndsAtMs: Date.now() + 4000,
+      phaseEndsAtMs: Date.now() + 2200,
       participantSessions: allHumans.length > 0 ? allHumans : [mp.localSessionId],
       eliminatedSessions: [],
       winnerName: '',
@@ -1464,10 +1505,10 @@ async function bootstrap(): Promise<void> {
     };
     applyRoundStateLocally(nextRound);
     mp.broadcastRoundState(nextRound);
-    roundBroadcastTimer = 0.85;
+    roundBroadcastTimer = 0.75;
   }
 
-  /** Sea Host advances countdown -> active -> ended (when <= 1 survivor!) -> next automatic round! */
+  /** Sea Host advances countdown -> active -> brief victory celebration (2.2s) -> automatic match restart! */
   function tickHostRoundManager(dt: number): void {
     if (!mp.isHost) return;
 
@@ -1482,7 +1523,7 @@ async function bootstrap(): Promise<void> {
     const allHumans = mp.getAllHumanSessionIds();
 
     if (currentRound.phase === 'countdown') {
-      // Let any captain arriving during the 4s countdown join this round immediately!
+      // Let any captain arriving during the brief pre-start countdown join this round immediately!
       for (const sid of allHumans) {
         if (!currentRound.participantSessions.includes(sid)) {
           currentRound.participantSessions.push(sid);
@@ -1505,7 +1546,7 @@ async function bootstrap(): Promise<void> {
           currentRound.aliveTotal = ships.filter((s) => s.alive).length;
           mp.broadcastRoundState(currentRound);
         }
-        roundBroadcastTimer = 0.85;
+        roundBroadcastTimer = 0.75;
         return;
       }
     } else if (currentRound.phase === 'active') {
@@ -1516,13 +1557,13 @@ async function bootstrap(): Promise<void> {
       currentRound.aliveTotal = aliveShips.length;
       currentRound.waitingCount = waitingCount;
 
-      // Round ONLY ends when at most 1 surviving warship remains!
+      // Round ends as soon as only 1 surviving ship remains -> brief celebration & AUTOMATIC match restart!
       if (performance.now() - roundActiveSinceMs > 2200 && aliveShips.length <= 1) {
         const winner = aliveShips[0] ?? null;
         const endedState: RoundStatePayload = {
           ...currentRound,
           phase: 'ended',
-          phaseEndsAtMs: nowEpoch + 6500,
+          phaseEndsAtMs: nowEpoch + 2200,
           winnerName: winner ? winner.name : 'Empate Naval',
           winnerFaction: winner ? winner.faction : 'corsairs',
           winnerSessionId: winner
@@ -1537,7 +1578,7 @@ async function bootstrap(): Promise<void> {
         };
         applyRoundStateLocally(endedState);
         if (currentRound) mp.broadcastRoundState(currentRound);
-        roundBroadcastTimer = 0.85;
+        roundBroadcastTimer = 0.65;
         return;
       }
     } else if (currentRound.phase === 'ended') {
@@ -1552,12 +1593,12 @@ async function bootstrap(): Promise<void> {
 
     roundBroadcastTimer -= dt;
     if (roundBroadcastTimer <= 0) {
-      roundBroadcastTimer = 0.9;
+      roundBroadcastTimer = 0.85;
       mp.broadcastRoundState(currentRound);
     }
   }
 
-  /** State 3: Live Global Multiplayer Server — Auto-create round OR enter Waiting Queue if mid-round! */
+  /** State 3: Live Global Multiplayer Server — Auto-create round OR spectate Waiting Queue if already started! */
   async function startGameplayForCaptain(profile: CaptainProfile): Promise<void> {
     if (gameMode === 'playing' && currentProfile?.id === profile.id) return;
 
@@ -1589,11 +1630,11 @@ async function bootstrap(): Promise<void> {
     cameraCtrl.snapTo(0, 0, 0.4, 9);
 
     await mp.joinRoom(globalRoom.id, profile, ships);
-    // Brief sync window to receive an existing Host's active round; if none exists, we automatically launch Rodada #1!
-    awaitingHostSyncUntilMs = performance.now() + (mp.onlinePlayerCount > 1 ? 950 : 380);
+    // Safe sync window for Presence + Host HELLO/ROUND_STATE so a latecomer ALWAYS enters as Spectator if a match is running!
+    awaitingHostSyncUntilMs = performance.now() + 1450;
     hud.updateNetworkStatus(mp.getHudStatus());
     hud.showToast(
-      `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Conectando à rodada…`
+      `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Sincronizando partida…`
     );
   }
 
@@ -2018,6 +2059,25 @@ async function bootstrap(): Promise<void> {
           spectatingName: specShip ? specShip.name : null,
           localWon: currentRound.winnerSessionId === mp.localSessionId,
         });
+      } else if (localRoundStatus === 'waiting_queue') {
+        const specShip = resolveSpectateShip();
+        hud.updateRoundView({
+          round: {
+            roundNumber: 1,
+            phase: 'active',
+            phaseEndsAtMs: 0,
+            participantSessions: [],
+            eliminatedSessions: [],
+            winnerName: '',
+            winnerFaction: 'corsairs',
+            winnerSessionId: '',
+            aliveTotal: ships.filter((s) => s.alive).length,
+            waitingCount: 1,
+          },
+          localStatus: 'waiting_queue',
+          spectatingName: specShip ? specShip.name : null,
+          localWon: false,
+        });
       }
     }
   }
@@ -2101,7 +2161,8 @@ async function bootstrap(): Promise<void> {
         renderTime,
         true,
         undefined,
-        1.0
+        1.0,
+        true
       );
       const pick = shipRenderer.getShipPickData(showcaseShip.id);
       if (pick && builderEditor) {
