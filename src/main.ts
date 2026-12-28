@@ -32,6 +32,7 @@ import {
   GHOST_MIST_CONFIG,
   ShipEntity,
   type DestroyedBlockEvent,
+  type RepairedBlockEvent,
 } from './simulation/ShipEntity';
 import { updateShipMovement } from './simulation/ShipMovement';
 import { SkillSystem } from './simulation/SkillSystem';
@@ -113,6 +114,22 @@ async function bootstrap(): Promise<void> {
         partId: d.partId,
         colorHex: d.colorHex,
         detached: d.detached,
+        isPlayer: ship.isPlayer,
+      });
+    }
+  }
+
+  function emitRepairedBlocks(ship: ShipEntity, repaired: RepairedBlockEvent[]): void {
+    for (let i = 0; i < repaired.length; i++) {
+      const r = repaired[i];
+      events.emit('block:repaired', {
+        shipId: ship.id,
+        x: r.x,
+        y: r.y,
+        z: r.z,
+        partId: r.partId,
+        colorHex: r.colorHex,
+        rebuilt: r.rebuilt,
         isPlayer: ship.isPlayer,
       });
     }
@@ -294,9 +311,12 @@ async function bootstrap(): Promise<void> {
           ? mp.findRemoteBotById(payload.entityBotId)
           : mp.findRemotePlayerByHash(payload.peerHash);
       if (!target) return;
-      const newlyBroken = target.syncDeadBlockIndices(payload.deadIndices);
-      if (newlyBroken.length > 0) {
-        emitDestroyedBlocks(target, newlyBroken);
+      const syncRes = target.syncDeadBlockIndices(payload.deadIndices);
+      if (syncRes.broken.length > 0) {
+        emitDestroyedBlocks(target, syncRes.broken);
+      }
+      if (syncRes.rebuilt.length > 0) {
+        emitRepairedBlocks(target, syncRes.rebuilt);
       }
     },
     onPeerJoined: (peer) => {
@@ -1641,6 +1661,10 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
+      const repairRes = s.tickCrewRegeneration(dt);
+      if (repairRes.repairedBlocks.length > 0) {
+        emitRepairedBlocks(s, repairRes.repairedBlocks);
+      }
       const ev = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
       if (ev.landing) {
         events.emit('water:splash', {
@@ -1859,7 +1883,13 @@ async function bootstrap(): Promise<void> {
 
     for (let i = 0; i < ships.length; i++) {
       const s = ships[i];
-      s.tickCrewRegeneration(dt);
+      const repairRes = s.tickCrewRegeneration(dt);
+      if (repairRes.repairedBlocks.length > 0) {
+        emitRepairedBlocks(s, repairRes.repairedBlocks);
+      }
+      if (repairRes.rebuiltAny) {
+        dirtyBlockSyncIds.add(s.id);
+      }
       const moveEvents = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
       if (moveEvents.dutchmanSubmerged) {
         events.emit('dutchman:submerge', {

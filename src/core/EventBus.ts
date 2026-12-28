@@ -58,6 +58,16 @@ export interface GameEvents {
     detached: boolean;
     isPlayer: boolean;
   };
+  'block:repaired': {
+    shipId: number;
+    x: number;
+    y: number;
+    z: number;
+    partId: PartId;
+    colorHex: string;
+    rebuilt: boolean;
+    isPlayer: boolean;
+  };
   'supply:collected': {
     shipId: number;
     x: number;

@@ -36,6 +36,10 @@ export interface RuntimeBlock {
   maxHp: number;
   alive: boolean;
   hitFlash: number;
+  /** 0 = idle, 0..1 = elastic pop-in reconstruction animation when crew rebuilds this block! */
+  repairAnim: number;
+  /** 0..1 = brief subtle pulse when crew actively mends this intact damaged block */
+  repairPulse: number;
 }
 
 export interface DestroyedBlockEvent {
@@ -45,6 +49,15 @@ export interface DestroyedBlockEvent {
   partId: PartId;
   colorHex: string;
   detached: boolean;
+}
+
+export interface RepairedBlockEvent {
+  x: number;
+  y: number;
+  z: number;
+  partId: PartId;
+  colorHex: string;
+  rebuilt: boolean;
 }
 
 export type AIState = 'patrol' | 'engage' | 'flee';
@@ -156,6 +169,8 @@ export class ShipEntity {
   public unlockedTechs: readonly PartId[] | undefined;
   public timeSinceLastHit = 10;
   private crewRegenAccum = 0;
+  private crewRebuildAccum = 0;
+  private crewHealFxTimer = 0;
   /** Session-earned Gold & Faction XP from combat & round victories */
   public factionXp = 0;
 
@@ -339,12 +354,17 @@ export class ShipEntity {
         maxHp,
         alive: true,
         hitFlash: 0,
+        repairAnim: 0,
+        repairPulse: 0,
       };
     });
 
     this.recomputeModularStats(true);
     this.ammoInSalvo = this.stats.shotsPerSalvo;
     this.reloadTimer = 0;
+    this.crewRegenAccum = 0;
+    this.crewRebuildAccum = 0;
+    this.crewHealFxTimer = 0;
   }
 
   private buildStatsFromMetrics(m: CompiledShipMetrics): ShipStats {
@@ -426,44 +446,191 @@ export class ShipEntity {
     this.hasGreekFireSkill = m.skills.greek;
   }
 
+  /** Helper to transform a block's local grid position into current world coordinates */
+  private blockToWorldPos(b: RuntimeBlock): { x: number; y: number; z: number } {
+    const sinF = Math.sin(this.yaw);
+    const cosF = Math.cos(this.yaw);
+    const bx = b.x * VOXEL_SIZE;
+    const by = (b.y + 0.5) * VOXEL_SIZE;
+    const bz = b.z * VOXEL_SIZE;
+    return {
+      x: this.x + cosF * bx + sinF * bz,
+      y: this.y + by,
+      z: this.z - sinF * bx + cosF * bz,
+    };
+  }
+
   /**
-   * Active Crew Regeneration: deck crewmates steadily repair damaged intact blocks!
-   * Faster (1.75x) when out of combat for 4s; prioritizes Captain's Helm, then weapons/sails, then hull!
+   * Active Crew Regeneration & Block Reconstruction:
+   * 1. Advances pop-in & pulse repair animations on every block (including remote ships!).
+   * 2. While crew > 0, steadily repairs damaged intact blocks AND rebuilds destroyed blocks
+   *    one by one outward from intact hull/Helm with full pop-in animation!
    */
-  tickCrewRegeneration(dt: number): number {
-    if (!this.alive || this.isRemoteControlled || this.crewRegenPerSec <= 0) return 0;
-    this.timeSinceLastHit += dt;
-    const rateMult = this.timeSinceLastHit >= 4.0 ? 1.75 : 1.0;
-    this.crewRegenAccum += this.crewRegenPerSec * rateMult * dt;
-    if (this.crewRegenAccum < 1.0) return 0;
+  tickCrewRegeneration(dt: number): {
+    healed: number;
+    repairedBlocks: RepairedBlockEvent[];
+    rebuiltAny: boolean;
+  } {
+    const repairedBlocks: RepairedBlockEvent[] = [];
 
-    let budget = Math.floor(this.crewRegenAccum);
-    this.crewRegenAccum -= budget;
-    let totalHealed = 0;
-
-    // Priority passes: 0 = Captain's Helm, 1 = Cannons/Sails, 2 = Hull blocks
-    for (let pass = 0; pass < 3 && budget > 0; pass++) {
-      for (let i = 0; i < this.blocks.length && budget > 0; i++) {
-        const b = this.blocks[i];
-        if (!b.alive || b.hp >= b.maxHp) continue;
-        const spec = PARTS_CATALOG[b.partId];
-        const tierPass = spec?.isHelm ? 0 : spec?.cannon || spec?.sailArea ? 1 : 2;
-        if (tierPass !== pass) continue;
-        const heal = Math.min(budget, b.maxHp - b.hp);
-        b.hp += heal;
-        budget -= heal;
-        totalHealed += heal;
+    // Always advance visual repair animations smoothly on every ship (even remote ships!)
+    for (let i = 0; i < this.blocks.length; i++) {
+      const b = this.blocks[i];
+      if (b.repairAnim > 0) {
+        b.repairAnim += dt / 0.58;
+        if (b.repairAnim >= 1) b.repairAnim = 0;
+      }
+      if (b.repairPulse > 0) {
+        b.repairPulse = Math.max(0, b.repairPulse - dt * 2.2);
       }
     }
 
-    if (totalHealed > 0) {
+    if (!this.alive || this.isRemoteControlled || this.activeCrew <= 0 || this.crewRegenPerSec <= 0) {
+      return { healed: 0, repairedBlocks, rebuiltAny: false };
+    }
+
+    this.timeSinceLastHit += dt;
+    if (this.crewHealFxTimer > 0) {
+      this.crewHealFxTimer = Math.max(0, this.crewHealFxTimer - dt);
+    }
+    const rateMult = this.timeSinceLastHit >= 3.5 ? 1.85 : 1.0;
+
+    // 1. Repair damaged intact blocks first
+    this.crewRegenAccum += this.crewRegenPerSec * rateMult * dt;
+    let totalHealed = 0;
+    let healedTarget: RuntimeBlock | null = null;
+
+    if (this.crewRegenAccum >= 1.0) {
+      let budget = Math.floor(this.crewRegenAccum);
+      this.crewRegenAccum -= budget;
+
+      for (let pass = 0; pass < 3 && budget > 0; pass++) {
+        for (let i = 0; i < this.blocks.length && budget > 0; i++) {
+          const b = this.blocks[i];
+          if (!b.alive || b.hp >= b.maxHp) continue;
+          const spec = PARTS_CATALOG[b.partId];
+          const tierPass = spec?.isHelm ? 0 : spec?.cannon || spec?.sailArea ? 1 : 2;
+          if (tierPass !== pass) continue;
+          const heal = Math.min(budget, b.maxHp - b.hp);
+          b.hp += heal;
+          budget -= heal;
+          totalHealed += heal;
+          if (!healedTarget) healedTarget = b;
+        }
+      }
+    }
+
+    if (totalHealed > 0 && healedTarget) {
+      healedTarget.repairPulse = Math.max(healedTarget.repairPulse, 0.72);
+      if (this.crewHealFxTimer <= 0) {
+        this.crewHealFxTimer = 0.55;
+        const wp = this.blockToWorldPos(healedTarget);
+        repairedBlocks.push({
+          x: wp.x,
+          y: wp.y,
+          z: wp.z,
+          partId: healedTarget.partId,
+          colorHex: PARTS_CATALOG[healedTarget.partId]?.color ?? '#8f5c38',
+          rebuilt: false,
+        });
+      }
       let intactSum = 0;
       for (let i = 0; i < this.blocks.length; i++) {
         if (this.blocks[i].alive) intactSum += this.blocks[i].hp;
       }
       this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactSum));
     }
-    return totalHealed;
+
+    // 2. Rebuild destroyed blocks back onto the ship (strictly adjacent to surviving intact blocks!)
+    let hasDestroyed = false;
+    for (let i = 0; i < this.blocks.length; i++) {
+      if (!this.blocks[i].alive && !isHelmPart(this.blocks[i].partId)) {
+        hasDestroyed = true;
+        break;
+      }
+    }
+
+    let rebuiltAny = false;
+    if (hasDestroyed) {
+      // Crew works faster rebuilding missing blocks when out of combat (1.85x), steady during battle!
+      this.crewRebuildAccum += this.crewRegenPerSec * rateMult * 1.15 * dt;
+
+      // Build set of currently alive occupied grid cells to find 6-neighbor adjacent rebuild candidates
+      const aliveCells = new Set<string>();
+      const helmBlock = this.blocks.find((b) => b.alive && isHelmPart(b.partId)) ?? null;
+      const helmSupportKeys = new Set<string>();
+      if (helmBlock && helmBlock.y >= 1) {
+        for (const sc of getHelmSupportCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.facing)) {
+          helmSupportKeys.add(blockKey(sc.x, sc.y, sc.z));
+        }
+      }
+
+      for (let i = 0; i < this.blocks.length; i++) {
+        const b = this.blocks[i];
+        if (!b.alive) continue;
+        for (const c of getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing)) {
+          aliveCells.add(blockKey(c.x, c.y, c.z));
+        }
+      }
+
+      // Pick highest-priority destroyed block that directly touches an alive block
+      let candidate: RuntimeBlock | null = null;
+      let candidatePriority = 99;
+      for (let i = 0; i < this.blocks.length; i++) {
+        const b = this.blocks[i];
+        if (b.alive || isHelmPart(b.partId)) continue;
+        const touchesAlive =
+          aliveCells.has(blockKey(b.x + 1, b.y, b.z)) ||
+          aliveCells.has(blockKey(b.x - 1, b.y, b.z)) ||
+          aliveCells.has(blockKey(b.x, b.y + 1, b.z)) ||
+          aliveCells.has(blockKey(b.x, b.y - 1, b.z)) ||
+          aliveCells.has(blockKey(b.x, b.y, b.z + 1)) ||
+          aliveCells.has(blockKey(b.x, b.y, b.z - 1));
+        if (!touchesAlive) continue;
+
+        const spec = PARTS_CATALOG[b.partId];
+        const prio = helmSupportKeys.has(blockKey(b.x, b.y, b.z))
+          ? 0
+          : spec?.category === 'hull'
+            ? 1
+            : spec?.cannon || spec?.sailArea
+              ? 2
+              : 3;
+        if (prio < candidatePriority) {
+          candidatePriority = prio;
+          candidate = b;
+          if (prio === 0) break;
+        }
+      }
+
+      if (candidate) {
+        // Rebuilding cost scales fairly with block durability (min 28, capped at 75 so heavy armor still restores smoothly!)
+        const rebuildCost = Math.max(28, Math.min(75, Math.round(candidate.maxHp * 0.42)));
+        if (this.crewRebuildAccum >= rebuildCost) {
+          this.crewRebuildAccum -= rebuildCost;
+          candidate.alive = true;
+          candidate.hp = Math.max(20, Math.round(candidate.maxHp * 0.65));
+          candidate.repairAnim = 0.001;
+          candidate.repairPulse = 1.0;
+          rebuiltAny = true;
+
+          this.recomputeModularStats(false);
+          const wp = this.blockToWorldPos(candidate);
+          repairedBlocks.push({
+            x: wp.x,
+            y: wp.y,
+            z: wp.z,
+            partId: candidate.partId,
+            colorHex: PARTS_CATALOG[candidate.partId]?.color ?? '#8f5c38',
+            rebuilt: true,
+          });
+        }
+      }
+    } else {
+      this.crewRebuildAccum = 0;
+    }
+
+    return { healed: totalHealed, repairedBlocks, rebuiltAny };
   }
 
   /** Returns intact cannons mounted on the requested side (+1 port, -1 starboard) */
@@ -605,6 +772,8 @@ export class ShipEntity {
         }
         b.hp = 0;
         b.alive = false;
+        b.repairAnim = 0;
+        b.repairPulse = 0;
         anyBlockDestroyed = true;
         if (isHelmPart(b.partId)) coreDestroyed = true;
         pushDestroyed(b, false);
@@ -634,6 +803,8 @@ export class ShipEntity {
         if (nb.hp <= 0) {
           nb.hp = 0;
           nb.alive = false;
+          nb.repairAnim = 0;
+          nb.repairPulse = 0;
           anyBlockDestroyed = true;
           if (isHelmPart(nb.partId)) coreDestroyed = true;
           pushDestroyed(nb, false);
@@ -692,6 +863,8 @@ export class ShipEntity {
         if (!connected.has(blockKey(b.x, b.y, b.z))) {
           b.alive = false;
           b.hp = 0;
+          b.repairAnim = 0;
+          b.repairPulse = 0;
           pushDestroyed(b, true);
         }
       }
@@ -718,38 +891,54 @@ export class ShipEntity {
     return out;
   }
 
-  /** Applies destroyed block indices received from a remote ship and returns newly broken blocks for VFX! */
-  syncDeadBlockIndices(deadIndices: readonly number[]): DestroyedBlockEvent[] {
-    const newlyBroken: DestroyedBlockEvent[] = [];
+  /** Applies destroyed & crew-rebuilt block indices received from a remote ship and returns VFX events! */
+  syncDeadBlockIndices(
+    deadIndices: readonly number[]
+  ): { broken: DestroyedBlockEvent[]; rebuilt: RepairedBlockEvent[] } {
+    const broken: DestroyedBlockEvent[] = [];
+    const rebuilt: RepairedBlockEvent[] = [];
     const deadSet = new Set(deadIndices);
-    const sinF = Math.sin(this.yaw);
-    const cosF = Math.cos(this.yaw);
-    let changed = false;
+    let hitChanged = false;
+    let rebuildChanged = false;
 
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i];
       if (b.alive && deadSet.has(i)) {
         b.alive = false;
         b.hp = 0;
-        changed = true;
-        const bx = b.x * VOXEL_SIZE;
-        const by = (b.y + 0.5) * VOXEL_SIZE;
-        const bz = b.z * VOXEL_SIZE;
-        newlyBroken.push({
-          x: this.x + cosF * bx + sinF * bz,
-          y: this.y + by,
-          z: this.z - sinF * bx + cosF * bz,
+        b.repairAnim = 0;
+        hitChanged = true;
+        const wp = this.blockToWorldPos(b);
+        broken.push({
+          x: wp.x,
+          y: wp.y,
+          z: wp.z,
           partId: b.partId,
           colorHex: PARTS_CATALOG[b.partId]?.color ?? '#8f5c38',
           detached: false,
         });
+      } else if (!b.alive && !deadSet.has(i)) {
+        b.alive = true;
+        b.hp = Math.max(20, Math.round(b.maxHp * 0.65));
+        b.repairAnim = 0.001;
+        b.repairPulse = 1.0;
+        rebuildChanged = true;
+        const wp = this.blockToWorldPos(b);
+        rebuilt.push({
+          x: wp.x,
+          y: wp.y,
+          z: wp.z,
+          partId: b.partId,
+          colorHex: PARTS_CATALOG[b.partId]?.color ?? '#8f5c38',
+          rebuilt: true,
+        });
       }
     }
-    if (changed) {
-      this.hitFlash = 1.0;
+    if (hitChanged || rebuildChanged) {
+      if (hitChanged) this.hitFlash = 1.0;
       this.recomputeModularStats(false);
     }
-    return newlyBroken;
+    return { broken, rebuilt };
   }
 
   /** Snapshots current transform before a fixed simulation step so ShipRenderer & Camera interpolate at full Hz! */

@@ -6,16 +6,24 @@ import { shipStyleSignature } from '../core/ShipStyle';
 import type { ShipEntity } from '../simulation/ShipEntity';
 import type { IslandCollider } from '../world/ChunkGenerator';
 import { getWaveHeight } from '../world/OceanWaveField';
+import { VOXEL_SIZE } from '../core/ShipBlueprint';
 import {
   buildModularShipVisual,
+  facingToYaw,
   type ModularShipVisualResult,
 } from './ModularShipBuilder';
+
+interface RepairCageSlot {
+  mesh: THREE.LineSegments;
+  mat: THREE.LineBasicMaterial;
+}
 
 interface ShipVisual {
   root: THREE.Group;
   hullPivot: THREE.Group;
   blueprintVersion: number;
   modular: ModularShipVisualResult;
+  repairCages: RepairCageSlot[];
   aimIndicator: THREE.Group | null;
   aimMaterials: THREE.MeshBasicMaterial[];
   ringMesh: THREE.Mesh;
@@ -37,6 +45,7 @@ export class ShipRenderer {
   private readonly ringGeom: THREE.RingGeometry;
   private readonly hpBgGeom = new THREE.PlaneGeometry(3.2, 0.36);
   private readonly hpFillGeom = new THREE.PlaneGeometry(3.04, 0.22);
+  private readonly repairCageGeom = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.42, 1.42, 1.42));
   // Pre-allocated scratch objects -> ZERO per-frame GC spikes on mobile!
   private readonly aliveIds = new Set<number>();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -226,6 +235,21 @@ export class ShipRenderer {
 
     this.drawNameplate(labelCanvas, labelTexture, ship);
 
+    // Pooled local-space 3D repair scaffold cages attached to hullPivot (moves & pitches with the ship!)
+    const repairCages: RepairCageSlot[] = [];
+    for (let c = 0; c < 6; c++) {
+      const mat = new THREE.LineBasicMaterial({
+        color: 0x64ffda,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.LineSegments(this.repairCageGeom, mat);
+      mesh.visible = false;
+      hullPivot.add(mesh);
+      repairCages.push({ mesh, mat });
+    }
+
     this.container.add(root);
 
     return {
@@ -233,6 +257,7 @@ export class ShipRenderer {
       hullPivot,
       blueprintVersion: ship.blueprintVersion,
       modular,
+      repairCages,
       aimIndicator,
       aimMaterials,
       ringMesh,
@@ -372,11 +397,67 @@ export class ShipRenderer {
     vis.hullPivot.rotation.set(ipitch, 0, iroll + recoilRoll);
     vis.hullPivot.position.set(-ship.recoilOffset * 0.26 * iscale * ship.recoilSide, 0, 0);
 
-    // Real-time O(1) block-by-block destruction visibility sync (Robocraft / Crossout!)
+    // Real-time O(1) block-by-block destruction visibility + elastic crew-repair pop-in animation!
+    let cageSlot = 0;
     for (let i = 0; i < vis.modular.blockVisuals.length; i++) {
       const bv = vis.modular.blockVisuals[i];
       const runtimeBlock = ship.blocks[bv.idx];
-      bv.group.visible = runtimeBlock ? runtimeBlock.alive : false;
+      const alive = Boolean(runtimeBlock && runtimeBlock.alive);
+      bv.group.visible = alive;
+      if (!alive || !runtimeBlock) continue;
+
+      const baseY = (bv.y + 0.5) * VOXEL_SIZE;
+      const baseYaw = facingToYaw(runtimeBlock.facing);
+
+      if (runtimeBlock.repairAnim > 0 && runtimeBlock.repairAnim < 1) {
+        // Elastic pop-in + drop-settle + subtle twist-lock as crew rebuilds the block!
+        const t = runtimeBlock.repairAnim;
+        const inv = 1 - t;
+        const eased = 1 - inv * inv * inv;
+        const popScale =
+          t < 0.68
+            ? 0.14 + (t / 0.68) * 1.06
+            : 1.2 - ((t - 0.68) / 0.32) * 0.2;
+        bv.group.scale.set(popScale, popScale * (0.85 + 0.15 * eased), popScale);
+        bv.group.position.y = baseY + inv * inv * 0.72;
+        bv.group.rotation.y = baseYaw + inv * inv * 0.38;
+
+        // Glowing emerald -> gold scaffold wireframe locked onto the moving, pitching ship!
+        if (cageSlot < vis.repairCages.length) {
+          const cage = vis.repairCages[cageSlot++];
+          cage.mesh.visible = true;
+          cage.mesh.position.set(bv.x * VOXEL_SIZE, bv.group.position.y, bv.z * VOXEL_SIZE);
+          const cageScale = 1.28 - t * 0.24 + Math.sin(t * Math.PI * 3) * 0.04;
+          cage.mesh.scale.setScalar(cageScale);
+          cage.mesh.rotation.set(0, baseYaw + inv * 0.55, 0);
+          cage.mat.opacity = Math.sin(t * Math.PI) * 0.95;
+          cage.mat.color.setHex(t < 0.45 ? 0x64ffda : 0xffd54f);
+        }
+      } else if (runtimeBlock.repairPulse > 0.01) {
+        // Gentle hammer-mend micro-pulse while crew repairs an intact damaged block
+        const p = runtimeBlock.repairPulse;
+        const bump = 1 + Math.sin(p * Math.PI) * 0.075;
+        bv.group.scale.setScalar(bump);
+        bv.group.position.y = baseY;
+        bv.group.rotation.y = baseYaw;
+
+        if (p > 0.15 && cageSlot < vis.repairCages.length) {
+          const cage = vis.repairCages[cageSlot++];
+          cage.mesh.visible = true;
+          cage.mesh.position.set(bv.x * VOXEL_SIZE, baseY, bv.z * VOXEL_SIZE);
+          cage.mesh.scale.setScalar(1.06 + Math.sin(p * Math.PI) * 0.06);
+          cage.mesh.rotation.set(0, baseYaw, 0);
+          cage.mat.opacity = Math.sin(p * Math.PI) * 0.62;
+          cage.mat.color.setHex(0x34d399);
+        }
+      } else {
+        if (bv.group.scale.x !== 1 || bv.group.scale.y !== 1) bv.group.scale.setScalar(1);
+        if (bv.group.position.y !== baseY) bv.group.position.y = baseY;
+        if (bv.group.rotation.y !== baseYaw) bv.group.rotation.y = baseYaw;
+      }
+    }
+    for (; cageSlot < vis.repairCages.length; cageSlot++) {
+      vis.repairCages[cageSlot].mesh.visible = false;
     }
 
     // AAA multi-harmonic organic wind gusts, luffing sail flutter at low speed, and smooth yardarm turn trim!
@@ -565,6 +646,9 @@ export class ShipRenderer {
     this.container.remove(vis.root);
     for (const d of vis.modular.disposables) {
       d.dispose();
+    }
+    for (const c of vis.repairCages) {
+      c.mat.dispose();
     }
     (vis.ringMesh.material as THREE.Material).dispose();
     vis.labelTexture.dispose();

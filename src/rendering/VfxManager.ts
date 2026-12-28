@@ -338,6 +338,49 @@ export class VfxManager {
       });
     });
 
+    // 2c. Crew Block Repair / Reconstruction Animation: emerald-gold carpentry sparks + restoration ring!
+    events.on('block:repaired', (e) => {
+      if (e.rebuilt) {
+        // Golden carpentry hammer sparks + bright emerald restoration motes
+        this.burst(e.x, e.y + 0.15, e.z, this.isTouchDevice ? 6 : 12, {
+          behavior: 'ember',
+          colors: [0x64ffda, 0x34d399, 0xffe066, 0xffffff],
+          speed: 5.2,
+          upSpeed: 5.8,
+          drag: 2.2,
+          gravity: -1.8,
+          size: 0.24,
+          maxAge: 0.72,
+        });
+        this.spawnRing({
+          x: e.x,
+          y: e.y,
+          z: e.z,
+          nx: 0,
+          ny: 1,
+          nz: 0,
+          startRadius: 0.45,
+          endRadius: 2.15,
+          maxAge: 0.45,
+          colorHex: 0x64ffda,
+          opacity: 0.75,
+          followWave: false,
+        });
+      } else {
+        // Gentle rising green-gold repair sparkles while crew mends damaged blocks
+        this.burst(e.x, e.y + 0.3, e.z, this.isTouchDevice ? 2 : 4, {
+          behavior: 'ember',
+          colors: [0x34d399, 0x64ffda, 0xffd54f],
+          speed: 2.0,
+          upSpeed: 3.6,
+          drag: 2.4,
+          gravity: -1.2,
+          size: 0.18,
+          maxAge: 0.62,
+        });
+      }
+    });
+
     // 3. Ship-to-ship ramming: splinters + foam spray + expanding water wave ring
     events.on('ship:ram', (e) => {
       this.burst(e.x, e.y, e.z, Math.round(12 + e.intensity * 14), {
