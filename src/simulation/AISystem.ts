@@ -1,9 +1,18 @@
 import { WORLD_CONFIG } from '../config/worldConfig';
+import type { SkillModuleKey } from '../config/factions';
 import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
 import type { IslandCollider } from '../world/ChunkGenerator';
 import type { WhirlpoolHazard } from '../world/WhirlpoolSystem';
 import type { SupplyDrop } from './LootSystem';
 import { BOT_NAMES, ShipEntity } from './ShipEntity';
+
+export type AiSkillCastCallback = (
+  caster: ShipEntity,
+  skill: SkillModuleKey,
+  targetX: number,
+  targetZ: number,
+  dirYaw: number
+) => void;
 
 const TWO_PI = Math.PI * 2;
 function normalizeAngle(a: number): number {
@@ -83,7 +92,8 @@ export class AISystem {
     ships: ShipEntity[],
     drops: SupplyDrop[],
     colliders: IslandCollider[],
-    whirlpools: readonly WhirlpoolHazard[]
+    whirlpools: readonly WhirlpoolHazard[],
+    onCastSkill?: AiSkillCastCallback
   ): void {
     // 1. Clean up fully sunk wrecks and overly strayed bots
     for (let i = ships.length - 1; i >= 0; i--) {
@@ -105,10 +115,10 @@ export class AISystem {
       this.spawnTimer = 1.1;
     }
 
-    // 3. Drive free-for-all broadside combat + soft arena leash so ships keep clashing on screen
+    // 3. Drive free-for-all broadside combat + tactical skills + soft arena leash so ships keep clashing on screen
     for (const ship of ships) {
       if (!ship.alive) continue;
-      this.driveShip(ship, ships, drops, dt, colliders, whirlpools);
+      this.driveShip(ship, ships, drops, dt, colliders, whirlpools, onCastSkill);
       const distFromCenter = Math.hypot(ship.x - centerX, ship.z - centerZ);
       if (distFromCenter > 78) {
         const pullYaw = Math.atan2(centerX - ship.x, centerZ - ship.z);
@@ -257,8 +267,9 @@ export class AISystem {
       if (!placed) continue;
 
       const identity = this.allocateUniqueIdentity(ships);
+      // Rich mix of faction raiders, frigates & apex warships (~80% carry faction skills!) + starter sloops
       const roll = Math.random();
-      const presetSupplies = roll < 0.45 ? 0 : roll < 0.8 ? 8 : 20;
+      const presetSupplies = roll < 0.2 ? 0 : roll < 0.56 ? 8 : roll < 0.86 ? 20 : 38;
       const enemy = new ShipEntity(false, placedX, placedZ, placedYaw, presetSupplies, identity);
       enemy.netBotId = this.nextNetBotId++;
       enemy.netNameIdx = identity.nameIdx;
@@ -271,7 +282,7 @@ export class AISystem {
   /**
    * Drives AI ships in a Last-Ship-Standing round:
    * - ZERO mid-round respawns or reinforcements (dead ships stay eliminated until the next round!)
-   * - Soft battle-arena leash keeps surviving ships hunting each other so every round finishes decisively.
+   * - Soft battle-arena leash keeps surviving ships hunting each other and casting faction skills decisively.
    */
   updateRound(
     dt: number,
@@ -279,7 +290,8 @@ export class AISystem {
     arenaCenterZ: number,
     ships: ShipEntity[],
     colliders: IslandCollider[],
-    whirlpools: readonly WhirlpoolHazard[]
+    whirlpools: readonly WhirlpoolHazard[],
+    onCastSkill?: AiSkillCastCallback
   ): void {
     // 1. Clean up only fully sunk AI wrecks (never despawn alive round fighters!)
     for (let i = ships.length - 1; i >= 0; i--) {
@@ -290,10 +302,10 @@ export class AISystem {
       }
     }
 
-    // 2. Drive surviving local AI ships with arena-wide hunting & soft 135m ring containment
+    // 2. Drive surviving local AI ships with arena-wide hunting, tactical skill casting & soft 135m containment
     for (const ship of ships) {
       if (ship.isPlayer || ship.isRemotePlayer || ship.isRemoteControlled || !ship.alive) continue;
-      this.driveShip(ship, ships, [], dt, colliders, whirlpools);
+      this.driveShip(ship, ships, [], dt, colliders, whirlpools, onCastSkill);
       const distFromCenter = Math.hypot(ship.x - arenaCenterX, ship.z - arenaCenterZ);
       if (distFromCenter > 135) {
         const pullYaw = Math.atan2(arenaCenterX - ship.x, arenaCenterZ - ship.z);
@@ -447,14 +459,24 @@ export class AISystem {
     drops: SupplyDrop[],
     dt: number,
     colliders: IslandCollider[],
-    whirlpools: readonly WhirlpoolHazard[]
+    whirlpools: readonly WhirlpoolHazard[],
+    onCastSkill?: AiSkillCastCallback
   ): void {
     ship.aiTimer -= dt;
+    if (ship.aiSkillTimer > 0) ship.aiSkillTimer = Math.max(0, ship.aiSkillTimer - dt);
     ship.inputFire = false;
     ship.inputReload = false;
 
     const target = this.selectTarget(ship, ships);
     const nearbyChest = this.findNearbyChest(ship, drops);
+
+    if (onCastSkill && ship.aiSkillTimer <= 0 && target && !target.isUntouchable && ship.dutchmanPhase === 'none') {
+      if (this.tryCastTacticalSkill(ship, target, whirlpools, onCastSkill)) {
+        ship.aiSkillTimer = 4.6 + Math.random() * 4.4;
+      } else {
+        ship.aiSkillTimer = 0.65;
+      }
+    }
 
     let dirX = 0;
     let dirZ = 0;
@@ -598,6 +620,76 @@ export class AISystem {
 
     ship.inputSteer = Math.max(-1, Math.min(1, angleDiff * 2.2));
     ship.inputThrottle = desiredThrottle;
+  }
+
+  /** Evaluates all faction skills mounted on an AI warship and casts the best tactical option! */
+  private tryCastTacticalSkill(
+    ship: ShipEntity,
+    target: ShipEntity,
+    whirlpools: readonly WhirlpoolHazard[],
+    onCastSkill: AiSkillCastCallback
+  ): boolean {
+    const dx = target.x - ship.x;
+    const dz = target.z - ship.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const hpRatio = ship.hp / Math.max(1, ship.stats.maxHp);
+
+    // 1. Phantom Mist (defensive escape when wounded under fire, fleeing, or caught near a whirlpool)
+    if (ship.ghostMistReady) {
+      let inWhirlpoolDanger = false;
+      for (let i = 0; i < whirlpools.length; i++) {
+        const wp = whirlpools[i];
+        if (wp.intensity > 0.35 && Math.hypot(ship.x - wp.x, ship.z - wp.z) < wp.damageRadius * 1.9) {
+          inWhirlpoolDanger = true;
+          break;
+        }
+      }
+      if ((hpRatio < 0.62 && ship.timeSinceLastHit < 3.5) || ship.aiState === 'flee' || inWhirlpoolDanger) {
+        onCastSkill(ship, 'ghost', ship.x, ship.z, ship.yaw);
+        return true;
+      }
+    }
+
+    // 2. Flying Dutchman (aggressive underwater dive & breach ambush at medium range!)
+    if (ship.dutchmanReady && dist >= 18 && dist <= 68 && hpRatio > 0.25) {
+      const leadSec = Math.min(1.65, dist / 34);
+      const predX = target.x + target.vx * leadSec * 0.72 + (Math.random() - 0.5) * 4;
+      const predZ = target.z + target.vz * leadSec * 0.72 + (Math.random() - 0.5) * 4;
+      const dirYaw = Math.atan2(predX - ship.x, predZ - ship.z);
+      onCastSkill(ship, 'dutchman', predX, predZ, dirYaw);
+      return true;
+    }
+
+    // 3. Mortar Barrage (long/mid-range artillery leading enemy motion with telegraphed red zones!)
+    if (ship.mortarReady && dist >= 20 && dist <= 94) {
+      const leadSec = 1.45;
+      const aimX = target.x + target.vx * leadSec * 0.75 + (Math.random() - 0.5) * 6.5;
+      const aimZ = target.z + target.vz * leadSec * 0.75 + (Math.random() - 0.5) * 6.5;
+      onCastSkill(ship, 'mortar', aimX, aimZ, ship.yaw);
+      return true;
+    }
+
+    // 4. Greek Fire Barrel (mid-range burning emerald sea trap across target's path!)
+    if (ship.greekFireReady && dist >= 14 && dist <= 62) {
+      const aimX = target.x + target.vx * 0.9 + (Math.random() - 0.5) * 4.5;
+      const aimZ = target.z + target.vz * 0.9 + (Math.random() - 0.5) * 4.5;
+      onCastSkill(ship, 'greek', aimX, aimZ, ship.yaw);
+      return true;
+    }
+
+    // 5. Explosive Bomb Barrels (close-quarters trap or minefield dropped in front of pursuing enemy!)
+    if (ship.barrelReady && dist <= 38) {
+      const fx = Math.sin(ship.yaw);
+      const fz = Math.cos(ship.yaw);
+      const dotFwd = (dx * fx + dz * fz) / dist;
+      // If chased from behind, drop behind stern; otherwise toss across enemy bow path!
+      const dropX = dotFwd < 0.1 ? ship.x - fx * (ship.stats.effectiveLength * 0.65) : target.x + target.vx * 0.65;
+      const dropZ = dotFwd < 0.1 ? ship.z - fz * (ship.stats.effectiveLength * 0.65) : target.z + target.vz * 0.65;
+      onCastSkill(ship, 'barrel', dropX, dropZ, ship.yaw);
+      return true;
+    }
+
+    return false;
   }
 
   private isBlocked(x: number, z: number, margin: number, colliders: IslandCollider[]): boolean {

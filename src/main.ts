@@ -1,6 +1,6 @@
 import './ui/style.css';
 import * as THREE from 'three';
-import { FACTIONS } from './config/factions';
+import { FACTIONS, type SkillModuleKey } from './config/factions';
 import { AssetManager } from './core/AssetManager';
 import { AuthService, getActiveBlueprintForProfile, type CaptainProfile } from './core/AuthService';
 import { EventBus } from './core/EventBus';
@@ -228,7 +228,10 @@ async function bootstrap(): Promise<void> {
     },
     onRemoteSkillCast: (pkt: CombatPacket) => {
       if (gameMode !== 'playing' || !skills) return;
-      const caster = mp.findRemotePlayerByHash(pkt.actorHash);
+      const caster =
+        pkt.entityBotId > 0
+          ? mp.findRemoteBotById(pkt.entityBotId)
+          : mp.findRemotePlayerByHash(pkt.actorHash);
       if (!caster || !caster.alive) return;
 
       if (pkt.subKind === NetSkillId.DUTCHMAN) {
@@ -515,6 +518,65 @@ async function bootstrap(): Promise<void> {
         isPlayer: true,
         level: playerShip.stats.level,
       });
+    }
+  }
+
+  /** Executes tactical faction skills cast by AI enemy warships & syncs them to all multiplayer clients! */
+  function handleAiSkillCast(
+    caster: ShipEntity,
+    skill: SkillModuleKey,
+    targetX: number,
+    targetZ: number,
+    dirYaw: number
+  ): void {
+    if (!caster.alive || !skills) return;
+    const shouldBroadcast = gameMode === 'playing' && mp.isHost && caster.netBotId > 0;
+
+    if (skill === 'dutchman') {
+      if (caster.triggerDutchman(dirYaw)) {
+        if (shouldBroadcast) {
+          mp.broadcastSkillCast(NetSkillId.DUTCHMAN, caster.x, caster.z, dirYaw, caster.netBotId);
+        }
+        events.emit('dutchman:charge', {
+          shipId: caster.id,
+          x: caster.x,
+          z: caster.z,
+          scale: caster.renderedScale,
+          isPlayer: false,
+          level: caster.stats.level,
+        });
+      }
+    } else if (skill === 'barrel') {
+      if (skills.triggerBombBarrels(caster, false, targetX, targetZ)) {
+        if (shouldBroadcast) {
+          mp.broadcastSkillCast(NetSkillId.BARRELS, targetX, targetZ, caster.yaw, caster.netBotId);
+        }
+      }
+    } else if (skill === 'mortar') {
+      if (skills.triggerMortarBarrage(caster, targetX, targetZ, false)) {
+        if (shouldBroadcast) {
+          mp.broadcastSkillCast(NetSkillId.MORTAR, targetX, targetZ, caster.yaw, caster.netBotId);
+        }
+      }
+    } else if (skill === 'ghost') {
+      if (caster.triggerGhostMist()) {
+        if (shouldBroadcast) {
+          mp.broadcastSkillCast(NetSkillId.GHOST_MIST, caster.x, caster.z, caster.yaw, caster.netBotId);
+        }
+        events.emit('ghost:activated', {
+          x: caster.x,
+          z: caster.z,
+          scale: caster.renderedScale,
+          isPlayer: false,
+          level: caster.stats.level,
+        });
+      }
+    } else if (skill === 'greek') {
+      if (skills.triggerGreekFireBarrel(caster, targetX, targetZ, false)) {
+        if (shouldBroadcast) {
+          mp.broadcastSkillCast(NetSkillId.GREEK_FIRE, targetX, targetZ, caster.yaw, caster.netBotId);
+        }
+      }
     }
   }
 
@@ -1718,7 +1780,8 @@ async function bootstrap(): Promise<void> {
       ships,
       loot ? loot.drops : [],
       worldChunks.activeColliders,
-      whirlpools.activeHazards
+      whirlpools.activeHazards,
+      handleAiSkillCast
     );
 
     let leader: ShipEntity | null = null;
@@ -1744,6 +1807,20 @@ async function bootstrap(): Promise<void> {
         emitRepairedBlocks(s, repairRes.repairedBlocks);
       }
       const ev = updateShipMovement(s, dt, simTime, worldChunks.activeColliders);
+      if (ev.dutchmanSubmerged) {
+        events.emit('dutchman:submerge', {
+          shipId: s.id,
+          x: s.x,
+          z: s.z,
+          scale: s.renderedScale,
+          isPlayer: false,
+          level: s.stats.level,
+          mass: s.stats.mass,
+        });
+      }
+      if (ev.dutchmanEmerged) {
+        applyDutchmanEmergeImpact(s);
+      }
       if (ev.landing) {
         events.emit('water:splash', {
           x: s.x,
@@ -1947,7 +2024,8 @@ async function bootstrap(): Promise<void> {
           0,
           ships,
           worldChunks.activeColliders,
-          whirlpools.activeHazards
+          whirlpools.activeHazards,
+          handleAiSkillCast
         );
       }
     } else {
@@ -1981,7 +2059,21 @@ async function bootstrap(): Promise<void> {
         });
       }
       if (moveEvents.dutchmanEmerged) {
-        applyDutchmanEmergeImpact(s);
+        if (s.isRemoteControlled) {
+          events.emit('dutchman:emerge', {
+            shipId: s.id,
+            x: s.x,
+            z: s.z,
+            radius: Math.max(12, s.stats.effectiveLength * 1.55),
+            scale: s.renderedScale,
+            isPlayer: false,
+            level: s.stats.level,
+            mass: s.stats.mass,
+            damage: 0,
+          });
+        } else {
+          applyDutchmanEmergeImpact(s);
+        }
       }
       if (moveEvents.landing) {
         events.emit('water:splash', {

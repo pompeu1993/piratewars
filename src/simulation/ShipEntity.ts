@@ -276,6 +276,8 @@ export class ShipEntity {
   public aiWaypointX = 0;
   public aiWaypointZ = 0;
   public aiTimer = 0;
+  /** Cooldown between AI tactical skill casts so battles stay readable and dramatic */
+  public aiSkillTimer = 2.5 + Math.random() * 4.0;
 
   constructor(
     isPlayer: boolean,

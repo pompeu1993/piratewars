@@ -1289,14 +1289,20 @@ export class MultiplayerManager {
     });
   }
 
-  broadcastSkillCast(skillId: NetSkillId, targetX: number, targetZ: number, dirYaw: number): void {
+  broadcastSkillCast(
+    skillId: NetSkillId,
+    targetX: number,
+    targetZ: number,
+    dirYaw: number,
+    entityBotId = 0
+  ): void {
     if (!this.connected || !this.channel || this.peersBySession.size === 0) return;
     this.sendCombatPacket({
       kind: CombatPacketKind.SKILL_CAST,
       subKind: skillId,
       actorHash: this.activePeerHash,
       targetHash: 0,
-      entityBotId: 0,
+      entityBotId,
       valueA: 0,
       x: targetX,
       z: targetZ,

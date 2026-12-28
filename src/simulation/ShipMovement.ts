@@ -183,7 +183,31 @@ export function updateShipMovement(
     if (ship.dutchmanPhase !== 'none') {
       ship.airborne = false;
       ship.vy = 0;
+      // Remote AI bots don't stream dutchmanProgress in BOT_BATCH, so advance their dive timeline locally on clients!
+      if (!ship.isRemotePlayer) {
+        ship.dutchmanPhaseTimer += dt;
+        if (ship.dutchmanPhase === 'charging' && ship.dutchmanPhaseTimer >= DUTCHMAN_CONFIG.chargeDuration) {
+          ship.dutchmanPhase = 'submerging';
+          ship.dutchmanPhaseTimer = 0;
+          out.dutchmanSubmerged = true;
+        } else if (ship.dutchmanPhase === 'submerging' && ship.dutchmanPhaseTimer >= DUTCHMAN_CONFIG.submergeDuration) {
+          ship.dutchmanPhase = 'dashing';
+          ship.dutchmanPhaseTimer = 0;
+        } else if (ship.dutchmanPhase === 'dashing' && ship.dutchmanPhaseTimer >= DUTCHMAN_CONFIG.dashDuration) {
+          ship.dutchmanPhase = 'emerging';
+          ship.dutchmanPhaseTimer = 0;
+          out.dutchmanEmerged = true;
+        } else if (ship.dutchmanPhase === 'emerging' && ship.dutchmanPhaseTimer >= DUTCHMAN_CONFIG.emergeDuration) {
+          ship.dutchmanPhase = 'none';
+          ship.dutchmanPhaseTimer = 0;
+          ship.dutchmanDepth = 0;
+        }
+      }
       const maxSubmergeDepth = (ship.stats.modelType === 'Rowboat' ? 5.8 : 11.2) * ship.renderedScale;
+      if (ship.dutchmanPhase === 'none') {
+        ship.y = wave.height - hullDraft;
+        return out;
+      }
       if (ship.dutchmanPhase === 'charging') {
         const t = Math.min(1, ship.dutchmanPhaseTimer / DUTCHMAN_CONFIG.chargeDuration);
         ship.dutchmanDepth = t * 0.35;
