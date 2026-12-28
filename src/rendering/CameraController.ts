@@ -2,6 +2,18 @@ import * as THREE from 'three';
 
 export type CameraMode = 'isometric' | 'chase';
 
+export type GarageCameraFocus =
+  | 'turntable'
+  | 'overview'
+  | 'cannons'
+  | 'ram'
+  | 'sail'
+  | 'armor'
+  | 'helm'
+  | 'skill'
+  | 'accessory'
+  | 'paint';
+
 export interface CameraAimInput {
   hasPointer: boolean;
   pointerNdcX: number;
@@ -125,35 +137,107 @@ export class CameraController {
     this.targetShowcaseZoom = 1.0;
   }
 
-  /** Steady orbital drydock camera for the 3D Shipyard voxel builder (no auto-spin or bobbing; mouse wheel zooms!) */
+  /**
+   * Dynamic 3D Shipyard & Garage Camera:
+   * - 'turntable': Vigilante 8 / Twisted Metal heroic slow-rotating showcase!
+   * - Slot focuses ('cannons', 'ram', 'sail', 'armor', 'helm', 'skill', 'accessory', 'paint'):
+   *   Need for Speed style smooth orbital glide focusing right onto the part being customized!
+   */
   updateShowcaseCamera(
     camera: THREE.PerspectiveCamera,
     dt: number,
-    _simTime: number,
+    simTime: number,
     shipX: number,
     shipZ: number,
     effectiveLength: number,
-    userOrbitOffset = 0
+    userOrbitOffset = 0,
+    focus: GarageCameraFocus = 'overview'
   ): void {
     this.showcaseZoom += (this.targetShowcaseZoom - this.showcaseZoom) * (1 - Math.exp(-dt * 10));
     const isDesktopWide = typeof window !== 'undefined' && window.innerWidth >= 920;
-    const sizeScale = Math.max(1.0, effectiveLength / 7.2) * this.showcaseZoom;
-    const radius = 15.8 * sizeScale;
-    const height = 9.4 * sizeScale;
-    const angle = 0.68 + userOrbitOffset;
+    const baseScale = Math.max(0.85, effectiveLength / 8.5) * this.showcaseZoom;
 
+    let baseAngle = 0.68;
+    let radius = 15.8 * baseScale;
+    let height = 8.4 * baseScale;
+    let lookY = 2.4;
+    let lookZ = 0;
+
+    switch (focus) {
+      case 'turntable':
+        baseAngle = simTime * 0.34;
+        radius = 16.5 * baseScale;
+        height = 6.8 * baseScale;
+        lookY = 2.6;
+        break;
+      case 'cannons':
+        baseAngle = 1.48;
+        radius = 12.2 * baseScale;
+        height = 5.4 * baseScale;
+        lookY = 2.2;
+        break;
+      case 'ram':
+        baseAngle = 0.28;
+        radius = 11.4 * baseScale;
+        height = 4.6 * baseScale;
+        lookY = 1.8;
+        lookZ = effectiveLength * 0.36;
+        break;
+      case 'sail':
+        baseAngle = 0.86;
+        radius = 18.8 * baseScale;
+        height = 8.4 * baseScale;
+        lookY = 4.6;
+        break;
+      case 'armor':
+        baseAngle = 1.18;
+        radius = 12.8 * baseScale;
+        height = 5.0 * baseScale;
+        lookY = 1.7;
+        break;
+      case 'helm':
+        baseAngle = Math.PI - 0.44;
+        radius = 11.6 * baseScale;
+        height = 6.0 * baseScale;
+        lookY = 2.8;
+        lookZ = -effectiveLength * 0.3;
+        break;
+      case 'skill':
+      case 'accessory':
+        baseAngle = 0.72;
+        radius = 13.8 * baseScale;
+        height = 7.4 * baseScale;
+        lookY = 2.4;
+        break;
+      case 'paint':
+      case 'overview':
+      default:
+        baseAngle = 0.66;
+        radius = 15.8 * baseScale;
+        height = 8.0 * baseScale;
+        lookY = 2.5;
+        break;
+    }
+
+    const angle = baseAngle + userOrbitOffset;
     const camX = shipX + Math.sin(angle) * radius;
     const camZ = shipZ + Math.cos(angle) * radius;
 
     const rightX = Math.cos(angle);
     const rightZ = -Math.sin(angle);
-    const screenShift = isDesktopWide ? 2.6 * Math.max(0.65, sizeScale) : 0;
-    const lookY = isDesktopWide ? 2.3 : 1.6;
+    const screenShift =
+      focus === 'turntable'
+        ? isDesktopWide
+          ? 2.2 * Math.max(0.7, baseScale)
+          : 0
+        : isDesktopWide
+          ? 2.8 * Math.max(0.7, baseScale)
+          : 0;
 
     this.targetPos.set(camX + rightX * screenShift, height, camZ + rightZ * screenShift);
-    this.targetLook.set(shipX + rightX * screenShift, lookY, shipZ + rightZ * screenShift);
+    this.targetLook.set(shipX + rightX * screenShift, lookY, shipZ + lookZ + rightZ * screenShift);
 
-    const smooth = 1 - Math.exp(-dt * 8.0);
+    const smooth = 1 - Math.exp(-dt * 6.5);
     this.currentPos.lerp(this.targetPos, smooth);
     this.currentLook.lerp(this.targetLook, smooth);
 

@@ -2,7 +2,7 @@ import './ui/style.css';
 import * as THREE from 'three';
 import { FACTIONS, type SkillModuleKey } from './config/factions';
 import { AssetManager } from './core/AssetManager';
-import { AuthService, getActiveBlueprintForProfile, type CaptainProfile } from './core/AuthService';
+import { AuthService, getActiveLoadoutForProfile, type CaptainProfile } from './core/AuthService';
 import { EventBus } from './core/EventBus';
 import { InputManager } from './core/InputManager';
 import { MultiplayerManager } from './core/MultiplayerManager';
@@ -15,10 +15,9 @@ import {
   type RoundStatePayload,
 } from './core/NetProtocol';
 import { SoundManager } from './core/SoundManager';
-import { CameraController } from './rendering/CameraController';
+import { CameraController, type GarageCameraFocus } from './rendering/CameraController';
 import { OceanRenderer } from './rendering/OceanRenderer';
 import { SceneManager } from './rendering/SceneManager';
-import { ShipBuilderEditor } from './rendering/ShipBuilderEditor';
 import { ShipyardDockBuilder } from './rendering/ShipyardDockBuilder';
 import { OverboardCrewManager } from './rendering/ShipCrewBuilder';
 import { ShipRenderer } from './rendering/ShipRenderer';
@@ -75,6 +74,7 @@ async function bootstrap(): Promise<void> {
   let playerShip: ShipEntity | null = null;
   let showcaseShip: ShipEntity | null = null;
   let showcaseOrbitOffset = 0;
+  let showcaseCameraFocus: GarageCameraFocus = 'turntable';
   let ships: ShipEntity[] = [];
   let wasPlayerReloading = false;
   let unsyncedKills = 0;
@@ -87,7 +87,6 @@ async function bootstrap(): Promise<void> {
   let lastTouchAimHeld = false;
   let activeSkillAim: SkillAimState | null = null;
   let skillAimPreview: SkillAimPreview | null = null;
-  let builderEditor: ShipBuilderEditor | null = null;
   let shipyardDock: ShipyardDockBuilder | null = null;
 
   // Automatic Last-Ship-Standing Round & Waiting Queue state
@@ -765,104 +764,20 @@ async function bootstrap(): Promise<void> {
   });
 
   const shipyardScreen = new ShipyardScreen(container, auth, {
-    onPreviewChange: (captainName, flag, shipStyle, blueprint, unlockedTechs) => {
+    onPreviewChange: (captainName, flag, shipStyle, loadout, ownedParts) => {
       if (gameMode !== 'customize' || !showcaseShip) return;
-      showcaseShip.unlockedTechs = unlockedTechs;
-      if (JSON.stringify(showcaseShip.blueprint) !== JSON.stringify(blueprint)) {
-        showcaseShip.setBlueprint(blueprint, true);
+      showcaseShip.unlockedTechs = ownedParts;
+      if (JSON.stringify(showcaseShip.loadout) !== JSON.stringify(loadout)) {
+        showcaseShip.setLoadout(loadout);
       } else {
         showcaseShip.recomputeModularStats(false);
       }
       showcaseShip.applyCustomization(captainName, flag, shipStyle);
-      shipyardDock?.setFaction(blueprint.faction);
+      shipyardDock?.setFaction(loadout.faction);
     },
-    onEditorStateChange: (mode, partId, facing, mirrorX, selectedBlock) => {
-      builderEditor?.setState(mode, partId, facing, mirrorX, selectedBlock);
-    },
-    onEditorHover: (clientX, clientY, forceRemove) => {
-      if (gameMode !== 'customize' || !showcaseShip || !builderEditor) return;
-      const pick = shipRenderer.getShipPickData(showcaseShip.id);
-      if (!pick) return;
-      builderEditor.hoverPointer(
-        clientX,
-        clientY,
-        sceneManager.renderer.domElement,
-        sceneManager.camera,
-        pick.hullPivot,
-        pick.pickMeshes,
-        shipyardScreen.getCurrentBlueprint(),
-        shipyardScreen.getCurrentMaxCpu(),
-        forceRemove
-      );
-    },
-    onEditorClick: (clientX, clientY, forceRemove) => {
-      if (gameMode !== 'customize' || !showcaseShip || !builderEditor) return;
-      const pick = shipRenderer.getShipPickData(showcaseShip.id);
-      if (!pick) return;
-      const bp = shipyardScreen.getCurrentBlueprint();
-      const maxCpu = shipyardScreen.getCurrentMaxCpu();
-      const hover = builderEditor.hoverPointer(
-        clientX,
-        clientY,
-        sceneManager.renderer.domElement,
-        sceneManager.camera,
-        pick.hullPivot,
-        pick.pickMeshes,
-        bp,
-        maxCpu,
-        forceRemove
-      );
-      if (!hover) {
-        if (shipyardScreen.getToolMode() === 'select' && shipyardScreen.getSelectedBlock() && !forceRemove) {
-          shipyardScreen.setSelectedBlockFromEditor(null);
-        }
-        return;
-      }
-      const res = builderEditor.applyAction(bp, hover, maxCpu);
-      if (res.ok) {
-        if (hover.mode === 'select') {
-          shipyardScreen.setSelectedBlockFromEditor(res.selectedBlock ?? null);
-          builderEditor.hideGhost();
-        } else {
-          shipyardScreen.setBlueprintFromEditor(
-            res.nextBlueprint,
-            res.selectedBlock,
-            Boolean(res.completedMove)
-          );
-          builderEditor.hideGhost();
-          if (res.completedMove) {
-            shipyardScreen.showEditorFeedback('Bloco reposicionado! Você pode girar ou mover novamente.', 'success');
-          }
-        }
-      } else if (res.message) {
-        shipyardScreen.showEditorFeedback(res.message, 'error');
-      }
-    },
-    onEditorLeave: () => {
-      builderEditor?.hideGhost();
-    },
-    onRotateSelectedBlock: (dir) => {
-      if (gameMode !== 'customize' || !builderEditor) return;
-      const sel = shipyardScreen.getSelectedBlock();
-      if (!sel) return;
-      const bp = shipyardScreen.getCurrentBlueprint();
-      const res = builderEditor.rotateSelectedBlock(bp, sel, dir);
-      if (res.ok) {
-        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint, res.nextSelected);
-      } else if (res.message) {
-        shipyardScreen.showEditorFeedback(res.message, 'error');
-      }
-    },
-    onRemoveSelectedBlock: () => {
-      if (gameMode !== 'customize' || !builderEditor) return;
-      const sel = shipyardScreen.getSelectedBlock();
-      if (!sel) return;
-      const bp = shipyardScreen.getCurrentBlueprint();
-      const res = builderEditor.removeSelectedBlock(bp, sel);
-      if (res.ok) {
-        shipyardScreen.setBlueprintFromEditor(res.nextBlueprint, null);
-        builderEditor.hideGhost();
-      }
+    onCameraFocusChange: (focus) => {
+      showcaseCameraFocus = focus;
+      showcaseOrbitOffset = 0;
     },
     onOrbitDrag: (deltaRad) => {
       showcaseOrbitOffset += deltaRad;
@@ -924,7 +839,6 @@ async function bootstrap(): Promise<void> {
   const worldChunks = new WorldChunkManager(sceneManager.scene, assets, sceneManager.isTouchDevice);
   const whirlpools = new WhirlpoolSystem(sceneManager.scene, events);
   const shipRenderer = new ShipRenderer(sceneManager.scene, assets, sceneManager.isTouchDevice);
-  builderEditor = new ShipBuilderEditor(sceneManager.scene);
   shipyardDock = new ShipyardDockBuilder(sceneManager.scene, assets, sceneManager.isTouchDevice);
   skillAimPreview = new SkillAimPreview(sceneManager.scene);
   overboardCrew = new OverboardCrewManager(sceneManager.scene, events);
@@ -1359,7 +1273,6 @@ async function bootstrap(): Promise<void> {
 
     gameMode = 'attract';
     currentProfile = null;
-    builderEditor?.setActive(false);
     input.setEnabled(false);
     hud.setGameplayVisible(false);
     hud.updateRoundView(null);
@@ -1387,21 +1300,22 @@ async function bootstrap(): Promise<void> {
     gameMode = 'customize';
     currentProfile = profile;
     showcaseOrbitOffset = 0;
+    showcaseCameraFocus = 'turntable';
     cameraCtrl.resetShowcaseZoom();
     input.setEnabled(false);
     hud.setGameplayVisible(false);
     hud.updateRoundView(null);
     authScreen.hide();
 
-    // Place the player's own 3D modular ship dead-center & level inside the calm timber drydock slipway!
-    const bp = getActiveBlueprintForProfile(profile, profile.faction_id);
+    // Place the player's own 3D FreeSample modular hull dead-center inside the calm drydock slipway!
+    const activeLoadout = getActiveLoadoutForProfile(profile, profile.faction_id);
     showcaseShip = new ShipEntity(true, 0, 0, 0, 0, {
       name: profile.captain_name,
       flag: profile.flag_config,
       shipStyle: profile.ship_config,
       faction: profile.faction_id,
-      blueprint: bp,
-      unlockedTechs: profile.unlocked_techs[profile.faction_id],
+      loadout: activeLoadout,
+      unlockedTechs: profile.owned_parts[profile.faction_id],
     });
     showcaseShip.isRemoteControlled = true;
     showcaseShip.y = 0;
@@ -1411,7 +1325,6 @@ async function bootstrap(): Promise<void> {
     ships = [showcaseShip];
 
     shipyardDock?.setVisible(true, profile.faction_id);
-    builderEditor?.setActive(true);
     shipyardScreen.show(profile);
   }
 
@@ -1430,15 +1343,15 @@ async function bootstrap(): Promise<void> {
       Math.cos(baseAngle) * 32,
       true
     );
-    const activeBp = getActiveBlueprintForProfile(currentProfile, currentProfile.faction_id);
+    const activeLoadout = getActiveLoadoutForProfile(currentProfile, currentProfile.faction_id);
     const spawnYaw = Math.atan2(-spot.x, -spot.z);
     playerShip = new ShipEntity(true, spot.x, spot.z, spawnYaw, 0, {
       name: currentProfile.captain_name,
       flag: currentProfile.flag_config,
       shipStyle: currentProfile.ship_config,
       faction: currentProfile.faction_id,
-      blueprint: activeBp,
-      unlockedTechs: currentProfile.unlocked_techs[currentProfile.faction_id],
+      loadout: activeLoadout,
+      unlockedTechs: currentProfile.owned_parts[currentProfile.faction_id],
     });
     ships.push(playerShip);
     localRoundStatus = 'fighting';
@@ -1698,7 +1611,6 @@ async function bootstrap(): Promise<void> {
 
     gameMode = 'playing';
     currentProfile = profile;
-    builderEditor?.setActive(false);
     hud.setAccountProfile(profile);
     authScreen.hide();
     shipyardScreen.hide();
@@ -2262,7 +2174,8 @@ async function bootstrap(): Promise<void> {
         showcaseShip.x,
         showcaseShip.z,
         showcaseShip.stats.effectiveLength,
-        showcaseOrbitOffset
+        showcaseOrbitOffset,
+        showcaseCameraFocus
       );
       shipyardDock?.update(renderTime);
       ocean.update(renderTime, 0, 0, undefined, undefined);
@@ -2276,10 +2189,6 @@ async function bootstrap(): Promise<void> {
         1.0,
         true
       );
-      const pick = shipRenderer.getShipPickData(showcaseShip.id);
-      if (pick && builderEditor) {
-        builderEditor.syncShipTransform(pick.root);
-      }
       sceneManager.updateSunTarget(0, 0, 18);
       sceneManager.render();
       return;

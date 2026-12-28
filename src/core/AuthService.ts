@@ -1,6 +1,7 @@
 import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
 import {
-  canUnlockTechNode,
+  canBuyGaragePart,
+  canResearchTechNode,
   getDefaultFactionXpMap,
   getDefaultUnlockedTechsMap,
   isFactionId,
@@ -9,13 +10,12 @@ import {
   type FactionId,
   type PartId,
 } from '../config/factions';
-import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
 import {
-  createStarterBlueprint,
-  sanitizeShipBlueprint,
-  validateShipBlueprint,
-  type ShipBlueprint,
-} from './ShipBlueprint';
+  createStarterLoadout,
+  sanitizeShipLoadout,
+  type ShipLoadout,
+} from '../config/shipLoadout';
+import { DEFAULT_PLAYER_FLAG, sanitizeShipFlag, type ShipFlag } from './FlagGenerator';
 import { DEFAULT_SHIP_STYLE, sanitizeShipStyle, type ShipStyle } from './ShipStyle';
 import { isSupabaseConfigured, supabase } from './SupabaseClient';
 
@@ -28,8 +28,12 @@ export interface CaptainProfile {
   faction_selected: boolean;
   gold_bank: number;
   faction_xp: Record<FactionId, number>;
+  /** Techs researched / unlocked in the Diablo Tech Tree (available to buy in the Garage!) */
   unlocked_techs: Record<FactionId, PartId[]>;
-  ship_blueprints: Partial<Record<FactionId, ShipBlueprint>>;
+  /** Accessories purchased with Gold in the Need for Speed Garage (free to equip/swap anytime!) */
+  owned_parts: Record<FactionId, PartId[]>;
+  /** Active FreeSample P/M/G hull + modular attachments per faction */
+  ship_blueprints: Partial<Record<FactionId, ShipLoadout>>;
   best_level: number;
   best_supplies: number;
   best_gold: number;
@@ -54,6 +58,7 @@ interface ProfileRow {
   gold_bank?: unknown;
   faction_xp?: unknown;
   unlocked_techs?: unknown;
+  owned_parts?: unknown;
   ship_blueprints?: unknown;
   best_level: number;
   best_supplies: number;
@@ -63,36 +68,37 @@ interface ProfileRow {
 }
 
 const PROFILE_SELECT_COLS =
-  'id, captain_name, flag_config, ship_config, faction_id, faction_selected, gold_bank, faction_xp, unlocked_techs, ship_blueprints, best_level, best_supplies, best_gold, total_kills, matches_played';
+  'id, captain_name, flag_config, ship_config, faction_id, faction_selected, gold_bank, faction_xp, unlocked_techs, owned_parts, ship_blueprints, best_level, best_supplies, best_gold, total_kills, matches_played';
 
-function sanitizeBlueprintsMap(
+function sanitizeLoadoutsMap(
   raw: unknown,
-  unlocked: Record<FactionId, PartId[]>
-): Partial<Record<FactionId, ShipBlueprint>> {
-  const out: Partial<Record<FactionId, ShipBlueprint>> = {};
+  owned: Record<FactionId, PartId[]>
+): Partial<Record<FactionId, ShipLoadout>> {
+  const out: Partial<Record<FactionId, ShipLoadout>> = {};
   if (!raw || typeof raw !== 'object') return out;
   const o = raw as Record<string, unknown>;
   for (const id of ['corsairs', 'imperial', 'cursed'] as FactionId[]) {
     if (o[id]) {
-      out[id] = sanitizeShipBlueprint(o[id], id, unlocked[id]);
+      out[id] = sanitizeShipLoadout(o[id], id, owned[id]);
     }
   }
   return out;
 }
 
-export function getActiveBlueprintForProfile(profile: CaptainProfile, faction = profile.faction_id): ShipBlueprint {
+export function getActiveLoadoutForProfile(profile: CaptainProfile, faction = profile.faction_id): ShipLoadout {
   const saved = profile.ship_blueprints[faction];
-  if (saved && saved.blocks.length >= 1) {
-    return sanitizeShipBlueprint(saved, faction, profile.unlocked_techs[faction]);
+  if (saved) {
+    return sanitizeShipLoadout(saved, faction, profile.owned_parts[faction]);
   }
-  return createStarterBlueprint(faction);
+  return createStarterLoadout(faction, 'P');
 }
 
 function mapRow(row: ProfileRow): CaptainProfile {
   const faction_id: FactionId = isFactionId(row.faction_id) ? row.faction_id : 'corsairs';
   const faction_xp = sanitizeFactionXpMap(row.faction_xp);
   const unlocked_techs = sanitizeUnlockedTechsMap(row.unlocked_techs);
-  const ship_blueprints = sanitizeBlueprintsMap(row.ship_blueprints, unlocked_techs);
+  const owned_parts = sanitizeUnlockedTechsMap(row.owned_parts);
+  const ship_blueprints = sanitizeLoadoutsMap(row.ship_blueprints, owned_parts);
   const goldRaw = Number(row.gold_bank);
 
   return {
@@ -105,6 +111,7 @@ function mapRow(row: ProfileRow): CaptainProfile {
     gold_bank: Number.isFinite(goldRaw) && goldRaw >= 0 ? Math.floor(goldRaw) : 0,
     faction_xp,
     unlocked_techs,
+    owned_parts,
     ship_blueprints,
     best_level: Math.max(1, Number(row.best_level) || 1),
     best_supplies: Math.max(0, Number(row.best_supplies) || 0),
@@ -252,14 +259,14 @@ export class AuthService {
     };
   }
 
-  /** Persists updated captain nick, pirate flag, 3D ship style, selected faction & modular blueprint */
+  /** Persists updated captain nick, pirate flag, 3D ship style, selected faction & modular FreeSample loadout */
   async saveCustomization(
     profile: CaptainProfile,
     captainName: string,
     flagConfig: ShipFlag,
     shipConfig: ShipStyle,
     factionId?: FactionId,
-    blueprint?: ShipBlueprint
+    loadout?: ShipLoadout
   ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
     const cleanName = captainName.trim().slice(0, 24);
     if (cleanName.length < 2) {
@@ -273,20 +280,12 @@ export class AuthService {
     const nextFaction: FactionId = factionId ?? profile.faction_id;
     const safeFlag = sanitizeShipFlag(flagConfig);
     const safeShip = sanitizeShipStyle(shipConfig);
-    const nextBlueprints: Partial<Record<FactionId, ShipBlueprint>> = { ...profile.ship_blueprints };
-    if (blueprint) {
-      const check = validateShipBlueprint(blueprint, profile.unlocked_techs[nextFaction]);
-      if (!check.valid) {
-        return {
-          ok: false,
-          profile,
-          message: check.reason ?? 'Navio inválido: verifique o Leme do Capitão e a CPU.',
-        };
-      }
-      nextBlueprints[nextFaction] = sanitizeShipBlueprint(
-        blueprint,
+    const nextBlueprints: Partial<Record<FactionId, ShipLoadout>> = { ...profile.ship_blueprints };
+    if (loadout) {
+      nextBlueprints[nextFaction] = sanitizeShipLoadout(
+        loadout,
         nextFaction,
-        profile.unlocked_techs[nextFaction]
+        profile.owned_parts[nextFaction]
       );
     }
 
@@ -327,20 +326,19 @@ export class AuthService {
     return { ok: true, profile: updated };
   }
 
-  /** Unlocks a Faction Tech Tree part using persisted Gold + Faction XP and saves immediately to Supabase! */
-  async unlockFactionTech(
+  /** Step 1 (Diablo Tech Tree): Researches/unlocks an accessory using Faction XP so it becomes available to buy! */
+  async researchFactionTech(
     profile: CaptainProfile,
     faction: FactionId,
     partId: PartId
   ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
     const unlocked = profile.unlocked_techs[faction] ?? [];
     const factionXp = profile.faction_xp[faction] ?? 0;
-    const check = canUnlockTechNode(faction, partId, unlocked, profile.gold_bank, factionXp);
+    const check = canResearchTechNode(faction, partId, unlocked, factionXp);
     if (!check.ok || !check.node) {
-      return { ok: false, profile, message: check.reason ?? 'Não disponível para desbloqueio.' };
+      return { ok: false, profile, message: check.reason ?? 'Não disponível para liberar.' };
     }
 
-    const nextGold = Math.max(0, profile.gold_bank - check.node.unlockGold);
     const nextUnlockedMap: Record<FactionId, PartId[]> = {
       ...profile.unlocked_techs,
       [faction]: [...unlocked, partId],
@@ -348,7 +346,6 @@ export class AuthService {
 
     const updated: CaptainProfile = {
       ...profile,
-      gold_bank: nextGold,
       unlocked_techs: nextUnlockedMap,
     };
 
@@ -359,13 +356,56 @@ export class AuthService {
     const { error } = await supabase
       .from('profiles')
       .update({
-        gold_bank: nextGold,
         unlocked_techs: nextUnlockedMap,
       })
       .eq('id', profile.id);
 
     if (error) {
-      return { ok: false, profile, message: 'Falha ao salvar desbloqueio no servidor.' };
+      return { ok: false, profile, message: 'Falha ao liberar tecnologia no servidor.' };
+    }
+
+    return { ok: true, profile: updated };
+  }
+
+  /** Step 2 (Need for Speed Garage): Purchases an unlocked accessory with Gold so it can be mounted on any hull! */
+  async buyGaragePart(
+    profile: CaptainProfile,
+    faction: FactionId,
+    partId: PartId
+  ): Promise<{ ok: boolean; profile: CaptainProfile; message?: string }> {
+    const unlocked = profile.unlocked_techs[faction] ?? [];
+    const owned = profile.owned_parts[faction] ?? [];
+    const check = canBuyGaragePart(faction, partId, unlocked, owned, profile.gold_bank);
+    if (!check.ok) {
+      return { ok: false, profile, message: check.reason ?? 'Não foi possível comprar esta peça.' };
+    }
+
+    const nextGold = Math.max(0, profile.gold_bank - check.price);
+    const nextOwnedMap: Record<FactionId, PartId[]> = {
+      ...profile.owned_parts,
+      [faction]: [...owned, partId],
+    };
+
+    const updated: CaptainProfile = {
+      ...profile,
+      gold_bank: nextGold,
+      owned_parts: nextOwnedMap,
+    };
+
+    if (!supabase) {
+      return { ok: true, profile: updated };
+    }
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        gold_bank: nextGold,
+        owned_parts: nextOwnedMap,
+      })
+      .eq('id', profile.id);
+
+    if (error) {
+      return { ok: false, profile, message: 'Falha ao salvar compra no servidor.' };
     }
 
     return { ok: true, profile: updated };
@@ -401,6 +441,7 @@ export class AuthService {
       gold_bank: 0,
       faction_xp: getDefaultFactionXpMap(),
       unlocked_techs: getDefaultUnlockedTechsMap(),
+      owned_parts: getDefaultUnlockedTechsMap(),
       ship_blueprints: {},
       best_level: 1,
       best_supplies: 0,
@@ -431,6 +472,7 @@ export class AuthService {
           ship_config: defaultProfile.ship_config,
           gold_bank: 0,
           faction_xp: defaultProfile.faction_xp,
+          owned_parts: defaultProfile.owned_parts,
         },
         { onConflict: 'id' }
       )

@@ -4363,3 +4363,786 @@ canvas {
     font-size: 11px;
   }
 }
+
+
+/* =========================================================
+   MODULAR FREESAMPLE SHIPYARD:
+   STAGE 2 (VIGILANTE 8 / TWISTED METAL HULL SELECTOR P/M/G)
+   STAGE 3 (NEED FOR SPEED MODULAR GARAGE)
+   ========================================================= */
+
+.shipyard-panel.hidden,
+.v8-viewport-controls.hidden,
+.nfs-focus-pill.hidden,
+.shipyard-faction-pill.hidden,
+.diablo-ready-badge.hidden {
+  display: none !important;
+}
+
+.shipyard-faction-pill.back-hulls {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(12, 34, 54, 0.85);
+  color: #bae6fd;
+}
+
+.shipyard-faction-pill.back-hulls:hover {
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.diablo-ready-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #fbbf24;
+  color: #1f1402;
+  font-size: 10.5px;
+  font-weight: 900;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.75);
+}
+
+/* ---- STAGE 2: VIGILANTE 8 / TWISTED METAL 3D TURNTABLE ---- */
+
+.v8-viewport-controls {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  pointer-events: none;
+  padding-bottom: 6px;
+}
+
+.v8-arrow-btn {
+  position: absolute;
+  top: 46%;
+  transform: translateY(-50%);
+  width: 50px;
+  height: 68px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(255, 213, 79, 0.48);
+  background: linear-gradient(180deg, rgba(16, 30, 46, 0.86), rgba(6, 14, 24, 0.92));
+  color: #ffe58f;
+  font-size: 22px;
+  font-weight: 900;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 0 18px rgba(255, 193, 7, 0.14);
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.v8-arrow-btn.left {
+  left: 4px;
+}
+
+.v8-arrow-btn.right {
+  right: 4px;
+}
+
+.v8-arrow-btn:hover {
+  transform: translateY(-50%) scale(1.07);
+  border-color: #ffd54f;
+  background: linear-gradient(180deg, rgba(44, 34, 16, 0.92), rgba(14, 20, 32, 0.95));
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.6), 0 0 24px rgba(255, 213, 79, 0.4);
+}
+
+.v8-hull-strip {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 205px));
+  gap: 10px;
+  max-width: 100%;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgba(5, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+.v8-hull-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.13);
+  background: linear-gradient(160deg, rgba(13, 33, 52, 0.82), rgba(7, 18, 30, 0.9));
+  color: #f1f8fd;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.v8-hull-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 213, 79, 0.58);
+}
+
+.v8-hull-card.active {
+  transform: translateY(-3px);
+  border-color: #ffd54f;
+  background: linear-gradient(155deg, rgba(48, 38, 16, 0.88), rgba(12, 34, 52, 0.94));
+  box-shadow: 0 0 0 1px rgba(255, 213, 79, 0.4), 0 12px 26px rgba(245, 158, 11, 0.28);
+}
+
+.v8-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.v8-card-size {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+
+.v8-hull-card.size-m .v8-card-size {
+  background: rgba(45, 212, 191, 0.2);
+  color: #5eead4;
+}
+
+.v8-hull-card.size-g .v8-card-size {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde047;
+}
+
+.v8-card-model {
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(210, 232, 245, 0.66);
+}
+
+.v8-card-name {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.v8-card-specs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(218, 238, 250, 0.82);
+}
+
+/* ---- VIGILANTE 8 SPEC SHEET PANEL ---- */
+
+.v8-spec-panel {
+  width: min(415px, 42vw);
+}
+
+.v8-spec-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px;
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(16, 36, 56, 0.88), rgba(7, 17, 29, 0.94));
+  border: 1px solid rgba(255, 213, 79, 0.28);
+}
+
+.v8-kicker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v8-class-badge {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.5);
+  background: rgba(14, 165, 233, 0.2);
+  color: #bae6fd;
+}
+
+.v8-class-badge.size-m {
+  border-color: rgba(45, 212, 191, 0.55);
+  background: rgba(20, 184, 166, 0.22);
+  color: #99f6e4;
+}
+
+.v8-class-badge.size-g {
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(245, 158, 11, 0.24);
+  color: #fef08a;
+}
+
+.v8-faction-tag {
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.v8-hull-name {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  background: linear-gradient(180deg, #ffffff 0%, #ffe89e 70%, #f59e0b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.v8-hull-sub {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #7dd3fc;
+}
+
+.v8-hull-motto {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(226, 240, 250, 0.8);
+}
+
+.v8-bars-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: rgba(4, 14, 24, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.v8-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v8-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(224, 240, 250, 0.82);
+}
+
+.v8-bar-head strong {
+  color: #ffffff;
+  font-size: 12.5px;
+}
+
+.v8-bar-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.v8-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.v8-bar-fill.speed {
+  background: linear-gradient(90deg, #0ea5e9, #2dd4bf);
+}
+
+.v8-bar-fill.armor {
+  background: linear-gradient(90deg, #2563eb, #60a5fa);
+}
+
+.v8-bar-fill.fire {
+  background: linear-gradient(90deg, #ea580c, #facc15);
+}
+
+.v8-bar-fill.handling {
+  background: linear-gradient(90deg, #10b981, #a3e635);
+}
+
+.v8-hardpoints-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.v8-section-lbl {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  color: rgba(148, 210, 235, 0.82);
+}
+
+.v8-hardpoints-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.v8-hp-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(10, 28, 44, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 10.5px;
+  color: rgba(212, 234, 248, 0.72);
+}
+
+.v8-hp-chip strong {
+  font-size: 12.5px;
+  color: #f8fafc;
+}
+
+.v8-customize-cta {
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(100, 255, 218, 0.72);
+  background: linear-gradient(135deg, #0d9488 0%, #0284c7 100%);
+  color: #ffffff;
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(14, 165, 233, 0.34);
+  transition: transform 0.15s ease, filter 0.16s ease, box-shadow 0.16s ease;
+}
+
+.v8-customize-cta:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 14px 32px rgba(20, 184, 166, 0.45);
+}
+
+/* ---- STAGE 3: NEED FOR SPEED MODULAR GARAGE ---- */
+
+.nfs-focus-pill {
+  align-self: center;
+  margin-top: auto;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(5, 17, 29, 0.78);
+  border: 1px solid rgba(100, 255, 218, 0.32);
+  backdrop-filter: blur(10px);
+  color: #d7f6ff;
+  font-size: 11.5px;
+  font-weight: 700;
+  pointer-events: none;
+  text-align: center;
+}
+
+.nfs-garage-panel {
+  width: min(430px, 43vw);
+}
+
+.nfs-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nfs-hull-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 213, 79, 0.18);
+  border: 1px solid rgba(255, 213, 79, 0.5);
+  color: #fde68a;
+  font-size: 10.5px;
+  font-weight: 900;
+}
+
+.nfs-stats-bar .builder-stat {
+  min-height: 44px;
+  justify-content: flex-start;
+}
+
+.nfs-crew-stat-btn {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 2px 3px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nfs-crew-stat-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+}
+
+.nfs-stat-delta {
+  font-size: 9.5px;
+  font-weight: 900;
+  min-height: 12px;
+  line-height: 1.1;
+}
+
+.nfs-stat-delta.pos {
+  color: #34d399;
+}
+
+.nfs-stat-delta.neg {
+  color: #f87171;
+}
+
+.nfs-cat-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  padding: 5px;
+  border-radius: 12px;
+  background: rgba(4, 14, 24, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.nfs-cat-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(218, 236, 248, 0.72);
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.nfs-cat-tab:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+}
+
+.nfs-cat-tab.active {
+  background: linear-gradient(145deg, rgba(20, 184, 166, 0.3), rgba(14, 165, 233, 0.24));
+  border-color: rgba(100, 255, 218, 0.65);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(20, 184, 166, 0.22);
+}
+
+.nfs-cat-icon {
+  font-size: 15px;
+  line-height: 1.1;
+}
+
+.nfs-cat-lbl {
+  line-height: 1.1;
+}
+
+.nfs-parts-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.nfs-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.nfs-part-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  background: rgba(9, 25, 40, 0.78);
+  transition: transform 0.14s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nfs-part-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(100, 255, 218, 0.5);
+}
+
+.nfs-part-card.equipped {
+  border-color: #34d399;
+  background: linear-gradient(155deg, rgba(11, 52, 48, 0.72), rgba(7, 24, 34, 0.88));
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.18);
+}
+
+.nfs-part-card.state-buyable {
+  border-color: rgba(251, 191, 36, 0.58);
+  background: linear-gradient(155deg, rgba(44, 34, 14, 0.62), rgba(9, 22, 36, 0.86));
+}
+
+.nfs-part-card.state-locked {
+  opacity: 0.84;
+  background: rgba(7, 17, 28, 0.72);
+}
+
+.nfs-part-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.nfs-part-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 18px;
+}
+
+.nfs-part-titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.nfs-part-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.2;
+}
+
+.nfs-part-tier {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: rgba(148, 210, 235, 0.76);
+}
+
+.nfs-state-badge {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.nfs-state-badge.equipped {
+  background: rgba(16, 185, 129, 0.25);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+}
+
+.nfs-state-badge.owned {
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.nfs-state-badge.buyable {
+  background: rgba(251, 191, 36, 0.22);
+  color: #fde047;
+  border: 1px solid rgba(251, 191, 36, 0.52);
+}
+
+.nfs-state-badge.locked {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(214, 224, 236, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.nfs-part-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: rgba(220, 236, 248, 0.78);
+}
+
+.nfs-part-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nfs-part-chips span {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2f5ff;
+}
+
+.nfs-part-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.nfs-equipped-note {
+  font-size: 11px;
+  font-weight: 800;
+  color: #6ee7b7;
+}
+
+.nfs-btn {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.15s ease;
+}
+
+.nfs-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.07);
+}
+
+.nfs-btn.equip {
+  background: linear-gradient(135deg, #0d9488, #0284c7);
+  color: #ffffff;
+  border-color: rgba(125, 211, 252, 0.5);
+}
+
+.nfs-btn.buy {
+  background: linear-gradient(135deg, #d97706, #fbbf24);
+  color: #1c1202;
+  border-color: rgba(254, 240, 138, 0.7);
+  box-shadow: 0 6px 18px rgba(245, 158, 11, 0.28);
+}
+
+.nfs-btn.buy:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(226, 232, 240, 0.48);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.nfs-btn.tree {
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.nfs-btn.tree.ready {
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.36), rgba(245, 158, 11, 0.28));
+  border-color: #fbbf24;
+  color: #fef08a;
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.25);
+}
+
+/* ---- DIABLO TREE TWO-STAGE (RESEARCHED -> BUYABLE) ---- */
+
+.diablo-node.state-researched .diablo-socket-core {
+  border-color: #38bdf8;
+  background: radial-gradient(circle at 35% 30%, #163b54, #0c1928);
+  box-shadow: 0 0 20px rgba(56, 189, 248, 0.52), inset 0 0 12px rgba(125, 211, 252, 0.28);
+}
+
+.diablo-node.state-researched .diablo-node-tag {
+  color: #7dd3fc;
+}
+
+.diablo-pip.researched {
+  background: #0ea5e9;
+  color: #ffffff;
+  font-size: 9.5px;
+}
+
+.diablo-edge.researched {
+  stroke: #38bdf8;
+  stroke-width: 3.6px;
+}
+
+.diablo-tree-legend .dot.researched {
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+}
+
+.diablo-researched-ribbon {
+  text-align: center;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  color: #bae6fd;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.diablo-action-btn.buy {
+  background: linear-gradient(135deg, #0284c7, #38bdf8);
+  color: #031525;
+  border-color: rgba(186, 230, 253, 0.72);
+  box-shadow: 0 8px 24px rgba(14, 165, 233, 0.34);
+}
+
+.diablo-action-btn.buy:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(220, 210, 198, 0.44);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+@media (max-width: 919px) {
+  .v8-spec-panel,
+  .nfs-garage-panel {
+    width: 100%;
+  }
+
+  .v8-arrow-btn {
+    width: 40px;
+    height: 50px;
+    font-size: 18px;
+  }
+
+  .v8-hull-strip {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding: 6px;
+    width: 100%;
+  }
+
+  .v8-hull-card {
+    padding: 7px 8px;
+  }
+
+  .v8-card-name {
+    font-size: 11px;
+  }
+
+  .v8-card-specs {
+    font-size: 9.5px;
+  }
+
+  .nfs-focus-pill {
+    display: none;
+  }
+}

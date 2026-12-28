@@ -1,6 +1,8 @@
 export type FactionId = 'corsairs' | 'imperial' | 'cursed';
 
-export type PartCategory = 'core' | 'hull' | 'sail' | 'weapon' | 'special' | 'crew';
+export type PartCategory = 'core' | 'hull' | 'sail' | 'weapon' | 'special' | 'crew' | 'accessory';
+
+export type LoadoutSlotKey = 'cannons' | 'ram' | 'sail' | 'armor' | 'helm' | 'skill' | 'accessory';
 
 export type SkillModuleKey = 'dutchman' | 'barrel' | 'mortar' | 'ghost' | 'greek';
 
@@ -11,12 +13,13 @@ export type PartId =
   | 'prow_wood'
   | 'sail_basic'
   | 'cannon_light'
-  // Crew Roster Tech Upgrades (unlocked according to Captain's Helm -> ship block regeneration!)
+  | 'acc_lanterns'
+  // Crew Roster Tech Upgrades (unlocked according to Captain's Helm -> ship repair & reconstruction!)
   | 'crew_deckhands'
   | 'crew_carpenters'
   | 'crew_shipwrights'
   | 'crew_masters'
-  // Faction Captain Helms (3-block command deck; determine ship CPU capacity, crew cap & built-in faction skills!)
+  // Faction Captain Helms
   | 'helm_corsair_raider'
   | 'helm_corsair_tempest'
   | 'helm_corsair_sovereign'
@@ -45,13 +48,17 @@ export type PartId =
   | 'cannon_colossus'
   // Cursed Fleet Tech Tree
   | 'hull_cursed'
+  | 'ram_iron'
   | 'ram_spike'
   | 'sail_tattered'
   | 'cannon_cursed'
   | 'ram_leviathan'
   | 'sail_abyssal'
   | 'cannon_hellfire'
-  // Equipable Skill Modules
+  // Pre-built FreeSample Deck Accessories
+  | 'acc_oars'
+  | 'acc_treasure'
+  // Equipable Skill Relics
   | 'skill_barrel'
   | 'skill_mortar'
   | 'skill_ghost'
@@ -139,6 +146,7 @@ export const STARTER_PART_IDS: readonly PartId[] = [
   'sail_basic',
   'cannon_light',
   'crew_deckhands',
+  'acc_lanterns',
 ];
 
 export const PARTS_CATALOG: Record<PartId, PartSpec> = {
@@ -887,6 +895,69 @@ export const PARTS_CATALOG: Record<PartId, PartSpec> = {
     },
   },
 
+  // ---- PRE-BUILT FREESAMPLE DECK ACCESSORIES & UNIVERSAL RAM ----
+  acc_lanterns: {
+    id: 'acc_lanterns',
+    name: 'Lanternas de Popa',
+    shortDesc: 'Lanternas navais de bronze no convés (modelo FreeSample). Leve reforço estrutural.',
+    category: 'accessory',
+    tier: 1,
+    hp: 90,
+    mass: 0.4,
+    cpu: 8,
+    color: '#d97706',
+    accentColor: '#fde047',
+    icon: '🏮',
+    maxPerShip: 1,
+  },
+  acc_oars: {
+    id: 'acc_oars',
+    name: 'Remos de Guerra',
+    shortDesc: 'Fileira lateral de remos pesados (FreeSample). Aceleração extra e curvas fechadas!',
+    category: 'accessory',
+    tier: 2,
+    hp: 135,
+    mass: 0.8,
+    cpu: 14,
+    color: '#92400e',
+    accentColor: '#38bdf8',
+    icon: '🚣',
+    maxPerShip: 1,
+    accelBonus: 2.1,
+    turnBonus: 0.34,
+  },
+  acc_treasure: {
+    id: 'acc_treasure',
+    name: 'Cofres de Pólvora',
+    shortDesc: 'Baús blindados no convés (FreeSample). +2 tiros por salva e +4 HP/s de reparo!',
+    category: 'accessory',
+    tier: 3,
+    hp: 195,
+    mass: 1.3,
+    cpu: 20,
+    color: '#78350f',
+    accentColor: '#fbbf24',
+    icon: '🧰',
+    maxPerShip: 1,
+    regenPerSec: 4,
+  },
+  ram_iron: {
+    id: 'ram_iron',
+    name: 'Aríete de Ferro Forjado',
+    shortDesc: 'Esporão de ferro maciço na proa que perfura cascos inimigos em abalroamentos.',
+    category: 'weapon',
+    tier: 2,
+    hp: 250,
+    mass: 1.4,
+    cpu: 14,
+    color: '#475569',
+    accentColor: '#94a3b8',
+    icon: '🦏',
+    directional: true,
+    maxPerShip: 1,
+    ramDamageBonus: 0.55,
+  },
+
   // ---- EQUIPABLE SKILL MODULES (Must be mounted intact on ship to use!) ----
   skill_barrel: {
     id: 'skill_barrel',
@@ -1001,10 +1072,13 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'hull_light', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
       { partId: 'sail_corsair', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
       { partId: 'cannon_swivel', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 180, unlockXp: 125 },
+      { partId: 'acc_oars', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 140, unlockXp: 95 },
+      { partId: 'ram_iron', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 155, unlockXp: 105 },
       // Tier 3
       { partId: 'skill_barrel', tier: 3, lane: 0, requires: ['hull_light'], unlockGold: 360, unlockXp: 260 },
       { partId: 'sail_grand_corsair', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 440, unlockXp: 320 },
       { partId: 'cannon_twin', tier: 3, lane: 2, requires: ['cannon_swivel'], unlockGold: 500, unlockXp: 360 },
+      { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_corsair'], unlockGold: 410, unlockXp: 290 },
       // Tier 4
       { partId: 'rudder_turbo', tier: 4, lane: 0, requires: ['skill_barrel'], unlockGold: 780, unlockXp: 560 },
       { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['sail_grand_corsair'], unlockGold: 1020, unlockXp: 760 },
@@ -1046,10 +1120,12 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'hull_oak', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
       { partId: 'sail_royal', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
       { partId: 'cannon_heavy', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 185, unlockXp: 130 },
+      { partId: 'ram_iron', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 165, unlockXp: 110 },
       // Tier 3
       { partId: 'armor_iron', tier: 3, lane: 0, requires: ['hull_oak'], unlockGold: 400, unlockXp: 285 },
       { partId: 'skill_mortar', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 480, unlockXp: 345 },
       { partId: 'cannon_imperial_twin', tier: 3, lane: 2, requires: ['cannon_heavy'], unlockGold: 540, unlockXp: 390 },
+      { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_royal'], unlockGold: 420, unlockXp: 300 },
       // Tier 4
       { partId: 'hull_citadel', tier: 4, lane: 0, requires: ['armor_iron'], unlockGold: 860, unlockXp: 640 },
       { partId: 'sail_galleon', tier: 4, lane: 1, requires: ['skill_mortar'], unlockGold: 960, unlockXp: 720 },
@@ -1091,10 +1167,12 @@ export const FACTIONS: Record<FactionId, FactionDefinition> = {
       { partId: 'hull_cursed', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 130, unlockXp: 90 },
       { partId: 'sail_tattered', tier: 2, lane: 1, requires: ['sail_basic'], unlockGold: 155, unlockXp: 105 },
       { partId: 'ram_spike', tier: 2, lane: 2, requires: ['cannon_light'], unlockGold: 170, unlockXp: 115 },
+      { partId: 'acc_oars', tier: 2, lane: 0, requires: ['hull_wood'], unlockGold: 145, unlockXp: 95 },
       // Tier 3
       { partId: 'cannon_cursed', tier: 3, lane: 0, requires: ['hull_cursed'], unlockGold: 380, unlockXp: 270 },
       { partId: 'skill_ghost', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 460, unlockXp: 335 },
       { partId: 'ram_leviathan', tier: 3, lane: 2, requires: ['ram_spike'], unlockGold: 520, unlockXp: 375 },
+      { partId: 'acc_treasure', tier: 3, lane: 1, requires: ['sail_tattered'], unlockGold: 420, unlockXp: 300 },
       // Tier 4
       { partId: 'skill_greek', tier: 4, lane: 0, requires: ['cannon_cursed'], unlockGold: 840, unlockXp: 620 },
       { partId: 'skill_dutchman', tier: 4, lane: 1, requires: ['skill_ghost'], unlockGold: 1020, unlockXp: 760 },
@@ -1271,16 +1349,30 @@ export function getFactionPartList(faction: FactionId): PartId[] {
   return Array.from(set);
 }
 
-export function canUnlockTechNode(
+/** Maps any equipable PartId to its Need-for-Speed Garage modular slot (null for passive crew techs) */
+export function getPartLoadoutSlot(partId: PartId): LoadoutSlotKey | null {
+  const spec = PARTS_CATALOG[partId];
+  if (!spec || spec.isCrewTech) return null;
+  if (spec.isHelm) return 'helm';
+  if (spec.cannon) return 'cannons';
+  if (spec.ramDamageBonus || partId === 'prow_wood') return 'ram';
+  if (partId === 'rudder_turbo' || spec.category === 'accessory') return 'accessory';
+  if (spec.sailArea) return 'sail';
+  if (spec.skill) return 'skill';
+  if (spec.category === 'hull') return 'armor';
+  return 'accessory';
+}
+
+/** Step 1 (Diablo Tech Tree): Checks if a captain can RESEARCH/UNLOCK a tech node using Faction XP + prerequisites! */
+export function canResearchTechNode(
   faction: FactionId,
   partId: PartId,
   unlocked: readonly PartId[],
-  gold: number,
   factionXp: number
 ): { ok: boolean; reason?: string; node?: FactionTechNode } {
   const node = FACTIONS[faction].techTree.find((n) => n.partId === partId);
   if (!node) return { ok: false, reason: 'Tecnologia não pertence a esta facção.' };
-  if (unlocked.includes(partId)) return { ok: false, reason: 'Já desbloqueado.', node };
+  if (unlocked.includes(partId)) return { ok: false, reason: 'Já liberado na Árvore.', node };
   for (const req of node.requires) {
     if (!unlocked.includes(req)) {
       return {
@@ -1290,11 +1382,40 @@ export function canUnlockTechNode(
       };
     }
   }
-  if (gold < node.unlockGold) {
-    return { ok: false, reason: `Faltam ${node.unlockGold - gold} Gold`, node };
-  }
   if (factionXp < node.unlockXp) {
     return { ok: false, reason: `Faltam ${node.unlockXp - factionXp} XP`, node };
   }
   return { ok: true, node };
+}
+
+/** Step 2 (Need for Speed Garage): Checks if an unlocked accessory can be PURCHASED with Gold! */
+export function canBuyGaragePart(
+  faction: FactionId,
+  partId: PartId,
+  unlocked: readonly PartId[],
+  owned: readonly PartId[],
+  gold: number
+): { ok: boolean; reason?: string; node?: FactionTechNode; price: number } {
+  const node = FACTIONS[faction].techTree.find((n) => n.partId === partId);
+  if (owned.includes(partId)) return { ok: false, reason: 'Já comprado.', node, price: 0 };
+  if (STARTER_PART_IDS.includes(partId)) return { ok: true, node, price: 0 };
+  if (!node) return { ok: false, reason: 'Peça indisponível nesta facção.', price: 0 };
+  if (!unlocked.includes(partId)) {
+    return { ok: false, reason: 'Libere primeiro na Árvore de Techs!', node, price: node.unlockGold };
+  }
+  if (gold < node.unlockGold) {
+    return { ok: false, reason: `Faltam ${node.unlockGold - gold} Gold`, node, price: node.unlockGold };
+  }
+  return { ok: true, node, price: node.unlockGold };
+}
+
+export function canUnlockTechNode(
+  faction: FactionId,
+  partId: PartId,
+  unlocked: readonly PartId[],
+  gold: number,
+  factionXp: number
+): { ok: boolean; reason?: string; node?: FactionTechNode } {
+  void gold;
+  return canResearchTechNode(faction, partId, unlocked, factionXp);
 }

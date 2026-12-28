@@ -1,5 +1,6 @@
 import {
-  canUnlockTechNode,
+  canBuyGaragePart,
+  canResearchTechNode,
   FACTIONS,
   isCrewTechPart,
   isHelmPart,
@@ -12,22 +13,26 @@ import {
 
 export interface DiabloTechTreeState {
   faction: FactionId;
+  /** Researched / unlocked in the Diablo Tech Tree (available to purchase with Gold!) */
   unlocked: readonly PartId[];
+  /** Purchased with Gold and ready to equip in the Need for Speed Garage! */
+  owned: readonly PartId[];
   gold: number;
   xp: number;
   busy: boolean;
 }
 
 export interface DiabloTechTreeCallbacks {
-  onUnlock: (partId: PartId) => Promise<void> | void;
+  onResearch: (partId: PartId) => Promise<void> | void;
+  onBuy: (partId: PartId) => Promise<void> | void;
   onEquipPart: (partId: PartId) => void;
   onSwitchFaction: () => void;
   onClose: () => void;
 }
 
-const CANVAS_W = 1220;
-const CANVAS_H = 770;
-const ROOT_POS = { x: 610, y: 78 };
+const CANVAS_W = 1440;
+const CANVAS_H = 820;
+const ROOT_POS = { x: 720, y: 78 };
 
 const TIER_ROMAN: Record<1 | 2 | 3 | 4, string> = {
   1: 'I',
@@ -45,54 +50,50 @@ const TIER_TITLES: Record<1 | 2 | 3 | 4, string> = {
 
 /**
  * Diablo-style organic branching coordinates (5 radiating branches around the Center Captain's Helm spine).
- * Lane 0: Casco & Defesa (far left)
- * Lane 1: Velas & Relíquias (mid left)
- * Lane 3: Leme do Capitão — CPU & Skills (center spine)
- * Lane 4: Tripulação & Reparo (mid right, diagonally wired to each Helm tier)
- * Lane 2: Armas & Artilharia (far right)
+ * Side sub-branches sharing a (lane, tier) cell are automatically spread horizontally/vertically with zero overlap!
  */
 const BRANCH_COORDS: Record<number, Record<1 | 2 | 3 | 4, { x: number; y: number }>> = {
   0: {
-    1: { x: 185, y: 228 },
-    2: { x: 148, y: 374 },
-    3: { x: 132, y: 522 },
-    4: { x: 150, y: 676 },
+    1: { x: 205, y: 232 },
+    2: { x: 205, y: 382 },
+    3: { x: 185, y: 545 },
+    4: { x: 200, y: 710 },
   },
   1: {
-    1: { x: 392, y: 214 },
-    2: { x: 364, y: 362 },
-    3: { x: 350, y: 514 },
-    4: { x: 368, y: 676 },
+    1: { x: 465, y: 218 },
+    2: { x: 445, y: 370 },
+    3: { x: 428, y: 535 },
+    4: { x: 445, y: 710 },
   },
   3: {
-    1: { x: 610, y: 204 },
-    2: { x: 610, y: 354 },
-    3: { x: 610, y: 506 },
-    4: { x: 610, y: 676 },
+    1: { x: 720, y: 206 },
+    2: { x: 720, y: 360 },
+    3: { x: 720, y: 525 },
+    4: { x: 720, y: 710 },
   },
   4: {
-    1: { x: 828, y: 232 },
-    2: { x: 852, y: 382 },
-    3: { x: 866, y: 530 },
-    4: { x: 848, y: 678 },
+    1: { x: 975, y: 234 },
+    2: { x: 995, y: 388 },
+    3: { x: 1008, y: 548 },
+    4: { x: 990, y: 712 },
   },
   2: {
-    1: { x: 1035, y: 228 },
-    2: { x: 1072, y: 374 },
-    3: { x: 1088, y: 522 },
-    4: { x: 1070, y: 676 },
+    1: { x: 1235, y: 232 },
+    2: { x: 1235, y: 382 },
+    3: { x: 1255, y: 545 },
+    4: { x: 1240, y: 710 },
   },
 };
 
 const BRANCH_HEADERS: Array<{ x: number; y: number; icon: string; label: string; lane: number }> = [
-  { x: 185, y: 152, icon: '🛡️', label: 'CASCO & DEFESA', lane: 0 },
-  { x: 392, y: 142, icon: '⛵', label: 'VELAS & RELÍQUIAS', lane: 1 },
-  { x: 610, y: 148, icon: '☸', label: 'LEME · CPU', lane: 3 },
-  { x: 828, y: 158, icon: '👥', label: 'TRIPULAÇÃO', lane: 4 },
-  { x: 1035, y: 152, icon: '⚔️', label: 'ARMAS & PODER', lane: 2 },
+  { x: 205, y: 152, icon: '🛡️', label: 'CASCO & EXTRAS', lane: 0 },
+  { x: 465, y: 142, icon: '⛵', label: 'VELAS & RELÍQUIAS', lane: 1 },
+  { x: 720, y: 148, icon: '☸', label: 'LEME · CAPITÃO', lane: 3 },
+  { x: 975, y: 158, icon: '👥', label: 'TRIPULAÇÃO', lane: 4 },
+  { x: 1235, y: 152, icon: '⚔️', label: 'ARMAS & ARÍETE', lane: 2 },
 ];
 
-type NodeVisualState = 'unlocked' | 'available' | 'prereq-met' | 'locked';
+type NodeVisualState = 'owned' | 'researched' | 'available' | 'prereq-met' | 'locked';
 
 export class DiabloTechTreeModal {
   private readonly overlay: HTMLDivElement;
@@ -141,7 +142,7 @@ export class DiabloTechTreeModal {
             <span class="diablo-tree-crest" data-el="factionBadge">⚔️</span>
             <div>
               <h2 class="diablo-tree-title" data-el="title">ÁRVORE DE TECNOLOGIAS</h2>
-              <p class="diablo-tree-motto" data-el="motto">Evolua sua frota através dos ramos da facção</p>
+              <p class="diablo-tree-motto" data-el="motto">Libere acessórios com XP para poder comprá-los com Gold na Garagem</p>
             </div>
           </div>
 
@@ -149,7 +150,7 @@ export class DiabloTechTreeModal {
             <span class="diablo-metric gold" data-el="gold">🪙 0 Gold</span>
             <span class="diablo-metric xp" data-el="xp">⭐ 0 XP</span>
             <div class="diablo-progress-box">
-              <span data-el="progressText">0 / 20</span>
+              <span data-el="progressText">0 / 22</span>
               <div class="diablo-progress-track">
                 <div class="diablo-progress-fill" data-el="progressFill" style="width:0%"></div>
               </div>
@@ -165,15 +166,16 @@ export class DiabloTechTreeModal {
         <div class="diablo-tree-body">
           <div class="diablo-tree-viewport" data-el="viewport">
             <div class="diablo-tree-vignette"></div>
-            <div class="diablo-tree-stage" data-el="stage">
+            <div class="diablo-tree-stage" data-el="stage" style="width:${CANVAS_W}px;height:${CANVAS_H}px">
               <svg class="diablo-tree-svg" data-el="svgLayer" viewBox="0 0 ${CANVAS_W} ${CANVAS_H}" width="${CANVAS_W}" height="${CANVAS_H}"></svg>
               <div class="diablo-tree-nodes" data-el="nodesLayer"></div>
             </div>
 
             <div class="diablo-tree-legend">
-              <span><i class="dot unlocked"></i>Liberado</span>
-              <span><i class="dot available"></i>Disponível</span>
-              <span><i class="dot prereq"></i>Sem Recursos</span>
+              <span><i class="dot unlocked"></i>Comprado</span>
+              <span><i class="dot researched"></i>Liberado p/ Compra</span>
+              <span><i class="dot available"></i>Liberar (XP)</span>
+              <span><i class="dot prereq"></i>Falta XP</span>
               <span><i class="dot locked"></i>Bloqueado</span>
             </div>
 
@@ -215,7 +217,6 @@ export class DiabloTechTreeModal {
     this.overlay.addEventListener('mousedown', (e) => e.stopPropagation());
     this.overlay.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
 
-    // Close on backdrop click or Close button
     this.overlay.addEventListener('click', (e) => {
       if (e.target === this.overlay) this.close();
     });
@@ -225,12 +226,10 @@ export class DiabloTechTreeModal {
       this.callbacks.onSwitchFaction();
     });
 
-    // Zoom buttons
     q<HTMLButtonElement>('zoomInBtn').addEventListener('click', () => this.stepZoom(1.18));
     q<HTMLButtonElement>('zoomOutBtn').addEventListener('click', () => this.stepZoom(1 / 1.18));
     q<HTMLButtonElement>('zoomFitBtn').addEventListener('click', () => this.fitToView());
 
-    // Wheel zoom centered at pointer
     this.viewport.addEventListener(
       'wheel',
       (e) => {
@@ -245,7 +244,6 @@ export class DiabloTechTreeModal {
       { passive: false }
     );
 
-    // Drag to pan canvas
     this.viewport.addEventListener('pointerdown', (e) => {
       if ((e.target as HTMLElement).closest('button, .diablo-node')) return;
       this.dragging = true;
@@ -302,14 +300,20 @@ export class DiabloTechTreeModal {
     if (focusPartId && fDef.techTree.some((n) => n.partId === focusPartId)) {
       this.selectedPartId = focusPartId;
     } else if (!fDef.techTree.some((n) => n.partId === this.selectedPartId)) {
-      // Default selection: first currently unlockable node, otherwise Captain's Helm T2
-      const firstAvail = fDef.techTree.find(
+      const firstResearch = fDef.techTree.find(
         (n) =>
           !state.unlocked.includes(n.partId) &&
-          canUnlockTechNode(state.faction, n.partId, state.unlocked, state.gold, state.xp).ok
+          canResearchTechNode(state.faction, n.partId, state.unlocked, state.xp).ok
+      );
+      const firstBuy = fDef.techTree.find(
+        (n) =>
+          state.unlocked.includes(n.partId) &&
+          !state.owned.includes(n.partId) &&
+          canBuyGaragePart(state.faction, n.partId, state.unlocked, state.owned, state.gold).ok
       );
       this.selectedPartId =
-        firstAvail?.partId ??
+        firstResearch?.partId ??
+        firstBuy?.partId ??
         fDef.techTree.find((n) => n.lane === 3 && n.tier === 2)?.partId ??
         'core_helm';
     }
@@ -317,7 +321,6 @@ export class DiabloTechTreeModal {
     this.visible = true;
     this.overlay.classList.remove('hidden');
     this.render();
-    // Fit the full 20-node tree inside the viewport on next layout frame
     requestAnimationFrame(() => this.fitToView());
   }
 
@@ -346,11 +349,11 @@ export class DiabloTechTreeModal {
   private fitToView(): void {
     const rect = this.viewport.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
-    const padX = 28;
+    const padX = 24;
     const padY = 44;
     const sx = (rect.width - padX) / CANVAS_W;
     const sy = (rect.height - padY) / CANVAS_H;
-    this.scale = Math.max(0.42, Math.min(1.18, Math.min(sx, sy)));
+    this.scale = Math.max(0.36, Math.min(1.15, Math.min(sx, sy)));
     this.panX = (rect.width - CANVAS_W * this.scale) * 0.5;
     this.panY = (rect.height - CANVAS_H * this.scale) * 0.5 - 6;
     this.applyTransform();
@@ -362,7 +365,7 @@ export class DiabloTechTreeModal {
   }
 
   private zoomAround(cx: number, cy: number, factor: number): void {
-    const nextScale = Math.max(0.4, Math.min(1.75, this.scale * factor));
+    const nextScale = Math.max(0.36, Math.min(1.75, this.scale * factor));
     const ratio = nextScale / this.scale;
     this.panX = cx - (cx - this.panX) * ratio;
     this.panY = cy - (cy - this.panY) * ratio;
@@ -375,19 +378,57 @@ export class DiabloTechTreeModal {
     this.zoomLabel.textContent = `${Math.round(this.scale * 100)}%`;
   }
 
-  private getNodePos(node: FactionTechNode): { x: number; y: number } {
-    return BRANCH_COORDS[node.lane]?.[node.tier] ?? { x: 610, y: 360 };
+  /**
+   * Computes non-overlapping Diablo constellation coordinates for every node in the tree,
+   * gracefully fanning out side sub-branches (e.g. acc_oars, ram_iron, acc_treasure) that share a (lane, tier).
+   */
+  private computeNodePositions(tree: readonly FactionTechNode[]): Map<PartId, { x: number; y: number }> {
+    const groups = new Map<string, FactionTechNode[]>();
+    for (const node of tree) {
+      const key = `${node.lane}:${node.tier}`;
+      const list = groups.get(key);
+      if (list) list.push(node);
+      else groups.set(key, [node]);
+    }
+
+    const posMap = new Map<PartId, { x: number; y: number }>();
+    for (const [, list] of groups) {
+      const base = BRANCH_COORDS[list[0].lane]?.[list[0].tier] ?? { x: 720, y: 380 };
+      if (list.length === 1) {
+        posMap.set(list[0].partId, { x: base.x, y: base.y });
+        continue;
+      }
+
+      // Main branch node stays aligned near spine; side sub-branch fans cleanly outward into open space!
+      const lane = list[0].lane;
+      const sideSign = lane === 0 ? -1 : lane === 2 ? 1 : lane === 1 ? 1 : -1;
+      for (let i = 0; i < list.length; i++) {
+        if (i === 0) {
+          posMap.set(list[i].partId, {
+            x: base.x - sideSign * 18,
+            y: base.y - 10,
+          });
+        } else {
+          posMap.set(list[i].partId, {
+            x: base.x + sideSign * (112 + (i - 1) * 95),
+            y: base.y + 38,
+          });
+        }
+      }
+    }
+
+    return posMap;
   }
 
   private getNodeState(node: FactionTechNode, state: DiabloTechTreeState): NodeVisualState {
-    if (state.unlocked.includes(node.partId)) return 'unlocked';
+    if (state.owned.includes(node.partId)) return 'owned';
+    if (state.unlocked.includes(node.partId)) return 'researched';
     const prereqsMet = node.requires.every((r) => state.unlocked.includes(r));
     if (!prereqsMet) return 'locked';
-    if (state.gold >= node.unlockGold && state.xp >= node.unlockXp) return 'available';
+    if (state.xp >= node.unlockXp) return 'available';
     return 'prereq-met';
   }
 
-  /** Collects the full transitive prerequisite ancestor chain for highlighting glowing Diablo paths! */
   private collectAncestorChain(partId: PartId, tree: readonly FactionTechNode[]): Set<PartId> {
     const out = new Set<PartId>();
     const byId = new Map<PartId, FactionTechNode>();
@@ -413,24 +454,26 @@ export class DiabloTechTreeModal {
     const fDef = FACTIONS[st.faction];
     const tree = fDef.techTree;
     const unlockedSet = new Set<PartId>(st.unlocked);
+    const ownedSet = new Set<PartId>(st.owned);
     const unlockedCount = tree.filter((n) => unlockedSet.has(n.partId)).length;
+    const ownedCount = tree.filter((n) => ownedSet.has(n.partId)).length;
     const totalCount = tree.length;
 
-    // Tint CSS variables cleanly to active faction theme!
     this.overlay.style.setProperty('--diablo-faction-color', fDef.primaryColor);
     this.overlay.style.setProperty('--diablo-faction-accent', fDef.accentColor);
 
     this.factionBadgeEl.textContent = fDef.badgeIcon;
     this.titleEl.textContent = `ÁRVORE DE TECNOLOGIAS · ${fDef.name.toUpperCase()}`;
-    this.mottoEl.textContent = fDef.motto;
+    this.mottoEl.textContent = '1º Libere o acessório na Árvore com XP · 2º Compre com Gold e equipe na Garagem';
     this.goldEl.textContent = `🪙 ${st.gold} Gold`;
     this.xpEl.textContent = `⭐ ${st.xp} XP`;
-    this.progressTextEl.textContent = `${unlockedCount} / ${totalCount} Liberadas`;
+    this.progressTextEl.textContent = `${unlockedCount}/${totalCount} Liberadas · ${ownedCount} Compradas`;
     this.progressFillEl.style.width = `${Math.round((unlockedCount / Math.max(1, totalCount)) * 100)}%`;
 
     const ancestorChain = this.collectAncestorChain(this.selectedPartId, tree);
     const byId = new Map<PartId, FactionTechNode>();
     for (const n of tree) byId.set(n.partId, n);
+    const posMap = this.computeNodePositions(tree);
 
     // 1. Render SVG Diablo Branching Conduits + Engraved Tier Arcs
     const svgParts: string[] = [];
@@ -452,23 +495,21 @@ export class DiabloTechTreeModal {
       <rect x="0" y="0" width="${CANVAS_W}" height="${CANVAS_H}" fill="url(#diabloHalo)" />
     `);
 
-    // Subtle engraved stone Tier guide bands across the background
     const tierYs: Array<{ tier: 1 | 2 | 3 | 4; y: number }> = [
-      { tier: 1, y: 218 },
-      { tier: 2, y: 368 },
-      { tier: 3, y: 516 },
-      { tier: 4, y: 676 },
+      { tier: 1, y: 222 },
+      { tier: 2, y: 374 },
+      { tier: 3, y: 536 },
+      { tier: 4, y: 710 },
     ];
     for (const ty of tierYs) {
       svgParts.push(`
-        <line x1="48" y1="${ty.y}" x2="${CANVAS_W - 48}" y2="${ty.y}"
+        <line x1="42" y1="${ty.y}" x2="${CANVAS_W - 42}" y2="${ty.y}"
           stroke="rgba(214, 178, 114, 0.08)" stroke-width="1" stroke-dasharray="6 8" />
-        <text x="26" y="${ty.y - 10}" fill="rgba(214, 178, 114, 0.42)"
+        <text x="20" y="${ty.y - 10}" fill="rgba(214, 178, 114, 0.42)"
           font-size="11" font-weight="800" letter-spacing="2.2">TIER ${TIER_ROMAN[ty.tier]}</text>
       `);
     }
 
-    // Subtle engraved branch pillar labels
     for (const bh of BRANCH_HEADERS) {
       svgParts.push(`
         <text x="${bh.x}" y="${bh.y}" text-anchor="middle"
@@ -491,45 +532,43 @@ export class DiabloTechTreeModal {
       const d = isDiagonal
         ? `M ${x1} ${y1} C ${x1 + dx * 0.55} ${y1 + dy * 0.08}, ${x1 + dx * 0.45} ${y2 - dy * 0.08}, ${x2} ${y2}`
         : `M ${x1} ${y1} C ${x1} ${y1 + dy * 0.52}, ${x2} ${y2 - dy * 0.52}, ${x2} ${y2}`;
-      // Dark forged groove underneath + glowing active conduit on top
       svgParts.push(`<path d="${d}" class="diablo-edge-groove" />`);
       svgParts.push(`<path d="${d}" class="diablo-edge ${cls}" />`);
     };
 
-    // Root Faction Crest tendrils flowing into all T1 roots (requires.length === 0)
     for (const node of tree) {
       if (node.requires.length > 0) continue;
-      const pos = this.getNodePos(node);
+      const pos = posMap.get(node.partId) ?? ROOT_POS;
       const highlighted = ancestorChain.has(node.partId);
       const cls = `unlocked${highlighted ? ' highlighted' : ''}`;
       drawCurve(ROOT_POS.x, ROOT_POS.y + 34, pos.x, pos.y - 30, cls, false);
     }
 
-    // Prerequisite edges (req -> child), including cross-branch Helm -> Crew conduits!
     for (const node of tree) {
-      const childPos = this.getNodePos(node);
+      const childPos = posMap.get(node.partId) ?? ROOT_POS;
       const childState = this.getNodeState(node, st);
       for (const reqId of node.requires) {
         const parent = byId.get(reqId);
         if (!parent) continue;
-        const parentPos = this.getNodePos(parent);
+        const parentPos = posMap.get(parent.partId) ?? ROOT_POS;
         const parentUnlocked = unlockedSet.has(parent.partId);
-        const isDiagonal = parent.lane !== node.lane;
+        const isDiagonal = parent.lane !== node.lane || Math.abs(childPos.x - parentPos.x) > 75;
         const highlighted = ancestorChain.has(node.partId) && ancestorChain.has(parent.partId);
 
         let edgeState = 'locked';
-        if (parentUnlocked && childState === 'unlocked') edgeState = 'unlocked';
+        if (parentUnlocked && childState === 'owned') edgeState = 'unlocked';
+        else if (parentUnlocked && childState === 'researched') edgeState = 'researched';
         else if (parentUnlocked && childState === 'available') edgeState = 'available';
         else if (parentUnlocked && childState === 'prereq-met') edgeState = 'prereq-met';
 
-        const extra = `${isDiagonal ? ' cross-branch' : ''}${highlighted ? ' highlighted' : ''}`;
+        const extra = `${parent.lane !== node.lane ? ' cross-branch' : ''}${highlighted ? ' highlighted' : ''}`;
         drawCurve(parentPos.x, parentPos.y, childPos.x, childPos.y, `${edgeState}${extra}`, isDiagonal);
       }
     }
 
     this.svgLayer.innerHTML = svgParts.join('');
 
-    // 2. Render Root Medallion + All 20 Interactive Diablo Sockets
+    // 2. Render Root Medallion + All Interactive Diablo Sockets
     this.nodesLayer.innerHTML = '';
 
     const rootHub = document.createElement('div');
@@ -545,7 +584,7 @@ export class DiabloTechTreeModal {
 
     for (const node of tree) {
       const spec = PARTS_CATALOG[node.partId];
-      const pos = this.getNodePos(node);
+      const pos = posMap.get(node.partId) ?? ROOT_POS;
       const vState = this.getNodeState(node, st);
       const isSelected = this.selectedPartId === node.partId;
       const inChain = ancestorChain.has(node.partId);
@@ -562,29 +601,35 @@ export class DiabloTechTreeModal {
             ? 'shape-active'
             : 'shape-passive';
 
+      // Map 'owned' -> CSS class state-unlocked so all emerald glow styles apply seamlessly
+      const cssState = vState === 'owned' ? 'unlocked' : vState;
+
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `diablo-node ${shapeClass} state-${vState}${isSelected ? ' selected' : ''}${inChain ? ' in-chain' : ''}`;
+      btn.className = `diablo-node ${shapeClass} state-${cssState}${isSelected ? ' selected' : ''}${inChain ? ' in-chain' : ''}`;
       btn.style.left = `${pos.x}px`;
       btn.style.top = `${pos.y}px`;
       btn.title = `${spec.name} (Tier ${TIER_ROMAN[node.tier]})`;
 
-      const subBadge = isHelm
-        ? `⚡${spec.cpuCapacity ?? 145}`
-        : isCrew
-          ? `+${spec.regenPerSec ?? 4}/s`
-          : vState === 'unlocked'
-            ? `✓ T${TIER_ROMAN[node.tier]}`
-            : `🪙${node.unlockGold}`;
+      const subBadge =
+        vState === 'owned'
+          ? isCrew
+            ? `✓ +${spec.regenPerSec ?? 4}/s`
+            : `✓ Na Garagem`
+          : vState === 'researched'
+            ? `🛒 🪙${node.unlockGold}`
+            : `⭐${node.unlockXp} XP`;
 
       const statusPip =
-        vState === 'unlocked'
+        vState === 'owned'
           ? `<span class="diablo-pip unlocked">✓</span>`
-          : vState === 'available'
-            ? `<span class="diablo-pip available">!</span>`
-            : vState === 'locked'
-              ? `<span class="diablo-pip locked">🔒</span>`
-              : `<span class="diablo-pip prereq">🪙</span>`;
+          : vState === 'researched'
+            ? `<span class="diablo-pip researched">🛒</span>`
+            : vState === 'available'
+              ? `<span class="diablo-pip available">!</span>`
+              : vState === 'locked'
+                ? `<span class="diablo-pip locked">🔒</span>`
+                : `<span class="diablo-pip prereq">⭐</span>`;
 
       btn.innerHTML = `
         <div class="diablo-socket-frame">
@@ -607,9 +652,12 @@ export class DiabloTechTreeModal {
 
       btn.addEventListener('dblclick', (e) => {
         e.stopPropagation();
-        if (vState === 'available' && !st.busy) {
-          void this.callbacks.onUnlock(node.partId);
-        } else if (vState === 'unlocked' && !isCrew) {
+        if (st.busy) return;
+        if (vState === 'available') {
+          void this.callbacks.onResearch(node.partId);
+        } else if (vState === 'researched' && st.gold >= node.unlockGold) {
+          void this.callbacks.onBuy(node.partId);
+        } else if (vState === 'owned' && !isCrew) {
           this.close();
           this.callbacks.onEquipPart(node.partId);
         }
@@ -618,7 +666,6 @@ export class DiabloTechTreeModal {
       this.nodesLayer.appendChild(btn);
     }
 
-    // 3. Render Ornate Diablo Codex Inspector for selected node
     this.renderInspector(st, byId);
   }
 
@@ -627,35 +674,38 @@ export class DiabloTechTreeModal {
     if (!node) return;
     const spec = PARTS_CATALOG[node.partId];
     const vState = this.getNodeState(node, st);
-    const check = canUnlockTechNode(st.faction, node.partId, st.unlocked, st.gold, st.xp);
+    const researchCheck = canResearchTechNode(st.faction, node.partId, st.unlocked, st.xp);
+    const buyCheck = canBuyGaragePart(st.faction, node.partId, st.unlocked, st.owned, st.gold);
     const isHelm = isHelmPart(node.partId);
     const isCrew = isCrewTechPart(node.partId);
 
     const categoryLabel = isHelm
-      ? 'Leme do Capitão · Núcleo'
+      ? 'Leme do Capitão · Comando'
       : isCrew
         ? 'Tripulação · Regeneração Passiva'
         : spec.skill
           ? 'Relíquia · Habilidade Especial'
-          : spec.category === 'hull'
-            ? 'Casco & Blindagem'
-            : spec.category === 'sail'
-              ? 'Velas & Propulsão'
-              : 'Armamento Naval';
+          : spec.ramDamageBonus
+            ? 'Aríete de Proa · Abalroamento'
+            : spec.category === 'accessory'
+              ? 'Acessório de Convés (FreeSample)'
+              : spec.category === 'hull'
+                ? 'Blindagem Lateral do Casco'
+                : spec.category === 'sail'
+                  ? 'Velas & Propulsão'
+                  : 'Armamento Naval';
 
     const stats: Array<{ lbl: string; val: string; highlight?: boolean }> = [];
     if (isHelm) {
-      stats.push({ lbl: 'CPU Máxima', val: `⚡ ${spec.cpuCapacity ?? 145} CPU`, highlight: true });
-      stats.push({ lbl: 'Limite de Tripulação', val: `👥 até ${spec.crewCapacity ?? 2} trip.` });
+      stats.push({ lbl: 'Limite de Tripulação', val: `👥 até ${spec.crewCapacity ?? 2} trip.`, highlight: true });
       stats.push({ lbl: 'Resistência do Leme', val: `❤️ ${spec.hp} HP` });
       stats.push({ lbl: 'Peso', val: `⚖ ${spec.mass}t` });
     } else if (isCrew) {
       stats.push({ lbl: 'Tripulantes', val: `👥 ${spec.crewProvided ?? 2} marinheiros`, highlight: true });
       stats.push({ lbl: 'Regeneração', val: `💚 +${spec.regenPerSec ?? 4} HP/s`, highlight: true });
-      stats.push({ lbl: 'Reconstrução', val: `🔨 Reconstrói blocos destruídos` });
+      stats.push({ lbl: 'Reconstrução', val: `🔨 Reconstrói módulos destruídos` });
     } else {
-      stats.push({ lbl: 'Custo de CPU', val: `⚡ ${spec.cpu} CPU` });
-      stats.push({ lbl: 'Vida do Bloco', val: `❤️ ${spec.hp} HP` });
+      stats.push({ lbl: 'Vida do Módulo', val: `❤️ ${spec.hp} HP` });
       stats.push({ lbl: 'Peso no Casco', val: `⚖ ${spec.mass}t` });
       if (spec.cannon) {
         stats.push({
@@ -672,6 +722,9 @@ export class DiabloTechTreeModal {
       if (spec.turnBonus) {
         stats.push({ lbl: 'Manobrabilidade', val: `🌀 +${Math.round(spec.turnBonus * 100)}%` });
       }
+      if (spec.accelBonus) {
+        stats.push({ lbl: 'Aceleração', val: `⚡ +${spec.accelBonus.toFixed(1)}` });
+      }
       if (spec.ramDamageBonus) {
         stats.push({
           lbl: 'Dano de Aríete',
@@ -679,8 +732,8 @@ export class DiabloTechTreeModal {
           highlight: true,
         });
       }
-      if (spec.maxPerShip) {
-        stats.push({ lbl: 'Limite no Navio', val: `Máx. ${spec.maxPerShip}` });
+      if (spec.regenPerSec) {
+        stats.push({ lbl: 'Reparo Extra', val: `💚 +${spec.regenPerSec} HP/s`, highlight: true });
       }
     }
 
@@ -708,7 +761,7 @@ export class DiabloTechTreeModal {
     const reqHtml = node.requires.length
       ? `
         <div class="diablo-insp-section">
-          <div class="diablo-insp-label">Pré-requisitos</div>
+          <div class="diablo-insp-label">Pré-requisitos na Árvore</div>
           <div class="diablo-req-list">
             ${node.requires
               .map((reqId) => {
@@ -724,21 +777,37 @@ export class DiabloTechTreeModal {
       `
       : '';
 
-    const costHtml =
-      vState === 'unlocked'
-        ? `<div class="diablo-owned-ribbon">✦ TECNOLOGIA LIBERADA ✦</div>`
-        : `
-          <div class="diablo-cost-panel">
-            <div class="diablo-cost-item ${st.gold >= node.unlockGold ? 'ok' : 'miss'}">
-              <span>Gold Necessário</span>
-              <strong>🪙 ${node.unlockGold}</strong>
-            </div>
-            <div class="diablo-cost-item ${st.xp >= node.unlockXp ? 'ok' : 'miss'}">
-              <span>XP da Facção</span>
-              <strong>⭐ ${node.unlockXp}</strong>
-            </div>
+    let costHtml = '';
+    if (vState === 'owned') {
+      costHtml = `<div class="diablo-owned-ribbon">✦ COMPRADO · NA GARAGEM ✦</div>`;
+    } else if (vState === 'researched') {
+      costHtml = `
+        <div class="diablo-researched-ribbon">✦ LIBERADO PARA COMPRA ✦</div>
+        <div class="diablo-cost-panel">
+          <div class="diablo-cost-item ok">
+            <span>1º Árvore (XP)</span>
+            <strong>✓ Liberado</strong>
           </div>
-        `;
+          <div class="diablo-cost-item ${st.gold >= node.unlockGold ? 'ok' : 'miss'}">
+            <span>2º Preço na Garagem</span>
+            <strong>🪙 ${node.unlockGold}</strong>
+          </div>
+        </div>
+      `;
+    } else {
+      costHtml = `
+        <div class="diablo-cost-panel">
+          <div class="diablo-cost-item ${st.xp >= node.unlockXp ? 'ok' : 'miss'}">
+            <span>1º Liberar (XP)</span>
+            <strong>⭐ ${node.unlockXp} XP</strong>
+          </div>
+          <div class="diablo-cost-item ${st.gold >= node.unlockGold ? 'ok' : 'miss'}">
+            <span>2º Comprar (Gold)</span>
+            <strong>🪙 ${node.unlockGold}</strong>
+          </div>
+        </div>
+      `;
+    }
 
     this.inspector.innerHTML = `
       <div class="diablo-insp-header tier-${node.tier}">
@@ -776,7 +845,6 @@ export class DiabloTechTreeModal {
       </div>
     `;
 
-    // Wire prerequisite chip jumps
     this.inspector.querySelectorAll<HTMLButtonElement>('[data-req]').forEach((chip) => {
       chip.addEventListener('click', () => {
         const target = chip.dataset.req as PartId | undefined;
@@ -790,25 +858,37 @@ export class DiabloTechTreeModal {
     const actionSlot = this.inspector.querySelector('[data-el="actionSlot"]');
     if (!actionSlot) return;
 
-    if (vState !== 'unlocked') {
+    if (vState === 'locked' || vState === 'prereq-met' || vState === 'available') {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'diablo-action-btn unlock';
-      btn.disabled = !check.ok || st.busy;
+      btn.disabled = !researchCheck.ok || st.busy;
       btn.textContent = st.busy
-        ? 'Desbloqueando...'
-        : check.ok
+        ? 'Liberando...'
+        : researchCheck.ok
+          ? `🔬 Liberar p/ Compra (⭐ ${node.unlockXp} XP)`
+          : (researchCheck.reason ?? 'Pré-requisitos pendentes');
+      btn.addEventListener('click', () => void this.callbacks.onResearch(node.partId));
+      actionSlot.appendChild(btn);
+    } else if (vState === 'researched') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'diablo-action-btn buy';
+      btn.disabled = !buyCheck.ok || st.busy;
+      btn.textContent = st.busy
+        ? 'Comprando...'
+        : buyCheck.ok
           ? isCrew
-            ? '👥 Recrutar Tripulação'
-            : '🔓 Desbloquear Tecnologia'
-          : (check.reason ?? 'Pré-requisitos pendentes');
-      btn.addEventListener('click', () => void this.callbacks.onUnlock(node.partId));
+            ? `👥 Recrutar Tripulação · 🪙 ${node.unlockGold}`
+            : `🛒 Comprar & Equipar · 🪙 ${node.unlockGold}`
+          : (buyCheck.reason ?? 'Gold insuficiente');
+      btn.addEventListener('click', () => void this.callbacks.onBuy(node.partId));
       actionSlot.appendChild(btn);
     } else if (!isCrew) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'diablo-action-btn equip';
-      btn.textContent = isHelm ? '☸ Equipar Leme no Estaleiro' : '🔨 Montar Peça no Estaleiro';
+      btn.textContent = '🔧 Equipar na Garagem';
       btn.addEventListener('click', () => {
         this.close();
         this.callbacks.onEquipPart(node.partId);
@@ -817,7 +897,7 @@ export class DiabloTechTreeModal {
     } else {
       const note = document.createElement('div');
       note.className = 'diablo-passive-note';
-      note.textContent = 'Ativo automaticamente em batalha conforme o limite do seu Leme.';
+      note.textContent = 'Tripulação recrutada! Ativa automaticamente em batalha conforme o limite do seu Leme.';
       actionSlot.appendChild(note);
     }
   }

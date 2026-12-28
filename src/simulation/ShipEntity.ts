@@ -2,27 +2,23 @@ import { type ShipStats } from '../config/balance';
 import {
   computeCrewStats,
   FACTIONS,
-  isHelmPart,
   PARTS_CATALOG,
   type FactionId,
+  type LoadoutSlotKey,
   type PartId,
 } from '../config/factions';
-import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
 import {
-  blockKey,
-  compileBlocksMetrics,
-  computeConnectedKeys,
-  createAiBlueprint,
-  createStarterBlueprint,
-  getBlockOccupiedCells,
-  getHelmSupportCells,
-  sanitizeShipBlueprint,
-  VOXEL_SIZE,
-  type BlockFacing,
-  type CompiledShipMetrics,
-  type MountedCannonRuntime,
-  type ShipBlueprint,
-} from '../core/ShipBlueprint';
+  buildLoadoutModules,
+  compileLoadoutMetrics,
+  createAiLoadout,
+  createStarterLoadout,
+  HULL_MODELS,
+  sanitizeShipLoadout,
+  type LoadoutModuleSpec,
+  type ShipLoadout,
+} from '../config/shipLoadout';
+import { createShipFlag, type ShipFlag } from '../core/FlagGenerator';
+import type { CompiledShipMetrics, MountedCannonRuntime } from '../core/ShipBlueprint';
 import { DEFAULT_SHIP_STYLE, type ShipStyle } from '../core/ShipStyle';
 
 export interface RuntimeBlock {
@@ -30,15 +26,17 @@ export interface RuntimeBlock {
   x: number;
   y: number;
   z: number;
+  slot: LoadoutSlotKey | 'core';
+  isCore: boolean;
+  side?: -1 | 1;
   partId: PartId;
-  facing: BlockFacing;
   hp: number;
   maxHp: number;
   alive: boolean;
   hitFlash: number;
-  /** 0 = idle, 0..1 = elastic pop-in reconstruction animation when crew rebuilds this block! */
+  /** 0 = idle, 0..1 = elastic pop-in reconstruction animation when crew rebuilds this module! */
   repairAnim: number;
-  /** 0..1 = brief subtle pulse when crew actively mends this intact damaged block */
+  /** 0..1 = brief subtle pulse when crew actively mends this intact damaged module */
   repairPulse: number;
 }
 
@@ -155,7 +153,8 @@ export class ShipEntity {
   public flag: ShipFlag;
   public shipStyle: ShipStyle;
   public faction: FactionId = 'corsairs';
-  public blueprint: ShipBlueprint;
+  public loadout: ShipLoadout;
+  public loadoutModules: LoadoutModuleSpec[] = [];
   public blueprintVersion = 1;
   public blocks: RuntimeBlock[] = [];
   public metrics!: CompiledShipMetrics;
@@ -290,7 +289,7 @@ export class ShipEntity {
       flag: ShipFlag;
       shipStyle?: ShipStyle;
       faction?: FactionId;
-      blueprint?: ShipBlueprint;
+      loadout?: ShipLoadout;
       unlockedTechs?: readonly PartId[];
     }
   ) {
@@ -308,58 +307,55 @@ export class ShipEntity {
     this.prevYaw = yaw;
     this.supplies = initialSupplies;
 
-    // Pick faction & modular voxel blueprint (player's custom ship or faction AI preset!)
+    // Pick faction & FreeSample modular loadout (player's customized hull or faction AI warship!)
     const factionList: FactionId[] = ['corsairs', 'imperial', 'cursed'];
     const resolvedFaction: FactionId =
-      identity?.blueprint?.faction ??
+      identity?.loadout?.faction ??
       identity?.faction ??
       (isPlayer ? 'corsairs' : factionList[this.id % factionList.length]);
     this.faction = resolvedFaction;
 
     const initialTier: 1 | 2 | 3 | 4 =
       initialSupplies >= 35 ? 4 : initialSupplies >= 18 ? 3 : initialSupplies >= 6 ? 2 : 1;
-    const rawBp =
-      identity?.blueprint ??
-      (isPlayer ? createStarterBlueprint(resolvedFaction) : createAiBlueprint(resolvedFaction, initialTier));
-    this.blueprint = sanitizeShipBlueprint(rawBp, resolvedFaction);
+    const rawLoadout =
+      identity?.loadout ??
+      (isPlayer ? createStarterLoadout(resolvedFaction, 'P') : createAiLoadout(resolvedFaction, initialTier));
+    this.loadout = sanitizeShipLoadout(rawLoadout, resolvedFaction);
+    this.loadoutModules = buildLoadoutModules(this.loadout);
 
-    // Initialize runtime blocks & live compiled stats from blueprint
-    this.stats = this.buildStatsFromMetrics(compileBlocksMetrics(this.blueprint.blocks, this.faction));
+    // Initialize runtime modules & live compiled stats from FreeSample hull + attachments
+    this.stats = this.buildStatsFromMetrics(compileLoadoutMetrics(this.loadout, this.loadoutModules));
     this.hp = this.stats.maxHp;
     this.renderedScale = 1.0;
     this.prevScale = 1.0;
     this.ammoInSalvo = this.stats.shotsPerSalvo;
-    this.setBlueprint(this.blueprint);
+    this.setLoadout(this.loadout);
   }
 
-  /** Replaces this ship's modular voxel blueprint and resets all blocks to 100% intact HP */
-  setBlueprint(bp: ShipBlueprint, rawPreview = false): void {
-    const clean = rawPreview
-      ? { faction: bp.faction, blocks: bp.blocks.map((b) => ({ ...b })) }
-      : sanitizeShipBlueprint(bp, bp.faction);
+  /** Replaces this ship's modular FreeSample Hull + Attachments loadout and resets all modules to 100% HP */
+  setLoadout(lo: ShipLoadout): void {
+    const clean = sanitizeShipLoadout(lo, lo.faction);
     this.faction = clean.faction;
-    this.blueprint = clean;
+    this.loadout = clean;
+    this.loadoutModules = buildLoadoutModules(clean);
     this.blueprintVersion++;
 
-    const hpMult = FACTIONS[this.faction].hpMult;
-    this.blocks = clean.blocks.map((b, idx) => {
-      const spec = PARTS_CATALOG[b.partId];
-      const maxHp = Math.max(25, Math.round(spec.hp * hpMult));
-      return {
-        idx,
-        x: b.x,
-        y: b.y,
-        z: b.z,
-        partId: b.partId,
-        facing: b.facing,
-        hp: maxHp,
-        maxHp,
-        alive: true,
-        hitFlash: 0,
-        repairAnim: 0,
-        repairPulse: 0,
-      };
-    });
+    this.blocks = this.loadoutModules.map((m) => ({
+      idx: m.idx,
+      x: m.localX,
+      y: m.localY,
+      z: m.localZ,
+      slot: m.slot,
+      isCore: m.isCore,
+      side: m.side,
+      partId: m.partId,
+      hp: m.maxHp,
+      maxHp: m.maxHp,
+      alive: true,
+      hitFlash: 0,
+      repairAnim: 0,
+      repairPulse: 0,
+    }));
 
     this.recomputeModularStats(true);
     this.ammoInSalvo = this.stats.shotsPerSalvo;
@@ -370,14 +366,15 @@ export class ShipEntity {
   }
 
   private buildStatsFromMetrics(m: CompiledShipMetrics): ShipStats {
+    const hull = HULL_MODELS[this.loadout.hullId];
     const fDef = FACTIONS[this.faction];
     const level = Math.max(1, m.powerRating);
     const tier = level >= 12 ? 4 : level >= 7 ? 3 : level >= 4 ? 2 : 1;
     return {
       level,
       tier,
-      tierName: fDef.name,
-      modelType: 'Boat',
+      tierName: `${fDef.name} (${hull?.sizeClass ?? 'P'})`,
+      modelType: hull?.baseModel ?? 'Boat',
       visualScale: 1.0,
       effectiveLength: m.effectiveLength,
       effectiveWidth: m.effectiveWidth,
@@ -410,9 +407,13 @@ export class ShipEntity {
     };
   }
 
-  /** Recomputes real-time ship speed, mass, cannons & skills from currently INTACT blocks! */
+  /** Recomputes real-time ship speed, mass, cannons & skills from currently INTACT mounted modules! */
   recomputeModularStats(resetMaxHp = false): void {
-    const m = compileBlocksMetrics(this.blocks, this.faction);
+    const liveSpecs = this.loadoutModules.map((m, idx) => ({
+      ...m,
+      alive: this.blocks[idx] ? this.blocks[idx].alive : true,
+    }));
+    const m = compileLoadoutMetrics(this.loadout, liveSpecs);
     this.metrics = m;
     this.portCannons = m.portCannons;
     this.starboardCannons = m.starboardCannons;
@@ -427,7 +428,7 @@ export class ShipEntity {
     }
 
     if (resetMaxHp || this.maxHpAtSpawn <= 0) {
-      this.maxHpAtSpawn = Math.max(100, totalSpawnHp);
+      this.maxHpAtSpawn = Math.max(200, totalSpawnHp);
     }
 
     this.stats = this.buildStatsFromMetrics(m);
@@ -435,12 +436,12 @@ export class ShipEntity {
     this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactHpSum));
     this.renderedScale = 1.0;
 
-    // Active Crew Count & Regeneration Rate (capped by mounted intact Captain's Helm!)
+    // Active Crew Count & Regeneration Rate (capped by mounted intact Captain's Helm + deck accessories!)
     const crewInfo = computeCrewStats(this.unlockedTechs, m.helmPartId);
     this.activeCrew = crewInfo.activeCrew;
-    this.crewRegenPerSec = crewInfo.regenPerSec;
+    this.crewRegenPerSec = crewInfo.regenPerSec + (m.bonusRegenPerSec ?? 0);
 
-    // Skills are granted strictly by INTACT mounted Helm / skill module blocks!
+    // Skills are granted strictly by INTACT mounted Helm / skill relic modules!
     this.hasDutchmanSkill = m.skills.dutchman;
     this.hasBarrelSkill = m.skills.barrel;
     this.hasMortarSkill = m.skills.mortar;
@@ -448,25 +449,22 @@ export class ShipEntity {
     this.hasGreekFireSkill = m.skills.greek;
   }
 
-  /** Helper to transform a block's local grid position into current world coordinates */
+  /** Helper to transform a module's local offset (meters) into current world coordinates */
   private blockToWorldPos(b: RuntimeBlock): { x: number; y: number; z: number } {
     const sinF = Math.sin(this.yaw);
     const cosF = Math.cos(this.yaw);
-    const bx = b.x * VOXEL_SIZE;
-    const by = (b.y + 0.5) * VOXEL_SIZE;
-    const bz = b.z * VOXEL_SIZE;
     return {
-      x: this.x + cosF * bx + sinF * bz,
-      y: this.y + by,
-      z: this.z - sinF * bx + cosF * bz,
+      x: this.x + cosF * b.x + sinF * b.z,
+      y: this.y + b.y,
+      z: this.z - sinF * b.x + cosF * b.z,
     };
   }
 
   /**
-   * Active Crew Regeneration & Block Reconstruction:
-   * 1. Advances pop-in & pulse repair animations on every block (including remote ships!).
-   * 2. While crew > 0, steadily repairs damaged intact blocks AND rebuilds destroyed blocks
-   *    one by one outward from intact hull/Helm with full pop-in animation!
+   * Active Crew Regeneration & Modular Reconstruction:
+   * 1. Advances pop-in & pulse repair animations on every module (including remote ships!).
+   * 2. While crew > 0, steadily repairs damaged intact modules AND rebuilds destroyed cannons/armor/sails/rams
+   *    one by one with elastic pop-in & 3D repair scaffold animation!
    */
   tickCrewRegeneration(dt: number): {
     healed: number;
@@ -497,7 +495,7 @@ export class ShipEntity {
     }
     const rateMult = this.timeSinceLastHit >= 3.5 ? 1.85 : 1.0;
 
-    // 1. Repair damaged intact blocks first
+    // 1. Repair damaged intact modules (priority: Core Helm -> Cannons/Sails -> Armor/Ram/Accessories)
     this.crewRegenAccum += this.crewRegenPerSec * rateMult * dt;
     let totalHealed = 0;
     let healedTarget: RuntimeBlock | null = null;
@@ -510,8 +508,7 @@ export class ShipEntity {
         for (let i = 0; i < this.blocks.length && budget > 0; i++) {
           const b = this.blocks[i];
           if (!b.alive || b.hp >= b.maxHp) continue;
-          const spec = PARTS_CATALOG[b.partId];
-          const tierPass = spec?.isHelm ? 0 : spec?.cannon || spec?.sailArea ? 1 : 2;
+          const tierPass = b.isCore ? 0 : b.slot === 'cannons' || b.slot === 'sail' ? 1 : 2;
           if (tierPass !== pass) continue;
           const heal = Math.min(budget, b.maxHp - b.hp);
           b.hp += heal;
@@ -543,90 +540,49 @@ export class ShipEntity {
       this.hp = Math.min(this.maxHpAtSpawn, Math.round(intactSum));
     }
 
-    // 2. Rebuild destroyed blocks back onto the ship (strictly adjacent to surviving intact blocks!)
-    let hasDestroyed = false;
+    // 2. Rebuild destroyed non-core modules back onto the FreeSample hull!
+    let candidate: RuntimeBlock | null = null;
+    let candidatePriority = 99;
     for (let i = 0; i < this.blocks.length; i++) {
-      if (!this.blocks[i].alive && !isHelmPart(this.blocks[i].partId)) {
-        hasDestroyed = true;
-        break;
+      const b = this.blocks[i];
+      if (b.alive || b.isCore) continue;
+      const prio =
+        b.slot === 'armor'
+          ? 0
+          : b.slot === 'cannons' || b.slot === 'sail'
+            ? 1
+            : b.slot === 'ram' || b.slot === 'skill'
+              ? 2
+              : 3;
+      if (prio < candidatePriority) {
+        candidatePriority = prio;
+        candidate = b;
+        if (prio === 0) break;
       }
     }
 
     let rebuiltAny = false;
-    if (hasDestroyed) {
-      // Crew works faster rebuilding missing blocks when out of combat (1.85x), steady during battle!
+    if (candidate) {
       this.crewRebuildAccum += this.crewRegenPerSec * rateMult * 1.15 * dt;
+      const rebuildCost = Math.max(32, Math.min(82, Math.round(candidate.maxHp * 0.36)));
+      if (this.crewRebuildAccum >= rebuildCost) {
+        this.crewRebuildAccum -= rebuildCost;
+        candidate.alive = true;
+        candidate.hp = Math.max(25, Math.round(candidate.maxHp * 0.65));
+        candidate.repairAnim = 0.001;
+        candidate.repairPulse = 1.0;
+        rebuiltAny = true;
 
-      // Build set of currently alive occupied grid cells to find 6-neighbor adjacent rebuild candidates
-      const aliveCells = new Set<string>();
-      const helmBlock = this.blocks.find((b) => b.alive && isHelmPart(b.partId)) ?? null;
-      const helmSupportKeys = new Set<string>();
-      if (helmBlock && helmBlock.y >= 1) {
-        for (const sc of getHelmSupportCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.facing)) {
-          helmSupportKeys.add(blockKey(sc.x, sc.y, sc.z));
-        }
-      }
-
-      for (let i = 0; i < this.blocks.length; i++) {
-        const b = this.blocks[i];
-        if (!b.alive) continue;
-        for (const c of getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing)) {
-          aliveCells.add(blockKey(c.x, c.y, c.z));
-        }
-      }
-
-      // Pick highest-priority destroyed block that directly touches an alive block
-      let candidate: RuntimeBlock | null = null;
-      let candidatePriority = 99;
-      for (let i = 0; i < this.blocks.length; i++) {
-        const b = this.blocks[i];
-        if (b.alive || isHelmPart(b.partId)) continue;
-        const touchesAlive =
-          aliveCells.has(blockKey(b.x + 1, b.y, b.z)) ||
-          aliveCells.has(blockKey(b.x - 1, b.y, b.z)) ||
-          aliveCells.has(blockKey(b.x, b.y + 1, b.z)) ||
-          aliveCells.has(blockKey(b.x, b.y - 1, b.z)) ||
-          aliveCells.has(blockKey(b.x, b.y, b.z + 1)) ||
-          aliveCells.has(blockKey(b.x, b.y, b.z - 1));
-        if (!touchesAlive) continue;
-
-        const spec = PARTS_CATALOG[b.partId];
-        const prio = helmSupportKeys.has(blockKey(b.x, b.y, b.z))
-          ? 0
-          : spec?.category === 'hull'
-            ? 1
-            : spec?.cannon || spec?.sailArea
-              ? 2
-              : 3;
-        if (prio < candidatePriority) {
-          candidatePriority = prio;
-          candidate = b;
-          if (prio === 0) break;
-        }
-      }
-
-      if (candidate) {
-        // Rebuilding cost scales fairly with block durability (min 28, capped at 75 so heavy armor still restores smoothly!)
-        const rebuildCost = Math.max(28, Math.min(75, Math.round(candidate.maxHp * 0.42)));
-        if (this.crewRebuildAccum >= rebuildCost) {
-          this.crewRebuildAccum -= rebuildCost;
-          candidate.alive = true;
-          candidate.hp = Math.max(20, Math.round(candidate.maxHp * 0.65));
-          candidate.repairAnim = 0.001;
-          candidate.repairPulse = 1.0;
-          rebuiltAny = true;
-
-          this.recomputeModularStats(false);
-          const wp = this.blockToWorldPos(candidate);
-          repairedBlocks.push({
-            x: wp.x,
-            y: wp.y,
-            z: wp.z,
-            partId: candidate.partId,
-            colorHex: PARTS_CATALOG[candidate.partId]?.color ?? '#8f5c38',
-            rebuilt: true,
-          });
-        }
+        this.recomputeModularStats(false);
+        const wp = this.blockToWorldPos(candidate);
+        repairedBlocks.push({
+          x: wp.x,
+          y: wp.y,
+          z: wp.z,
+          partId: candidate.partId,
+          colorHex: PARTS_CATALOG[candidate.partId]?.color ?? '#8f5c38',
+          rebuilt: true,
+        });
       }
     } else {
       this.crewRebuildAccum = 0;
@@ -684,34 +640,29 @@ export class ShipEntity {
       return { killed: false, destroyed };
     }
 
-    // Transform impact point into ship-local space
+    // Transform impact point into ship-local meters
     const dxW = worldX - this.x;
     const dzW = worldZ - this.z;
     const cosY = Math.cos(-this.yaw);
     const sinY = Math.sin(-this.yaw);
     const locX = dxW * cosY + dzW * sinY;
     const locZ = -dxW * sinY + dzW * cosY;
-    const locY = Math.max(0.2, worldY - this.y);
+    const locY = Math.max(0.4, worldY - this.y);
 
-    // Find closest intact block + all intact blocks inside splashRadius
+    // Find closest intact mounted module(s) inside splashRadius
+    const effRadius = Math.max(2.2, splashRadius * 1.45);
+    const srSq = effRadius * effRadius;
     let closestIdx = -1;
     let closestDistSq = Infinity;
     const splashTargets: Array<{ idx: number; dist: number }> = [];
-    const srSq = splashRadius * splashRadius;
 
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i];
       if (!b.alive) continue;
-      // Measure closest distance across ALL occupied cells (handles 3-block Captain's Helm cleanly!)
-      const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
-      let dSq = Infinity;
-      for (let c = 0; c < cells.length; c++) {
-        const bx = cells[c].x * VOXEL_SIZE;
-        const by = (cells[c].y + 0.5) * VOXEL_SIZE;
-        const bz = cells[c].z * VOXEL_SIZE;
-        const cdSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
-        if (cdSq < dSq) dSq = cdSq;
-      }
+      const dSq =
+        (b.x - locX) * (b.x - locX) +
+        (b.y - locY) * (b.y - locY) * 0.42 +
+        (b.z - locZ) * (b.z - locZ);
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
         closestIdx = i;
@@ -727,35 +678,25 @@ export class ShipEntity {
       return { killed: true, destroyed };
     }
 
-    // Ensure the primary hit block is always damaged
-    const hasClosest = splashTargets.some((t) => t.idx === closestIdx);
-    if (!hasClosest) {
+    if (!splashTargets.some((t) => t.idx === closestIdx)) {
       splashTargets.push({ idx: closestIdx, dist: 0 });
     }
 
     const pushDestroyed = (b: RuntimeBlock, detached: boolean) => {
-      const sinF = Math.sin(this.yaw);
-      const cosF = Math.cos(this.yaw);
-      const bx = b.x * VOXEL_SIZE;
-      const by = (b.y + 0.5) * VOXEL_SIZE;
-      const bz = b.z * VOXEL_SIZE;
-      // Rotate local block back to world space (+Z forward = (sinY, cosY), +X port = (cosY, -sinY))
-      const wx = this.x + cosF * bx + sinF * bz;
-      const wz = this.z - sinF * bx + cosF * bz;
-      const wy = this.y + by;
+      const wp = this.blockToWorldPos(b);
       destroyed.push({
-        x: wx,
-        y: wy,
-        z: wz,
+        x: wp.x,
+        y: wp.y,
+        z: wp.z,
         partId: b.partId,
         colorHex: PARTS_CATALOG[b.partId]?.color ?? '#8f5c38',
         detached,
       });
     };
 
-    let anyBlockDestroyed = false;
     let coreDestroyed = false;
     let overflowDamage = 0;
+    const coreBlock = this.blocks.find((b) => b.isCore) ?? null;
 
     for (let i = 0; i < splashTargets.length; i++) {
       const t = splashTargets[i];
@@ -764,52 +705,35 @@ export class ShipEntity {
       const falloff =
         t.idx === closestIdx
           ? 1.0
-          : Math.max(0.35, 1 - (t.dist / Math.max(0.5, splashRadius)) * 0.62);
+          : Math.max(0.32, 1 - (t.dist / Math.max(1.0, effRadius)) * 0.65);
       const dealt = damage * falloff;
       b.hp -= dealt;
       b.hitFlash = 1.0;
       if (b.hp <= 0) {
-        if (t.idx === closestIdx) {
-          overflowDamage += Math.abs(b.hp) * 0.65;
-        }
+        overflowDamage += Math.abs(b.hp) * 0.72;
         b.hp = 0;
         b.alive = false;
         b.repairAnim = 0;
         b.repairPulse = 0;
-        anyBlockDestroyed = true;
-        if (isHelmPart(b.partId)) coreDestroyed = true;
+        if (b.isCore) coreDestroyed = true;
         pushDestroyed(b, false);
       }
     }
 
-    // Carry strong overkill penetration cleanly inward to the next nearest intact block!
-    if (overflowDamage >= 18 && !coreDestroyed) {
-      let nextIdx = -1;
-      let nextDistSq = Infinity;
-      for (let i = 0; i < this.blocks.length; i++) {
-        const b = this.blocks[i];
-        if (!b.alive) continue;
-        const bx = b.x * VOXEL_SIZE;
-        const by = (b.y + 0.5) * VOXEL_SIZE;
-        const bz = b.z * VOXEL_SIZE;
-        const dSq = (bx - locX) * (bx - locX) + (by - locY) * (by - locY) * 0.55 + (bz - locZ) * (bz - locZ);
-        if (dSq < nextDistSq && dSq <= (VOXEL_SIZE * 2.2) ** 2) {
-          nextDistSq = dSq;
-          nextIdx = i;
-        }
-      }
-      if (nextIdx >= 0) {
-        const nb = this.blocks[nextIdx];
-        nb.hp -= overflowDamage;
-        nb.hitFlash = 1.0;
-        if (nb.hp <= 0) {
-          nb.hp = 0;
-          nb.alive = false;
-          nb.repairAnim = 0;
-          nb.repairPulse = 0;
-          anyBlockDestroyed = true;
-          if (isHelmPart(nb.partId)) coreDestroyed = true;
-          pushDestroyed(nb, false);
+    // Hull hits also transfer a portion of structural impact shock into the Core Captain's Helm so battles always progress decisively!
+    if (coreBlock && coreBlock.alive && !coreDestroyed) {
+      const coreHitDirectly = splashTargets.some((t) => this.blocks[t.idx].isCore);
+      const structuralBleed = (coreHitDirectly ? 0 : damage * 0.34) + overflowDamage;
+      if (structuralBleed > 0) {
+        coreBlock.hp -= structuralBleed;
+        coreBlock.hitFlash = 1.0;
+        if (coreBlock.hp <= 0) {
+          coreBlock.hp = 0;
+          coreBlock.alive = false;
+          coreBlock.repairAnim = 0;
+          coreBlock.repairPulse = 0;
+          coreDestroyed = true;
+          pushDestroyed(coreBlock, false);
         }
       }
     }
@@ -817,58 +741,17 @@ export class ShipEntity {
     this.hitFlash = 1.0;
     this.timeSinceLastHit = 0;
 
-    // Check Captain's Helm AND its 3-block base directly underneath it!
-    // If the Helm OR its 3-block support foundation beneath the Captain is destroyed, the ENTIRE ship shatters!
-    const helmBlock = this.blocks.find((b) => b.alive && isHelmPart(b.partId)) ?? null;
-    let helmSupportCollapsed = false;
-    if (helmBlock && helmBlock.y >= 1) {
-      const supportCells = getHelmSupportCells(helmBlock.x, helmBlock.y, helmBlock.z, helmBlock.facing);
-      if (supportCells.length > 0) {
-        const aliveKeys = new Set<string>();
-        for (let i = 0; i < this.blocks.length; i++) {
-          const b = this.blocks[i];
-          if (!b.alive) continue;
-          const cells = getBlockOccupiedCells(b.x, b.y, b.z, b.partId, b.facing);
-          for (let c = 0; c < cells.length; c++) {
-            aliveKeys.add(blockKey(cells[c].x, cells[c].y, cells[c].z));
-          }
-        }
-        let intactSupport = 0;
-        for (let s = 0; s < supportCells.length; s++) {
-          if (aliveKeys.has(blockKey(supportCells[s].x, supportCells[s].y, supportCells[s].z))) {
-            intactSupport++;
-          }
-        }
-        // All 3 support blocks beneath the Captain/Helm destroyed -> Helm collapses and shatters the whole ship!
-        if (intactSupport === 0) {
-          helmSupportCollapsed = true;
-        }
-      }
-    }
-
-    const coreAlive = !coreDestroyed && !helmSupportCollapsed && helmBlock !== null;
+    const coreAlive = !coreDestroyed && coreBlock !== null && coreBlock.alive;
     if (!coreAlive) {
+      // Captain's Helm destroyed -> shatter all remaining mounted modules into thrown 3D debris!
       for (let i = 0; i < this.blocks.length; i++) {
         const b = this.blocks[i];
         if (!b.alive) continue;
         b.alive = false;
         b.hp = 0;
+        b.repairAnim = 0;
+        b.repairPulse = 0;
         pushDestroyed(b, true);
-      }
-    } else if (anyBlockDestroyed) {
-      // 6-neighbor BFS connectivity check from the mounted Captain's Helm!
-      // Any surviving sails/cannons/wings cut off from the Helm snap right off into the sea!
-      const connected = computeConnectedKeys(this.blocks);
-      for (let i = 0; i < this.blocks.length; i++) {
-        const b = this.blocks[i];
-        if (!b.alive) continue;
-        if (!connected.has(blockKey(b.x, b.y, b.z))) {
-          b.alive = false;
-          b.hp = 0;
-          b.repairAnim = 0;
-          b.repairPulse = 0;
-          pushDestroyed(b, true);
-        }
       }
     }
 

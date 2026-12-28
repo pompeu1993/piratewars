@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FACTIONS, getUnlockedSkillKeys, type PartId } from '../config/factions';
+import { HULL_MODELS } from '../config/shipLoadout';
 import type { CaptainProfile } from '../core/AuthService';
 import { renderFlagSvg } from '../core/FlagGenerator';
 import type { NetworkHudStatus } from '../core/MultiplayerManager';
@@ -959,12 +960,14 @@ export class HudController {
 
   showGameOver(player: ShipEntity): void {
     const fDef = FACTIONS[player.faction];
+    const hull = HULL_MODELS[player.loadout.hullId];
+    const hullLabel = hull ? `Casco ${hull.sizeClass} · ${hull.name}` : 'Navio Modular';
     this.gameOverSummary.innerHTML =
-      `<strong>${fDef.badgeIcon} ${escapeHtml(fDef.name)}</strong> (${player.metrics?.totalCpu ?? 60} CPU) • ` +
+      `<strong>${fDef.badgeIcon} ${escapeHtml(fDef.name)}</strong> (${escapeHtml(hullLabel)}) • ` +
       `+<strong>${player.gold}</strong> Gold • +<strong>${player.factionXp}</strong> XP • ` +
       `<strong>${player.shipsDefeated}</strong> navios afundados.`;
     if (this.currentProfile) {
-      this.gameOverRecord.textContent = `Banco: 🪙 ${this.currentProfile.gold_bank} Gold • Volte ao Estaleiro para evoluir seu Leme e Tech Tree!`;
+      this.gameOverRecord.textContent = `Banco: 🪙 ${this.currentProfile.gold_bank} Gold • Volte ao Estaleiro para liberar na Árvore e comprar acessórios na Garagem!`;
       this.gameOverRecord.classList.remove('hidden');
     } else {
       this.gameOverRecord.classList.add('hidden');
@@ -1039,13 +1042,13 @@ export class HudController {
         this.shipyardGoldBadge.textContent = String(totalGold);
         this.shipyardQuickBtn.classList.toggle('can-afford', totalGold >= 130);
 
-        const unlocked: PartId[] = this.currentProfile?.unlocked_techs[player.faction] ?? [];
-        const unlockedSkills = getUnlockedSkillKeys(unlocked);
-        const techBarrel = unlockedSkills.has('barrel') || player.hasBarrelSkill;
-        const techDutchman = unlockedSkills.has('dutchman') || player.hasDutchmanSkill;
-        const techGhost = unlockedSkills.has('ghost') || player.hasGhostMistSkill;
-        const techGreek = unlockedSkills.has('greek') || player.hasGreekFireSkill;
-        const techMortar = unlockedSkills.has('mortar') || player.hasMortarSkill;
+        const ownedParts: PartId[] = this.currentProfile?.owned_parts[player.faction] ?? [];
+        const ownedSkills = getUnlockedSkillKeys(ownedParts);
+        const techBarrel = ownedSkills.has('barrel') || player.hasBarrelSkill;
+        const techDutchman = ownedSkills.has('dutchman') || player.hasDutchmanSkill;
+        const techGhost = ownedSkills.has('ghost') || player.hasGhostMistSkill;
+        const techGreek = ownedSkills.has('greek') || player.hasGreekFireSkill;
+        const techMortar = ownedSkills.has('mortar') || player.hasMortarSkill;
 
         // 4. Minimalist skill cooldown icons — ONLY shown when required Tech is unlocked AND Helm/module is intact!
         this.syncSkillIcon(
