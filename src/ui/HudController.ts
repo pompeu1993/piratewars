@@ -1034,8 +1034,8 @@ export class HudController {
         this.touchSideBtn.textContent = sideArrow;
         this.touchFireBtn.classList.toggle('reloading', reloading);
 
-        // 3. Minimalist Shipyard quick anchor button + Gold badge
-        const totalGold = (this.currentProfile?.gold_bank ?? 0) + player.gold;
+        // 3. Minimalist Shipyard quick anchor button + exact Gold balance (no double-counting!)
+        const totalGold = this.currentProfile ? this.currentProfile.gold_bank : player.gold;
         this.shipyardGoldBadge.textContent = String(totalGold);
         this.shipyardQuickBtn.classList.toggle('can-afford', totalGold >= 130);
 

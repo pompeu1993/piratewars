@@ -109,13 +109,13 @@ async function bootstrap(): Promise<void> {
     const lvl = Math.max(1, Math.min(20, Math.round(victimLevel)));
     if (isHumanVictim) {
       return {
-        gold: 10 + Math.floor(lvl * 2.0),
-        xp: 8 + Math.floor(lvl * 1.5),
+        gold: 8 + Math.floor(lvl * 1.5),
+        xp: 7 + Math.floor(lvl * 1.2),
       };
     }
     return {
-      gold: 5 + Math.floor(lvl * 1.2),
-      xp: 4 + Math.floor(lvl * 1.0),
+      gold: 3 + Math.floor(lvl * 0.8),
+      xp: 3 + Math.floor(lvl * 0.6),
     };
   }
 
@@ -365,6 +365,12 @@ async function bootstrap(): Promise<void> {
     onPeerLeft: (peer) => {
       if (gameMode === 'playing') {
         hud.showToast(`${peer.captainName} deixou o mar`);
+      }
+    },
+    onRoomSubscribed: () => {
+      if (gameMode === 'playing' && !currentRound) {
+        // Start the Host-discovery grace window ONLY AFTER Realtime is actually subscribed & HELLO was broadcast!
+        awaitingHostSyncUntilMs = performance.now() + 1600;
       }
     },
   });
@@ -1450,12 +1456,20 @@ async function bootstrap(): Promise<void> {
     ) {
       const slotIdx = Math.max(0, currentRound.participantSessions.indexOf(mp.localSessionId));
       spawnLocalShipForRound(slotIdx, currentRound.participantSessions.length);
-    } else if (!localInRound && localRoundStatus === 'fighting') {
+    } else if (!localInRound) {
+      // Strictly keep any non-participant in Spectator mode (strip any accidental pre-sync ship/bots!)
       localRoundStatus = 'waiting_queue';
       if (playerShip) {
         const idx = ships.indexOf(playerShip);
         if (idx !== -1) ships.splice(idx, 1);
         playerShip = null;
+      }
+      if (!mp.isHost) {
+        for (let i = ships.length - 1; i >= 0; i--) {
+          if (!ships[i].isPlayer && !ships[i].isRemotePlayer && !ships[i].isRemoteControlled) {
+            ships.splice(i, 1);
+          }
+        }
       }
     }
 
@@ -1474,8 +1488,10 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Active -> Ended transition: announce winner & prepare automatic instant restart (NO free victory Gold/XP!)
+    // Active -> Ended transition: announce winner & immediately prepare automatic match restart (NO free victory Gold/XP!)
     if (currentRound.phase === 'ended' && prevPhase !== 'ended') {
+      activeSkillAim = null;
+      skillAimPreview?.hide();
       if (roundVictoryRewardedNumber !== currentRound.roundNumber) {
         roundVictoryRewardedNumber = currentRound.roundNumber;
         if (currentRound.winnerSessionId === mp.localSessionId) {
@@ -1494,7 +1510,7 @@ async function bootstrap(): Promise<void> {
     const nextRound: RoundStatePayload = {
       roundNumber,
       phase: 'countdown',
-      phaseEndsAtMs: Date.now() + 2200,
+      phaseEndsAtMs: Date.now() + 1800,
       participantSessions: allHumans.length > 0 ? allHumans : [mp.localSessionId],
       eliminatedSessions: [],
       winnerName: '',
@@ -1505,14 +1521,18 @@ async function bootstrap(): Promise<void> {
     };
     applyRoundStateLocally(nextRound);
     mp.broadcastRoundState(nextRound);
-    roundBroadcastTimer = 0.75;
+    roundBroadcastTimer = 0.7;
   }
 
-  /** Sea Host advances countdown -> active -> brief victory celebration (2.2s) -> automatic match restart! */
+  /** Sea Host advances countdown -> active -> brief victory flash (1.5s) -> automatic match restart! */
   function tickHostRoundManager(dt: number): void {
     if (!mp.isHost) return;
 
     if (!currentRound) {
+      // Wait for Realtime SUBSCRIBED + Host discovery grace window before auto-creating Round #1!
+      if (mp.isConfigured && !mp.isConnected && performance.now() < awaitingHostSyncUntilMs) {
+        return;
+      }
       if (performance.now() >= awaitingHostSyncUntilMs) {
         hostCreateRound(1);
       }
@@ -1546,7 +1566,7 @@ async function bootstrap(): Promise<void> {
           currentRound.aliveTotal = ships.filter((s) => s.alive).length;
           mp.broadcastRoundState(currentRound);
         }
-        roundBroadcastTimer = 0.75;
+        roundBroadcastTimer = 0.7;
         return;
       }
     } else if (currentRound.phase === 'active') {
@@ -1557,13 +1577,13 @@ async function bootstrap(): Promise<void> {
       currentRound.aliveTotal = aliveShips.length;
       currentRound.waitingCount = waitingCount;
 
-      // Round ends as soon as only 1 surviving ship remains -> brief celebration & AUTOMATIC match restart!
-      if (performance.now() - roundActiveSinceMs > 2200 && aliveShips.length <= 1) {
+      // Round ends as soon as only 1 surviving ship remains -> 1.5s victory flash & AUTOMATIC match restart!
+      if (performance.now() - roundActiveSinceMs > 2000 && aliveShips.length <= 1) {
         const winner = aliveShips[0] ?? null;
         const endedState: RoundStatePayload = {
           ...currentRound,
           phase: 'ended',
-          phaseEndsAtMs: nowEpoch + 2200,
+          phaseEndsAtMs: nowEpoch + 1500,
           winnerName: winner ? winner.name : 'Empate Naval',
           winnerFaction: winner ? winner.faction : 'corsairs',
           winnerSessionId: winner
@@ -1578,7 +1598,7 @@ async function bootstrap(): Promise<void> {
         };
         applyRoundStateLocally(endedState);
         if (currentRound) mp.broadcastRoundState(currentRound);
-        roundBroadcastTimer = 0.65;
+        roundBroadcastTimer = 0.6;
         return;
       }
     } else if (currentRound.phase === 'ended') {
@@ -1593,7 +1613,7 @@ async function bootstrap(): Promise<void> {
 
     roundBroadcastTimer -= dt;
     if (roundBroadcastTimer <= 0) {
-      roundBroadcastTimer = 0.85;
+      roundBroadcastTimer = 0.8;
       mp.broadcastRoundState(currentRound);
     }
   }
@@ -1629,9 +1649,9 @@ async function bootstrap(): Promise<void> {
     worldChunks.update(0, 0);
     cameraCtrl.snapTo(0, 0, 0.4, 9);
 
+    // Wait for Realtime SUBSCRIBED (up to 5.5s offline fallback) before checking whether an active match is running!
+    awaitingHostSyncUntilMs = performance.now() + (mp.isConfigured ? 5500 : 350);
     await mp.joinRoom(globalRoom.id, profile, ships);
-    // Safe sync window for Presence + Host HELLO/ROUND_STATE so a latecomer ALWAYS enters as Spectator if a match is running!
-    awaitingHostSyncUntilMs = performance.now() + 1450;
     hud.updateNetworkStatus(mp.getHudStatus());
     hud.showToast(
       `${FACTIONS[profile.faction_id].badgeIcon} ${FACTIONS[profile.faction_id].name} — Sincronizando partida…`
@@ -1986,7 +2006,7 @@ async function bootstrap(): Promise<void> {
     whirlpools.update(
       dt,
       simTime,
-      ships,
+      combatOpen ? ships : [],
       [],
       focusX,
       focusZ,

@@ -68,6 +68,7 @@ export interface MultiplayerCallbacks {
   onPeerLeft?: (peer: PeerPresenceMeta) => void;
   onRemoteHumanSpawned?: (ship: ShipEntity) => void;
   onHostChanged?: (isHost: boolean) => void;
+  onRoomSubscribed?: () => void;
 }
 
 interface RemotePeerState {
@@ -190,6 +191,10 @@ export class MultiplayerManager {
 
   get isConnected(): boolean {
     return this.connected;
+  }
+
+  get isConfigured(): boolean {
+    return supabase !== null;
   }
 
   get activeRoom(): SeaRoomInfo {
@@ -482,6 +487,7 @@ export class MultiplayerManager {
 
         // Immediately announce our captain identity via Broadcast HELLO & request replies from all online peers!
         this.sendHello(true);
+        this.callbacks.onRoomSubscribed?.();
         window.setTimeout(() => {
           if (this.channel === ch && this.connected) {
             this.sendHello(true);
